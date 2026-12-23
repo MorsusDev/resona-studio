@@ -1,0 +1,1164 @@
+"""Smart MIDI -> Grand-Staff MusicXML 3.1 Engraving Pipeline.
+
+Features:
+- Krumhansl-Schmuckler 24-key detection (Major & Minor) + exact MusicXML fifths & enharmonic spelling
+- Tempo (BPM) estimation from inter-onset intervals (with user override)
+- Dynamic-Programming Left/Right Hand Separation (penalizes hand crossings, >10th stretches, & jumps)
+- Fast (<40 ms) pure-Python MusicXML 3.1 Grand-Staff generator with exact measure-to-time map
+- Beat-level chord symbol analysis (<harmony> tags)
+"""
+
+from __future__ import annotations
+
+import bisect
+import math
+from dataclasses import dataclass
+from typing import Any, Dict, List, Optional, Sequence, Tuple
+import xml.etree.ElementTree as ET
+
+from app.features.engrave.hand_model import predict_left_hand_probs
+from app.features.engrave.notation import (
+    clean_hand_events,
+    detect_meter_and_downbeat,
+    detect_meter_and_tempo,
+    detect_weighted_chord_label,
+    emit_voice_measure,
+    split_polyphonic_voices,
+    track_midi_beats_dp,
+)
+
+
+# Krumhansl-Schmuckler tonal hierarchy profiles
+_MAJOR_PROFILE = [6.35, 2.23, 3.48, 2.33, 4.38, 4.09, 2.52, 5.19, 2.39, 3.66, 2.29, 2.88]
+_MINOR_PROFILE = [6.33, 2.68, 3.52, 5.38, 2.60, 3.53, 2.54, 4.75, 3.98, 2.69, 3.34, 3.17]
+
+_MAJOR_KEYS = [
+    ("C Major", 0, False),
+    ("Db Major", -5, True),
+    ("D Major", 2, False),
+    ("Eb Major", -3, True),
+    ("E Major", 4, False),
+    ("F Major", -1, True),
+    ("F# Major", 6, False),
+    ("G Major", 1, False),
+    ("Ab Major", -4, True),
+    ("A Major", 3, False),
+    ("Bb Major", -2, True),
+    ("B Major", 5, False),
+]
+
+_MINOR_KEYS = [
+    ("C Minor", -3, True),
+    ("C# Minor", 4, False),
+    ("D Minor", -1, True),
+    ("Eb Minor", -6, True),
+    ("E Minor", 1, False),
+    ("F Minor", -4, True),
+    ("F# Minor", 3, False),
+    ("G Minor", -2, True),
+    ("G# Minor", 5, False),
+    ("A Minor", 0, False),
+    ("Bb Minor", -5, True),
+    ("B Minor", 2, False),
+]
+
+_SHARP_SPELLING = [
+    ("C", 0), ("C", 1), ("D", 0), ("D", 1), ("E", 0), ("F", 0),
+    ("F", 1), ("G", 0), ("G", 1), ("A", 0), ("A", 1), ("B", 0),
+]
+_FLAT_SPELLING = [
+    ("C", 0), ("D", -1), ("D", 0), ("E", -1), ("E", 0), ("F", 0),
+    ("G", -1), ("G", 0), ("A", -1), ("A", 0), ("B", -1), ("B", 0),
+]
+
+_CHORD_TEMPLATES = [
+    ("major", {0, 4, 7}, ""),
+    ("minor", {0, 3, 7}, "m"),
+    ("dominant", {0, 4, 7, 10}, "7"),
+    ("major-seventh", {0, 4, 7, 11}, "maj7"),
+    ("minor-seventh", {0, 3, 7, 10}, "m7"),
+    ("diminished", {0, 3, 6}, "dim"),
+    ("augmented", {0, 4, 8}, "aug"),
+    ("suspended-fourth", {0, 5, 7}, "sus4"),
+]
+
+_PC_NAMES_SHARP = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"]
+_PC_NAMES_FLAT = ["C", "Db", "D", "Eb", "E", "F", "Gb", "G", "Ab", "A", "Bb", "B"]
+
+
+def _corr(a: Sequence[float], b: Sequence[float]) -> float:
+    ma = sum(a) / len(a)
+    mb = sum(b) / len(b)
+    num = sum((x - ma) * (y - mb) for x, y in zip(a, b))
+    da = math.sqrt(sum((x - ma) ** 2 for x in a) + 1e-12)
+    db = math.sqrt(sum((y - mb) ** 2 for y in b) + 1e-12)
+    return num / (da * db)
+
+
+def detect_key_signature(notes: Sequence[Dict]) -> Tuple[str, int, bool]:
+    """Return `(key_name, fifths, prefer_flats)` via duration-weighted Krumhansl-Schmuckler."""
+    if not notes:
+        return "C Major", 0, False
+    hist = [0.0] * 12
+    for n in notes:
+        dur = max(0.05, float(n["offset"]) - float(n["onset"]))
+        vel_w = 0.5 + 0.5 * (float(n.get("velocity", 80)) / 127.0)
+        hist[int(n["pitch"]) % 12] += dur * vel_w
+
+    best_score = -1e9
+    best_key = ("C Major", 0, False)
+    for tonic in range(12):
+        rot = hist[tonic:] + hist[:tonic]
+        sc_maj = _corr(rot, _MAJOR_PROFILE)
+        if sc_maj > best_score:
+            best_score = sc_maj
+            best_key = _MAJOR_KEYS[tonic]
+        sc_min = _corr(rot, _MINOR_PROFILE)
+        if sc_min > best_score:
+            best_score = sc_min
+            best_key = _MINOR_KEYS[tonic]
+    return best_key
+
+
+def parse_key_name(key_name: str) -> Tuple[str, int, bool]:
+    """Lookup user-overridden key signature string."""
+    norm = key_name.strip().lower()
+    for name, fifths, flats in _MAJOR_KEYS + _MINOR_KEYS:
+        if name.lower() == norm:
+            return name, fifths, flats
+    return "C Major", 0, False
+
+
+def estimate_bpm(notes: Sequence[Dict]) -> float:
+    """Estimate musical BPM in `[60, 168]` from onset IOI clusters."""
+    if len(notes) < 8:
+        return 110.0
+    onsets = sorted(float(n["onset"]) for n in notes)
+    # Collapse chords (notes within 35ms) into unique rhythmic attack times
+    attacks: List[float] = [onsets[0]]
+    for t in onsets[1:]:
+        if t - attacks[-1] > 0.035:
+            attacks.append(t)
+    if len(attacks) < 6:
+        return 110.0
+
+    # Vote across BPM candidates 60..168 using IOIs of 1..4 neighbor hops
+    scores = [0.0] * 109  # index i -> bpm = 60 + i
+    n_att = min(len(attacks), 600)
+    for i in range(n_att):
+        t0 = attacks[i]
+        for j in range(i + 1, min(n_att, i + 5)):
+            dt = attacks[j] - t0
+            if dt < 0.12 or dt > 2.2:
+                continue
+            for mult in (1.0, 2.0, 0.5, 4.0):
+                cand_bpm = 60.0 / (dt * mult)
+                if 60.0 <= cand_bpm <= 168.0:
+                    idx = int(round(cand_bpm)) - 60
+                    # Slight Gaussian smoothing & preference for natural 76..136 range
+                    prior = 1.15 if 76 <= (60 + idx) <= 136 else 1.0
+                    w = (1.0 if mult in (1.0, 2.0) else 0.55) * prior
+                    for d_i in (-1, 0, 1):
+                        k = idx + d_i
+                        if 0 <= k < len(scores):
+                            scores[k] += w * (1.0 if d_i == 0 else 0.4)
+
+    best_idx = max(range(len(scores)), key=lambda k: scores[k])
+    return float(60 + best_idx)
+
+
+def split_hands_dp(
+    notes: List[Dict],
+    split_point: int = 60,
+    preserve_manual: bool = True,
+    use_neural: bool = True,
+) -> List[Dict]:
+    """Assign ergonomic `'L'` / `'R'` hands using PM2S Neural Hand Model + Global Viterbi DP.
+
+    Combines learned musical intuition from `pm2s-hand.onnx` (`P(Left Hand | note)` on raw
+    unquantized performance MIDI) with hard physical pianist constraints (<= 5 fingers per hand,
+    playable hand spans, sustained bass overlap, trill continuity, and user `hand_locked` pins).
+    Falls back seamlessly to pure Viterbi DP if the ONNX model is unavailable.
+    """
+    if not notes:
+        return []
+
+    p_left_list = predict_left_hand_probs(notes) if use_neural else None
+    has_neural = p_left_list is not None and len(p_left_list) == len(notes)
+
+    # If user shifts the Hand Split Anchor slider away from C4 (60), apply a smooth logit bias
+    anchor_logit_shift = (float(split_point) - 60.0) * 0.25
+
+    indexed = sorted(enumerate(notes), key=lambda x: (float(x[1]["onset"]), int(x[1]["pitch"])))
+
+    # Group notes starting within 35ms into simultaneous slices and ALWAYS sort each slice by pitch ascending
+    slices: List[List[Tuple[int, Dict]]] = []
+    for item in indexed:
+        if not slices or (float(item[1]["onset"]) - float(slices[-1][0][1]["onset"])) > 0.035:
+            slices.append([item])
+        else:
+            slices[-1].append(item)
+    for sl in slices:
+        sl.sort(key=lambda x: int(x[1]["pitch"]))
+
+    n_slices = len(slices)
+    sp = float(split_point)
+
+    # Precompute candidate states per slice: cut k in [0..m] means sl[:k] -> LH, sl[k:] -> RH
+    states_per_slice: List[List[Tuple[int, List[int], List[int], float]]] = []
+    slice_times: List[float] = []
+
+    for sl in slices:
+        t_sl = float(sl[0][1]["onset"])
+        slice_times.append(t_sl)
+        pitches = [int(n["pitch"]) for _, n in sl]
+        m = len(sl)
+
+        # Neural per-note left-hand probabilities for this slice
+        sl_p_left: List[float] = []
+        if has_neural and p_left_list is not None:
+            for orig_idx, _ in sl:
+                p_raw = p_left_list[orig_idx]
+                if abs(anchor_logit_shift) > 1e-3:
+                    logit = math.log(p_raw / (1.0 - p_raw)) + anchor_logit_shift
+                    p_adj = 1.0 / (1.0 + math.exp(-max(-12.0, min(12.0, logit))))
+                else:
+                    p_adj = p_raw
+                sl_p_left.append(max(1e-4, min(1.0 - 1e-4, p_adj)))
+
+        cands: List[Tuple[int, List[int], List[int], float]] = []
+
+        for k in range(m + 1):
+            lh_p = pitches[:k]
+            rh_p = pitches[k:]
+            cost = 0.0
+
+            # Respect user-locked hands strictly
+            if preserve_manual:
+                for pos, (_, nd) in enumerate(sl):
+                    if nd.get("hand_locked") and nd.get("hand") in ("L", "R"):
+                        assigned = "L" if pos < k else "R"
+                        if assigned != nd["hand"]:
+                            cost += 1e6
+
+            # Neural musical prior: -log P(assigned hand | performance context)
+            if has_neural:
+                for pos in range(m):
+                    pl = sl_p_left[pos]
+                    if pos < k:
+                        cost += -math.log(pl) * 5.2
+                    else:
+                        cost += -math.log(1.0 - pl) * 5.2
+
+            # Physical finger count limit (5 fingers per hand)
+            if len(lh_p) > 5:
+                cost += (len(lh_p) - 5) * 400.0
+            if len(rh_p) > 5:
+                cost += (len(rh_p) - 5) * 400.0
+
+            # Dial down heuristic pitch-cutoff penalties when neural model provides musical context
+            pitch_prior_scale = 0.22 if has_neural else 1.0
+
+            if lh_p:
+                span_l = lh_p[-1] - lh_p[0]
+                if span_l > 12:
+                    cost += (span_l - 12) * 5.0
+                if span_l > 14:
+                    cost += (span_l - 14) * 28.0
+                if span_l > 16:
+                    cost += (span_l - 16) * 80.0
+                for p in lh_p:
+                    if p > sp + 2:
+                        cost += (p - (sp + 2)) * 2.6 * pitch_prior_scale
+                    if p > sp + 9:
+                        cost += (p - (sp + 9)) * 10.0 * pitch_prior_scale
+                    if p > sp + 15:
+                        cost += (p - (sp + 15)) * 25.0 * pitch_prior_scale
+                cost += abs((sum(lh_p) / len(lh_p)) - (sp - 11.0)) * 0.18 * pitch_prior_scale
+
+            if rh_p:
+                span_r = rh_p[-1] - rh_p[0]
+                if span_r > 12:
+                    cost += (span_r - 12) * 5.0
+                if span_r > 14:
+                    cost += (span_r - 14) * 28.0
+                if span_r > 16:
+                    cost += (span_r - 16) * 80.0
+                for p in rh_p:
+                    if p < sp - 3:
+                        cost += ((sp - 3) - p) * 2.8 * pitch_prior_scale
+                    if p < sp - 10:
+                        cost += ((sp - 10) - p) * 12.0 * pitch_prior_scale
+                    if p < sp - 15:
+                        cost += ((sp - 15) - p) * 30.0 * pitch_prior_scale
+                cost += abs((sum(rh_p) / len(rh_p)) - (sp + 10.0)) * 0.18 * pitch_prior_scale
+
+            # Natural two-hand split reward when simultaneous chord spans > octave
+            if lh_p and rh_p and (pitches[-1] - pitches[0]) >= 12:
+                cost -= 2.5 if has_neural else 3.5
+
+            cands.append((k, lh_p, rh_p, cost))
+        states_per_slice.append(cands)
+
+    # Viterbi forward pass tracking last known (lh_anchor, rh_anchor) per best path into each state
+    # dp_cost[i][s] = min cumulative cost ending in state s at slice i
+    dp_cost: List[List[float]] = []
+    dp_back: List[List[int]] = []
+    dp_anchors: List[List[Tuple[float, float, float, float]]] = []  # (lh_c, rh_c, lh_end_t, rh_end_t)
+
+    init_costs: List[float] = []
+    init_anchors: List[Tuple[float, float, float, float]] = []
+    for k, lh_p, rh_p, u_cost in states_per_slice[0]:
+        init_costs.append(u_cost)
+        lh_c = (sum(lh_p) / len(lh_p)) if lh_p else (sp - 12.0)
+        rh_c = (sum(rh_p) / len(rh_p)) if rh_p else (sp + 9.0)
+        lh_end = max((float(slices[0][p_i][1]["offset"]) for p_i in range(k)), default=-1.0)
+        rh_end = max((float(slices[0][p_i][1]["offset"]) for p_i in range(k, len(slices[0]))), default=-1.0)
+        init_anchors.append((lh_c, rh_c, lh_end, rh_end))
+
+    dp_cost.append(init_costs)
+    dp_back.append([-1] * len(init_costs))
+    dp_anchors.append(init_anchors)
+
+    for i in range(1, n_slices):
+        dt = max(0.04, slice_times[i] - slice_times[i - 1])
+        # Fast passages (trills/scales, dt < 0.25s) strongly reward staying in the same hand position
+        speed_w = min(2.4, 0.45 / max(0.12, dt))
+        prev_cands = states_per_slice[i - 1]
+        prev_costs = dp_cost[i - 1]
+        prev_anc = dp_anchors[i - 1]
+
+        cur_costs: List[float] = []
+        cur_back: List[int] = []
+        cur_anc: List[Tuple[float, float, float, float]] = []
+
+        for k, lh_p, rh_p, u_cost in states_per_slice[i]:
+            best_total = 1e18
+            best_prev = 0
+            best_a = (sp - 12.0, sp + 9.0, -1.0, -1.0)
+
+            cur_lh_mean = (sum(lh_p) / len(lh_p)) if lh_p else None
+            cur_rh_mean = (sum(rh_p) / len(rh_p)) if rh_p else None
+            cur_lh_end = max((float(slices[i][p_i][1]["offset"]) for p_i in range(k)), default=-1.0)
+            cur_rh_end = max((float(slices[i][p_i][1]["offset"]) for p_i in range(k, len(slices[i]))), default=-1.0)
+
+            for ps, (_, prev_lh, prev_rh, _) in enumerate(prev_cands):
+                p_lh_c, p_rh_c, p_lh_end, p_rh_end = prev_anc[ps]
+                trans = 0.0
+
+                if cur_lh_mean is not None:
+                    jump_l = abs(cur_lh_mean - p_lh_c)
+                    trans += jump_l * 0.42 * speed_w
+                    # If LH is still holding a note from previous slice, penalize impossible stretch
+                    if prev_lh and p_lh_end > slice_times[i] + 0.03:
+                        held_span = max(lh_p[-1], prev_lh[-1]) - min(lh_p[0], prev_lh[0])
+                        if held_span > 14:
+                            trans += (held_span - 14) * 12.0
+                    # Penalize LH suddenly crossing above recent RH in fast passages
+                    if dt < 0.35 and lh_p[-1] > p_rh_c + 2:
+                        trans += (lh_p[-1] - (p_rh_c + 2)) * 1.8
+
+                if cur_rh_mean is not None:
+                    jump_r = abs(cur_rh_mean - p_rh_c)
+                    trans += jump_r * 0.42 * speed_w
+                    if prev_rh and p_rh_end > slice_times[i] + 0.03:
+                        held_span = max(rh_p[-1], prev_rh[-1]) - min(rh_p[0], prev_rh[0])
+                        if held_span > 14:
+                            trans += (held_span - 14) * 12.0
+                    if dt < 0.35 and rh_p[0] < p_lh_c - 2:
+                        trans += ((p_lh_c - 2) - rh_p[0]) * 1.8
+
+                # Continuity bonus for fast single-note trills/melodies staying in the same hand
+                if dt < 0.22 and len(slices[i]) == 1 and len(slices[i - 1]) == 1:
+                    if (lh_p and prev_lh and abs(lh_p[0] - prev_lh[0]) <= 4) or (
+                        rh_p and prev_rh and abs(rh_p[0] - prev_rh[0]) <= 4
+                    ):
+                        trans -= 2.2
+
+                tot = prev_costs[ps] + trans + u_cost
+                if tot < best_total:
+                    best_total = tot
+                    best_prev = ps
+                    # Update smoothed hand anchors along winning transition
+                    decay = min(0.85, dt * 0.35)
+                    new_lh_c = (
+                        (0.45 * p_lh_c + 0.55 * cur_lh_mean)
+                        if cur_lh_mean is not None
+                        else (p_lh_c * (1.0 - decay) + (sp - 12.0) * decay)
+                    )
+                    new_rh_c = (
+                        (0.45 * p_rh_c + 0.55 * cur_rh_mean)
+                        if cur_rh_mean is not None
+                        else (p_rh_c * (1.0 - decay) + (sp + 9.0) * decay)
+                    )
+                    best_a = (
+                        max(24.0, min(sp + 6.0, new_lh_c)),
+                        max(sp - 6.0, min(98.0, new_rh_c)),
+                        max(cur_lh_end, p_lh_end if cur_lh_mean is None else cur_lh_end),
+                        max(cur_rh_end, p_rh_end if cur_rh_mean is None else cur_rh_end),
+                    )
+
+            cur_costs.append(best_total)
+            cur_back.append(best_prev)
+            cur_anc.append(best_a)
+
+        dp_cost.append(cur_costs)
+        dp_back.append(cur_back)
+        dp_anchors.append(cur_anc)
+
+    # Backtrack optimal hand assignment sequence
+    chosen_states = [0] * n_slices
+    last_costs = dp_cost[-1]
+    chosen_states[-1] = min(range(len(last_costs)), key=lambda s: last_costs[s])
+    for i in range(n_slices - 1, 0, -1):
+        chosen_states[i - 1] = dp_back[i][chosen_states[i]]
+
+    out = [dict(n) for n in notes]
+    for i, sl in enumerate(slices):
+        chosen_s = chosen_states[i]
+        best_k = states_per_slice[i][chosen_s][0]
+        # Compute runner-up margin at this slice for DP confidence when neural probs aren't present
+        slice_costs = dp_cost[i]
+        best_c = slice_costs[chosen_s]
+        second_c = min((c for idx_s, c in enumerate(slice_costs) if idx_s != chosen_s), default=best_c + 12.0)
+        dp_margin = max(0.0, second_c - best_c)
+        dp_conf = min(0.99, max(0.50, 0.50 + 0.49 * (1.0 - math.exp(-dp_margin / 6.0))))
+
+        for pos, (orig_idx, n_dict) in enumerate(sl):
+            if preserve_manual and n_dict.get("hand_locked") and n_dict.get("hand") in ("L", "R"):
+                out[orig_idx]["hand"] = n_dict["hand"]
+                out[orig_idx]["hand_confidence"] = 1.0
+            else:
+                assigned = "L" if pos < best_k else "R"
+                out[orig_idx]["hand"] = assigned
+                if has_neural and p_left_list is not None:
+                    p_left = float(p_left_list[orig_idx])
+                    p_assigned = p_left if assigned == "L" else (1.0 - p_left)
+                    # Blend neural assignment probability with DP margin so genuine ambiguities surface cleanly
+                    conf = round(max(0.05, min(0.99, p_assigned * 0.78 + dp_conf * 0.22)), 3)
+                else:
+                    # Pure DP fallback: combine pitch distance from split point with Viterbi state margin
+                    dist_sp = abs(int(n_dict["pitch"]) - split_point)
+                    dist_conf = min(0.98, 0.52 + 0.04 * dist_sp)
+                    conf = round(max(0.50, min(0.99, 0.55 * dp_conf + 0.45 * dist_conf)), 3)
+                out[orig_idx]["hand_confidence"] = conf
+
+    return out
+
+
+def _detect_chord_label(pitches: Sequence[int], prefer_flats: bool) -> Optional[Tuple[str, str, str]]:
+    """Return `(root_step, root_alter_str, musicxml_kind)` if >=3 pitch classes form a clear chord."""
+    pcs = sorted(set(p % 12 for p in pitches))
+    if len(pcs) < 3:
+        return None
+    pc_set = set(pcs)
+    best: Optional[Tuple[int, int, str]] = None  # (score, root, kind)
+    for root in pcs:
+        rel = {(p - root) % 12 for p in pc_set}
+        for kind, tmpl, _ in _CHORD_TEMPLATES:
+            if tmpl.issubset(rel):
+                # Prefer exact or tight matches
+                extra = len(rel - tmpl)
+                score = len(tmpl) * 10 - extra * 3
+                if best is None or score > best[0]:
+                    best = (score, root, kind)
+    if best is None:
+        return None
+    _, root_pc, kind = best
+    spelling = _FLAT_SPELLING if prefer_flats else _SHARP_SPELLING
+    step, alter = spelling[root_pc]
+    return step, str(alter), kind
+
+
+def _duration_to_type_and_dots(dur_ticks: int, divisions: int) -> List[Tuple[int, str, bool]]:
+    """Decompose an integer tick duration into clean standard MusicXML note/rest values."""
+    # Supported values from whole note down to 16th note (with dotted variants)
+    table = [
+        (divisions * 4, "whole", False),
+        (divisions * 3, "half", True),
+        (divisions * 2, "half", False),
+        (int(divisions * 1.5), "quarter", True),
+        (divisions, "quarter", False),
+        (int(divisions * 0.75), "eighth", True),
+        (divisions // 2, "eighth", False),
+        (divisions // 4, "16th", False),
+    ]
+    # Filter zero entries if divisions < 4
+    table = [(t, nm, dot) for t, nm, dot in table if t > 0]
+    parts: List[Tuple[int, str, bool]] = []
+    rem = max(1, int(dur_ticks))
+    for ticks, nm, dot in table:
+        while rem >= ticks:
+            parts.append((ticks, nm, dot))
+            rem -= ticks
+    if rem > 0:
+        parts.append((rem, "16th", False))
+    return parts
+
+
+def _add_rests(measure_el: ET.Element, dur_ticks: int, divisions: int, staff: int, voice: str) -> None:
+    if dur_ticks <= 0:
+        return
+    for ticks, ntype, dotted in _duration_to_type_and_dots(dur_ticks, divisions):
+        n_el = ET.SubElement(measure_el, "note")
+        ET.SubElement(n_el, "rest")
+        ET.SubElement(n_el, "duration").text = str(ticks)
+        ET.SubElement(n_el, "voice").text = voice
+        ET.SubElement(n_el, "type").text = ntype
+        if dotted:
+            ET.SubElement(n_el, "dot")
+        ET.SubElement(n_el, "staff").text = str(staff)
+
+
+_BLACK_PCS = {1, 3, 6, 8, 10}
+
+
+def assign_piano_fingerings_dp(
+    notes: List[Dict],
+    hand_size: str = "M",
+    preserve_manual: bool = True,
+) -> List[Dict]:
+    """Assign ergonomic piano fingerings (1=thumb .. 5=pinky) per hand via Viterbi DP.
+
+    Models comfortable finger spans scaled by hand size (S / M / L), black-key thumb penalties,
+    and smooth scale/arpeggio transitions while respecting manually pinned `finger_locked`.
+    """
+    if not notes:
+        return notes
+
+    scale = {"S": 0.86, "M": 1.0, "L": 1.15}.get(hand_size.upper(), 1.0)
+    # Ideal semitone intervals between ordered fingers (f1 < f2) for RH ascending / LH descending
+    # Index (f1, f2): (min_comfort, ideal, max_comfort)
+    span_table: Dict[Tuple[int, int], Tuple[float, float, float]] = {
+        (1, 2): (1.0, 2.0 * scale, 5.0 * scale),
+        (1, 3): (2.0, 4.0 * scale, 7.0 * scale),
+        (1, 4): (3.0, 5.5 * scale, 9.0 * scale),
+        (1, 5): (4.0, 7.5 * scale, 12.0 * scale),
+        (2, 3): (1.0, 2.0 * scale, 4.0 * scale),
+        (2, 4): (2.0, 3.5 * scale, 6.0 * scale),
+        (2, 5): (3.0, 5.5 * scale, 9.0 * scale),
+        (3, 4): (1.0, 1.8 * scale, 3.5 * scale),
+        (3, 5): (2.0, 3.5 * scale, 6.5 * scale),
+        (4, 5): (1.0, 1.8 * scale, 3.5 * scale),
+    }
+
+    def _step_cost(p1: int, f1: int, p2: int, f2: int, hand: str) -> float:
+        # Signed distance in anatomical finger-order direction (RH: higher pitch = higher finger; LH: lower pitch = higher finger)
+        dp = (p2 - p1) if hand == "R" else (p1 - p2)
+        cost = 0.0
+        if p2 % 12 in _BLACK_PCS and f2 == 1:
+            cost += 2.2
+        if p2 % 12 in _BLACK_PCS and f2 == 5:
+            cost += 0.6
+        if f1 == f2:
+            return cost + (0.15 if dp == 0 else min(12.0, 2.5 + abs(dp) * 0.7))
+        if f1 < f2:
+            lo, ideal, hi = span_table[(f1, f2)]
+            if dp < 0:
+                # Crossing over (e.g., 3 over 1)
+                if f1 == 1 and f2 in (2, 3, 4) and -4 <= dp <= -1:
+                    cost += 1.4 + abs(dp + 2) * 0.35
+                else:
+                    cost += 7.5 + abs(dp) * 1.2
+            elif dp < lo:
+                cost += (lo - dp) * 1.8
+            elif dp > hi:
+                cost += (dp - hi) * 2.4
+            else:
+                cost += abs(dp - ideal) * 0.35
+        else:
+            lo, ideal, hi = span_table[(f2, f1)]
+            # Moving toward thumb (dp should be negative)
+            rev = -dp
+            if rev < 0:
+                # Thumb passing under (f2 == 1)
+                if f2 == 1 and f1 in (2, 3, 4) and 1 <= dp <= 4:
+                    cost += 1.3 + abs(dp - 2) * 0.35
+                else:
+                    cost += 7.5 + abs(dp) * 1.2
+            elif rev < lo:
+                cost += (lo - rev) * 1.8
+            elif rev > hi:
+                cost += (rev - hi) * 2.4
+            else:
+                cost += abs(rev - ideal) * 0.35
+        return cost
+
+    out = [dict(n) for n in notes]
+    for hand in ("R", "L"):
+        idxs = [i for i, n in enumerate(out) if (n.get("hand") or "R") == hand]
+        idxs.sort(key=lambda i: (float(out[i]["onset"]), int(out[i]["pitch"])))
+        if not idxs:
+            continue
+
+        # Group simultaneous chord notes within 35ms
+        slices: List[List[int]] = []
+        for idx in idxs:
+            if not slices or (float(out[idx]["onset"]) - float(out[slices[-1][0]]["onset"])) > 0.035:
+                slices.append([idx])
+            else:
+                slices[-1].append(idx)
+
+        # Assign chords deterministically by anatomical order and anchor melody/single notes with Viterbi
+        prev_pitch: Optional[int] = None
+        prev_dp = [0.0] * 5  # finger 1..5
+        backptr: List[List[int]] = []
+        single_chain: List[int] = []
+
+        def _flush_chain() -> None:
+            nonlocal single_chain, backptr, prev_dp, prev_pitch
+            if not single_chain:
+                return
+            best_f = min(range(5), key=lambda f: prev_dp[f])
+            chosen = [0] * len(single_chain)
+            chosen[-1] = best_f + 1
+            for t in range(len(single_chain) - 1, 0, -1):
+                best_f = backptr[t][best_f]
+                chosen[t - 1] = best_f + 1
+            for note_idx, f_val in zip(single_chain, chosen):
+                if not (preserve_manual and out[note_idx].get("finger_locked") and out[note_idx].get("finger")):
+                    out[note_idx]["finger"] = f_val
+            single_chain = []
+            backptr = []
+            prev_dp = [0.0] * 5
+            prev_pitch = None
+
+        for sl in slices:
+            if len(sl) == 1:
+                idx = sl[0]
+                p = int(out[idx]["pitch"])
+                locked = out[idx].get("finger") if (preserve_manual and out[idx].get("finger_locked")) else None
+                if not single_chain:
+                    cur = [0.0] * 5
+                    for f in range(5):
+                        fnum = f + 1
+                        if locked and locked != fnum:
+                            cur[f] = 1e6
+                        else:
+                            cur[f] = (2.0 if (p % 12 in _BLACK_PCS and fnum == 1) else 0.0) + abs(fnum - 3) * 0.15
+                    prev_dp = cur
+                    backptr = [[0] * 5]
+                else:
+                    assert prev_pitch is not None
+                    cur = [1e18] * 5
+                    bp = [0] * 5
+                    for f2 in range(5):
+                        f2num = f2 + 1
+                        if locked and locked != f2num:
+                            cur[f2] = 1e6
+                            continue
+                        for f1 in range(5):
+                            cand = prev_dp[f1] + _step_cost(prev_pitch, f1 + 1, p, f2num, hand)
+                            if cand < cur[f2]:
+                                cur[f2] = cand
+                                bp[f2] = f1
+                    prev_dp = cur
+                    backptr.append(bp)
+                single_chain.append(idx)
+                prev_pitch = p
+            else:
+                _flush_chain()
+                # Order chord low->high (RH) or high->low (LH) and spread across fingers 1..5
+                ordered = sorted(sl, key=lambda i: int(out[i]["pitch"]), reverse=(hand == "L"))
+                k = len(ordered)
+                presets = {
+                    2: [1, 5] if abs(int(out[ordered[-1]]["pitch"]) - int(out[ordered[0]]["pitch"])) >= 8 else [1, 3],
+                    3: [1, 3, 5],
+                    4: [1, 2, 4, 5],
+                }
+                fingers = presets.get(k, [min(5, 1 + round(4 * j / max(1, k - 1))) for j in range(k)])
+                for note_idx, f_val in zip(ordered, fingers):
+                    if not (preserve_manual and out[note_idx].get("finger_locked") and out[note_idx].get("finger")):
+                        out[note_idx]["finger"] = int(f_val)
+        _flush_chain()
+
+    return out
+
+
+def _add_chord_group(
+    measure_el: ET.Element,
+    pitches_and_fingers: List[Tuple[int, Optional[int]]],
+    dur_ticks: int,
+    divisions: int,
+    staff: int,
+    voice: str,
+    prefer_flats: bool,
+    show_fingerings: bool = True,
+) -> None:
+    spelling = _FLAT_SPELLING if prefer_flats else _SHARP_SPELLING
+    parts = _duration_to_type_and_dots(dur_ticks, divisions)
+    # Deduplicate pitches while keeping first finger assignment
+    dedup: Dict[int, Optional[int]] = {}
+    for p, f in pitches_and_fingers:
+        if p not in dedup:
+            dedup[p] = f
+    ordered_pf = sorted(dedup.items(), key=lambda x: x[0])
+    for part_idx, (ticks, ntype, dotted) in enumerate(parts):
+        tie_start = part_idx < len(parts) - 1
+        tie_stop = part_idx > 0
+        for p_idx, (midi_p, finger) in enumerate(ordered_pf):
+            n_el = ET.SubElement(measure_el, "note")
+            if p_idx > 0:
+                ET.SubElement(n_el, "chord")
+            pitch_el = ET.SubElement(n_el, "pitch")
+            step, alter = spelling[midi_p % 12]
+            octave = (midi_p // 12) - 1
+            ET.SubElement(pitch_el, "step").text = step
+            if alter != 0:
+                ET.SubElement(pitch_el, "alter").text = str(alter)
+            ET.SubElement(pitch_el, "octave").text = str(octave)
+            ET.SubElement(n_el, "duration").text = str(ticks)
+            if tie_stop:
+                ET.SubElement(n_el, "tie", {"type": "stop"})
+            if tie_start:
+                ET.SubElement(n_el, "tie", {"type": "start"})
+            ET.SubElement(n_el, "voice").text = voice
+            ET.SubElement(n_el, "type").text = ntype
+            if dotted:
+                ET.SubElement(n_el, "dot")
+            ET.SubElement(n_el, "staff").text = str(staff)
+            emit_finger = show_fingerings and part_idx == 0 and finger in (1, 2, 3, 4, 5)
+            if tie_start or tie_stop or emit_finger:
+                notations = ET.SubElement(n_el, "notations")
+                if tie_stop:
+                    ET.SubElement(notations, "tied", {"type": "stop"})
+                if tie_start:
+                    ET.SubElement(notations, "tied", {"type": "start"})
+                if emit_finger:
+                    tech = ET.SubElement(notations, "technical")
+                    ET.SubElement(tech, "fingering").text = str(finger)
+
+
+def _emit_staff_measure(
+    measure_el: ET.Element,
+    events: List[Tuple[int, int, List[Tuple[int, Optional[int]]]]],
+    measure_ticks: int,
+    divisions: int,
+    staff: int,
+    voice: str,
+    prefer_flats: bool,
+    show_fingerings: bool = True,
+) -> None:
+    """Emit non-overlapping chord/rest sequence filling exactly `measure_ticks`."""
+    cursor = 0
+    for start_t, end_t, pf_list in sorted(events, key=lambda x: x[0]):
+        s = max(cursor, min(start_t, measure_ticks - 1))
+        if s > cursor:
+            _add_rests(measure_el, s - cursor, divisions, staff, voice)
+            cursor = s
+        e = max(cursor + 1, min(end_t, measure_ticks))
+        if e <= cursor:
+            continue
+        _add_chord_group(measure_el, pf_list, e - cursor, divisions, staff, voice, prefer_flats, show_fingerings)
+        cursor = e
+        if cursor >= measure_ticks:
+            break
+    if cursor < measure_ticks:
+        _add_rests(measure_el, measure_ticks - cursor, divisions, staff, voice)
+
+
+@dataclass
+class EngravedScore:
+    musicxml: str
+    bpm: float
+    key_signature: str
+    time_signature: str
+    measures: List[Dict[str, float]]
+    notes: List[Dict]
+    beat_grid: Optional[Dict[str, Any]] = None
+
+
+def _time_to_global_tick_rubato(t_sec: float, beat_times: Sequence[float], ticks_per_beat: float) -> float:
+    """Piecewise-linear warp from wall-clock seconds into continuous MusicXML ticks."""
+    if t_sec <= beat_times[0]:
+        return 0.0
+    if t_sec >= beat_times[-1]:
+        return (len(beat_times) - 1) * ticks_per_beat
+    idx = bisect.bisect_right(beat_times, t_sec) - 1
+    idx = max(0, min(len(beat_times) - 2, idx))
+    t0 = beat_times[idx]
+    t1 = beat_times[idx + 1]
+    frac = (t_sec - t0) / max(1e-4, t1 - t0)
+    return (idx + max(0.0, min(1.0, frac))) * ticks_per_beat
+
+
+def _velocity_to_dynamic(avg_vel: float) -> str:
+    if avg_vel < 36:
+        return "pp"
+    if avg_vel < 54:
+        return "p"
+    if avg_vel < 70:
+        return "mp"
+    if avg_vel < 86:
+        return "mf"
+    if avg_vel < 104:
+        return "f"
+    return "ff"
+
+
+def engrave_piano_score(
+    notes: List[Dict],
+    title: str = "Untitled Piece",
+    bpm: Optional[float] = None,
+    key_signature: Optional[str] = None,
+    time_signature: str = "4/4",
+    quantize_grid: int = 4,  # 4 = 16th notes, 2 = 8th notes
+    split_point: int = 60,
+    show_chords: bool = True,
+    show_fingerings: bool = True,
+    show_dynamics: bool = True,
+    hand_size: str = "M",
+    pedals: Optional[Sequence[Dict]] = None,
+    preserve_manual_hands: bool = True,
+    beat_grid: Optional[Dict[str, Any]] = None,
+    skip_hand_split: bool = False,
+    min_measures: int = 1,
+) -> EngravedScore:
+    """Convert raw piano note list into clean Grand-Staff MusicXML 3.1 + measure timing map.
+
+    When `beat_grid` is supplied (from `CPJKU/beat_this` or `PM2S Beat ONNX`), note onsets and
+    offsets are warped into continuous rubato beat space and each measure emits an exact
+    `<sound tempo="..."/>` so barlines and playback sync stay locked to human rubato phrasing.
+    """
+    use_rubato = bool(
+        beat_grid
+        and isinstance(beat_grid.get("beats"), list)
+        and len(beat_grid["beats"]) >= 4
+        and isinstance(beat_grid.get("measures"), list)
+        and len(beat_grid["measures"]) >= 1
+    )
+
+    if use_rubato and beat_grid is not None:
+        eff_bpm = float(bpm) if bpm and bpm > 20 else float(beat_grid.get("median_bpm") or estimate_bpm(notes))
+        eff_ts = str(beat_grid.get("time_signature") or time_signature or "4/4")
+        first_downbeat_sec = 0.0
+    else:
+        bpm_locked = bool(bpm and bpm > 20)
+        raw_bpm = float(bpm) if bpm_locked else estimate_bpm(notes)
+        eff_ts, det_num, det_den, first_downbeat_sec, eff_bpm = detect_meter_and_tempo(
+            notes, raw_bpm, requested_time_sig=time_signature, bpm_locked=bpm_locked
+        )
+        # Automatically track human rubato barlines via fast pure-NumPy DP when no external beat_grid
+        # was supplied (skips quantized/synthetic MIDI automatically to keep exact constant grids).
+        if not bpm_locked and len(notes) >= 24:
+            auto_grid = track_midi_beats_dp(notes, eff_bpm, det_num, det_den, only_if_rubato=True)
+            if auto_grid is not None and auto_grid.get("measures"):
+                beat_grid = auto_grid
+                use_rubato = True
+                eff_bpm = float(auto_grid.get("median_bpm") or eff_bpm)
+                eff_ts = str(auto_grid.get("time_signature") or eff_ts)
+                first_downbeat_sec = 0.0
+
+    if key_signature and key_signature.lower() != "auto":
+        key_name, fifths, prefer_flats = parse_key_name(key_signature)
+    else:
+        key_name, fifths, prefer_flats = detect_key_signature(notes)
+
+    if skip_hand_split and notes and all(n.get("hand") in ("L", "R") for n in notes):
+        assigned_notes = [dict(n) for n in notes]
+    else:
+        assigned_notes = split_hands_dp(notes, split_point=split_point, preserve_manual=preserve_manual_hands)
+    assigned_notes = assign_piano_fingerings_dp(assigned_notes, hand_size=hand_size, preserve_manual=preserve_manual_hands)
+
+    try:
+        beats_num, beat_type = [int(x) for x in eff_ts.split("/")]
+    except Exception:
+        beats_num, beat_type = 4, 4
+    divisions = 4 if quantize_grid >= 4 else 2  # ticks per quarter note
+    measure_ticks = int(round(beats_num * divisions * (4.0 / beat_type)))
+    quarters_per_bar = measure_ticks / float(divisions)
+    sec_per_quarter = 60.0 / eff_bpm
+    sec_per_tick = sec_per_quarter / float(divisions)
+    measure_dur_sec = measure_ticks * sec_per_tick
+
+    # Detect whether piece is lyrical (almost no real 16th-note runs) to suppress 16th rubato jitter
+    prefer_eighth_grid = False
+    if divisions == 4 and len(assigned_notes) >= 8:
+        att_times: List[float] = []
+        for n in sorted(assigned_notes, key=lambda x: float(x["onset"])):
+            t_on = float(n["onset"])
+            if not att_times or t_on - att_times[-1] > 0.035:
+                att_times.append(t_on)
+        if len(att_times) >= 6:
+            fast_16ths = sum(
+                1 for i in range(1, len(att_times)) if (att_times[i] - att_times[i - 1]) < (0.37 * sec_per_quarter)
+            )
+            prefer_eighth_grid = (fast_16ths / float(len(att_times) - 1)) < 0.09
+
+    max_end = max((float(n["offset"]) for n in assigned_notes), default=4.0)
+
+    # Pickup / lead-in alignment when constant-tempo audio starts with silence or anacrusis
+    pickup_ticks = 0
+    pickup_sec = 0.0
+    if not use_rubato and first_downbeat_sec > 0.16 and len(assigned_notes) >= 8:
+        pickup_quarters = max(1, min(int(round(quarters_per_bar)), int(round(first_downbeat_sec / sec_per_quarter))))
+        pickup_ticks = pickup_quarters * divisions
+        pickup_sec = first_downbeat_sec
+
+    if use_rubato and beat_grid is not None:
+        bg_beats = [float(x) for x in beat_grid["beats"]]
+        bg_measures = list(beat_grid["measures"])
+        bar_beats = max(1, int(beat_grid.get("bar_beats") or beats_num))
+        ticks_per_beat = measure_ticks / float(bar_beats)
+        n_measures = len(bg_measures)
+        downbeats = [float(m["start_sec"]) for m in bg_measures] + [float(bg_measures[-1]["end_sec"])]
+        measure_tick_lengths = [measure_ticks] * n_measures
+    elif pickup_ticks > 0:
+        bg_beats = []
+        bg_measures = []
+        ticks_per_beat = float(divisions)
+        rem_sec = max(measure_dur_sec, max_end - pickup_sec)
+        n_full = max(max(1, int(min_measures) - 1), int(math.ceil(rem_sec / measure_dur_sec)))
+        n_measures = 1 + n_full
+        downbeats = [0.0] + [pickup_sec + i * measure_dur_sec for i in range(n_full + 1)]
+        measure_tick_lengths = [pickup_ticks] + [measure_ticks] * n_full
+    else:
+        bg_beats = []
+        bg_measures = []
+        ticks_per_beat = float(divisions)
+        n_measures = max(max(1, int(min_measures)), int(math.ceil(max_end / measure_dur_sec)))
+        downbeats = [i * measure_dur_sec for i in range(n_measures + 1)]
+        measure_tick_lengths = [measure_ticks] * n_measures
+
+    # Bucket quantized notes into per-measure, per-hand attack maps
+    buckets: List[Dict[str, Dict[int, List[Tuple[int, int, Optional[int], bool]]]]] = [
+        {"R": {}, "L": {}} for _ in range(n_measures)
+    ]
+    measure_note_dicts: List[List[Dict]] = [[] for _ in range(n_measures)]
+    measure_vels: List[List[float]] = [[] for _ in range(n_measures)]
+
+    for n in assigned_notes:
+        hand = "L" if n.get("hand") == "L" else "R"
+        onset_s = float(n["onset"])
+        offset_s = float(n["offset"])
+        if use_rubato:
+            s_tick_f = _time_to_global_tick_rubato(onset_s, bg_beats, ticks_per_beat)
+            e_tick_f = _time_to_global_tick_rubato(offset_s, bg_beats, ticks_per_beat)
+            s_tick_global = max(0, int(round(s_tick_f)))
+            dur_ticks = max(1, int(round(e_tick_f - s_tick_f)))
+            m_idx = s_tick_global // measure_ticks
+            local_s = s_tick_global % measure_ticks
+        elif pickup_ticks > 0:
+            if onset_s < pickup_sec - (0.35 * sec_per_tick):
+                m_idx = 0
+                p_tick_sec = pickup_sec / float(pickup_ticks)
+                local_s = max(0, min(pickup_ticks - 1, int(round(onset_s / max(1e-4, p_tick_sec)))))
+                dur_ticks = max(1, int(round((offset_s - onset_s) / max(1e-4, p_tick_sec))))
+            else:
+                rel_on = max(0.0, onset_s - pickup_sec)
+                s_tick_rel = max(0, int(round(rel_on / sec_per_tick)))
+                dur_ticks = max(1, int(round((offset_s - onset_s) / sec_per_tick)))
+                m_idx = 1 + (s_tick_rel // measure_ticks)
+                local_s = s_tick_rel % measure_ticks
+        else:
+            s_tick_global = max(0, int(round(onset_s / sec_per_tick)))
+            dur_ticks = max(1, int(round((offset_s - onset_s) / sec_per_tick)))
+            m_idx = s_tick_global // measure_ticks
+            local_s = s_tick_global % measure_ticks
+
+        if m_idx >= n_measures:
+            continue
+        cur_m_ticks = measure_tick_lengths[m_idx]
+        local_dur = min(dur_ticks, cur_m_ticks - local_s)
+        finger = int(n["finger"]) if n.get("finger") in (1, 2, 3, 4, 5) else None
+        finger_locked = bool(n.get("finger_locked"))
+        buckets[m_idx][hand].setdefault(local_s, []).append((int(n["pitch"]), local_dur, finger, finger_locked))
+        measure_note_dicts[m_idx].append(n)
+        measure_vels[m_idx].append(float(n.get("velocity", 80)))
+
+    # Summarize per-measure sustain pedal (CC64) state for clean Ped. / * engraving
+    measure_pedal_active: List[bool] = [False] * n_measures
+    if show_dynamics and pedals:
+        ped_sums = [0.0] * n_measures
+        ped_cnts = [0] * n_measures
+        for ps in pedals:
+            t_p = float(ps.get("time", 0.0))
+            if use_rubato or pickup_ticks > 0:
+                m_i = bisect.bisect_right(downbeats, t_p) - 1
+            else:
+                m_i = int(t_p // measure_dur_sec)
+            if 0 <= m_i < n_measures:
+                ped_sums[m_i] += float(ps.get("cc64", 0.0))
+                ped_cnts[m_i] += 1
+        for m_i in range(n_measures):
+            if ped_cnts[m_i] > 0 and (ped_sums[m_i] / ped_cnts[m_i]) >= 0.45:
+                measure_pedal_active[m_i] = True
+
+    # Build clean MusicXML 3.1 Document
+    root = ET.Element("score-partwise", {"version": "3.1"})
+    work = ET.SubElement(root, "work")
+    ET.SubElement(work, "work-title").text = title
+    ident = ET.SubElement(root, "identification")
+    enc = ET.SubElement(ident, "encoding")
+    ET.SubElement(enc, "software").text = "Resona Studio"
+
+    part_list = ET.SubElement(root, "part-list")
+    sp = ET.SubElement(part_list, "score-part", {"id": "P1"})
+    ET.SubElement(sp, "part-name").text = "Piano"
+
+    part = ET.SubElement(root, "part", {"id": "P1"})
+    measures_meta: List[Dict[str, float]] = []
+    last_dyn: Optional[str] = None
+    last_chord_key: Optional[Tuple[str, str, str]] = None
+    pedal_down = False
+    rh_finger_state: Dict[str, Any] = {"after_rest": True}
+    lh_finger_state: Dict[str, Any] = {"after_rest": True}
+
+    for m_idx in range(n_measures):
+        m_num = m_idx + 1
+        cur_m_ticks = measure_tick_lengths[m_idx]
+        m_attrs: Dict[str, str] = {"number": str(m_num)}
+        if pickup_ticks > 0 and m_idx == 0 and pickup_ticks < measure_ticks:
+            m_attrs["implicit"] = "yes"
+        m_el = ET.SubElement(part, "measure", m_attrs)
+
+        if use_rubato:
+            m_start = float(bg_measures[m_idx]["start_sec"])
+            m_end = float(bg_measures[m_idx]["end_sec"])
+            m_dur = max(0.25, m_end - m_start)
+            m_bpm = round((quarters_per_bar * 60.0) / m_dur, 3)
+        elif pickup_ticks > 0:
+            m_start = float(downbeats[m_idx])
+            m_end = float(downbeats[m_idx + 1])
+            m_dur = max(0.15, m_end - m_start)
+            cur_quarters = cur_m_ticks / float(divisions)
+            m_bpm = round((cur_quarters * 60.0) / m_dur, 3) if m_idx == 0 else round(eff_bpm, 2)
+        else:
+            m_start = m_idx * measure_dur_sec
+            m_end = (m_idx + 1) * measure_dur_sec
+            m_bpm = round(eff_bpm, 2)
+
+        measures_meta.append(
+            {
+                "number": m_num,
+                "start_sec": round(m_start, 4),
+                "end_sec": round(m_end, 4),
+                "bpm": round(m_bpm, 2),
+            }
+        )
+
+        if m_idx == 0:
+            attrs = ET.SubElement(m_el, "attributes")
+            ET.SubElement(attrs, "divisions").text = str(divisions)
+            key_el = ET.SubElement(attrs, "key")
+            ET.SubElement(key_el, "fifths").text = str(fifths)
+            time_el = ET.SubElement(attrs, "time")
+            ET.SubElement(time_el, "beats").text = str(beats_num)
+            ET.SubElement(time_el, "beat-type").text = str(beat_type)
+            ET.SubElement(attrs, "staves").text = "2"
+
+            clef1 = ET.SubElement(attrs, "clef", {"number": "1"})
+            ET.SubElement(clef1, "sign").text = "G"
+            ET.SubElement(clef1, "line").text = "2"
+
+            clef2 = ET.SubElement(attrs, "clef", {"number": "2"})
+            ET.SubElement(clef2, "sign").text = "F"
+            ET.SubElement(clef2, "line").text = "4"
+
+            direction = ET.SubElement(m_el, "direction", {"placement": "above"})
+            dtype = ET.SubElement(direction, "direction-type")
+            metro = ET.SubElement(dtype, "metronome")
+            ET.SubElement(metro, "beat-unit").text = "quarter"
+            ET.SubElement(metro, "per-minute").text = str(int(round(eff_bpm)))
+            ET.SubElement(direction, "sound", {"tempo": str(m_bpm)})
+        elif use_rubato or (pickup_ticks > 0 and m_idx == 1):
+            # Exact per-measure tempo sync so Verovio's timemap tracks rubato / pickup alignment
+            ET.SubElement(m_el, "sound", {"tempo": str(m_bpm)})
+
+        if show_chords and measure_note_dicts[m_idx]:
+            chord = detect_weighted_chord_label(measure_note_dicts[m_idx], prefer_flats, key_fifths=fifths)
+            if chord is not None and chord != last_chord_key:
+                c_step, c_alter, c_kind = chord
+                harm = ET.SubElement(m_el, "harmony")
+                r_el = ET.SubElement(harm, "root")
+                ET.SubElement(r_el, "root-step").text = c_step
+                if c_alter != "0":
+                    ET.SubElement(r_el, "root-alter").text = c_alter
+                ET.SubElement(harm, "kind").text = c_kind
+                last_chord_key = chord
+        elif not measure_note_dicts[m_idx]:
+            last_chord_key = None
+
+        if show_dynamics and measure_vels[m_idx]:
+            avg_v = sum(measure_vels[m_idx]) / len(measure_vels[m_idx])
+            dyn = _velocity_to_dynamic(avg_v)
+            if last_dyn is None or (dyn != last_dyn and (m_idx % 2 == 0)):
+                dyn_dir = ET.SubElement(m_el, "direction", {"placement": "below"})
+                dyn_dt = ET.SubElement(dyn_dir, "direction-type")
+                dyn_el = ET.SubElement(dyn_dt, "dynamics")
+                ET.SubElement(dyn_el, dyn)
+                ET.SubElement(dyn_dir, "staff").text = "1"
+                last_dyn = dyn
+
+        # Staff 1 (Treble / Right Hand) with conditional 2-voice polyphony + beat-grouped beaming
+        rh_clean = clean_hand_events(
+            buckets[m_idx]["R"], cur_m_ticks, divisions, prefer_eighth_grid=prefer_eighth_grid
+        )
+        rh_v1, rh_v2 = split_polyphonic_voices(rh_clean, cur_m_ticks, divisions)
+        emit_voice_measure(
+            m_el, rh_v1, cur_m_ticks, divisions, beats_num, beat_type,
+            staff=1, voice="1", prefer_flats=prefer_flats,
+            show_fingerings=show_fingerings,
+            stem_dir="up" if rh_v2 else None,
+            fingering_state=rh_finger_state,
+        )
+        if rh_v2:
+            b_rh = ET.SubElement(m_el, "backup")
+            ET.SubElement(b_rh, "duration").text = str(cur_m_ticks)
+            emit_voice_measure(
+                m_el, rh_v2, cur_m_ticks, divisions, beats_num, beat_type,
+                staff=1, voice="2", prefer_flats=prefer_flats,
+                show_fingerings=False,
+                stem_dir="down",
+            )
+
+        # Backup full measure before emitting Staff 2 (Bass / Left Hand)
+        backup = ET.SubElement(m_el, "backup")
+        ET.SubElement(backup, "duration").text = str(cur_m_ticks)
+
+        if show_dynamics:
+            want_ped = measure_pedal_active[m_idx]
+            if want_ped and not pedal_down:
+                p_dir = ET.SubElement(m_el, "direction", {"placement": "below"})
+                p_dt = ET.SubElement(p_dir, "direction-type")
+                ET.SubElement(p_dt, "pedal", {"type": "start", "line": "no", "sign": "yes"})
+                ET.SubElement(p_dir, "staff").text = "2"
+                pedal_down = True
+            elif not want_ped and pedal_down:
+                p_dir = ET.SubElement(m_el, "direction", {"placement": "below"})
+                p_dt = ET.SubElement(p_dir, "direction-type")
+                ET.SubElement(p_dt, "pedal", {"type": "stop", "line": "no", "sign": "yes"})
+                ET.SubElement(p_dir, "staff").text = "2"
+                pedal_down = False
+
+        lh_clean = clean_hand_events(
+            buckets[m_idx]["L"], cur_m_ticks, divisions, prefer_eighth_grid=prefer_eighth_grid
+        )
+        lh_v1, lh_v2 = split_polyphonic_voices(lh_clean, cur_m_ticks, divisions)
+        emit_voice_measure(
+            m_el, lh_v1, cur_m_ticks, divisions, beats_num, beat_type,
+            staff=2, voice="5", prefer_flats=prefer_flats,
+            show_fingerings=show_fingerings,
+            stem_dir="up" if lh_v2 else None,
+            fingering_state=lh_finger_state,
+        )
+        if lh_v2:
+            b_lh = ET.SubElement(m_el, "backup")
+            ET.SubElement(b_lh, "duration").text = str(cur_m_ticks)
+            emit_voice_measure(
+                m_el, lh_v2, cur_m_ticks, divisions, beats_num, beat_type,
+                staff=2, voice="6", prefer_flats=prefer_flats,
+                show_fingerings=False,
+                stem_dir="down",
+            )
+
+    xml_str = '<?xml version="1.0" encoding="UTF-8"?>\n' + ET.tostring(root, encoding="unicode")
+    return EngravedScore(
+        musicxml=xml_str,
+        bpm=round(eff_bpm, 1),
+        key_signature=key_name,
+        time_signature=f"{beats_num}/{beat_type}",
+        measures=measures_meta,
+        notes=assigned_notes,
+        beat_grid=beat_grid if use_rubato else None,
+    )

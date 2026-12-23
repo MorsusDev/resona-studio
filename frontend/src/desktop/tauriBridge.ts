@@ -1,0 +1,274 @@
+/**
+ * Tauri 2 Native Desktop Bridge (graceful no-op in standard browser mode).
+ *
+ * - Resolves the Rust-managed local backend URL (`http://127.0.0.1:8742`)
+ * - Connects low-latency native Rust `midir` USB/Bluetooth MIDI Input & Output
+ * - Exposes frameless window controls (Minimize, Maximize/Restore, Close)
+ */
+
+import type { MidiDevicesCallback, MidiNoteCallback, MidiPedalCallback } from "../midi/webMidi";
+
+export function isTauriDesktop(): boolean {
+  return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+}
+
+export interface DesktopBackendStatus {
+  state: "starting" | "bootstrapping" | "ready" | "error";
+  message: string;
+  url: string;
+}
+
+export async function resolveDesktopBackendUrl(): Promise<string> {
+  if (!isTauriDesktop()) return "";
+  try {
+    const { invoke } = await import("@tauri-apps/api/core");
+    const url = await invoke<string>("get_backend_url");
+    return (url || "").replace(/\/+$/, "");
+  } catch {
+    return "http://127.0.0.1:8742";
+  }
+}
+
+export async function getDesktopBackendStatus(): Promise<DesktopBackendStatus | null> {
+  if (!isTauriDesktop()) return null;
+  try {
+    const { invoke } = await import("@tauri-apps/api/core");
+    return await invoke<DesktopBackendStatus>("get_backend_status");
+  } catch {
+    return null;
+  }
+}
+
+type NativeMidiEvent =
+  | { kind: "note_on"; pitch: number; velocity: number }
+  | { kind: "note_off"; pitch: number }
+  | { kind: "pedal"; cc: number; value: number }
+  | { kind: "devices"; names: string[] }
+  | { kind: "output_devices"; names: string[] };
+
+export async function startNativeMidiBridge(
+  onNote: MidiNoteCallback,
+  onPedal: MidiPedalCallback,
+  onDevices: MidiDevicesCallback,
+  onOutputs?: MidiDevicesCallback
+): Promise<boolean> {
+  if (!isTauriDesktop()) return false;
+  try {
+    const { Channel, invoke } = await import("@tauri-apps/api/core");
+    const ch = new Channel<NativeMidiEvent>();
+    ch.onmessage = (ev) => {
+      if (!ev) return;
+      const recvMs = performance.now();
+      if (ev.kind === "note_on") onNote("on", ev.pitch, ev.velocity, recvMs);
+      else if (ev.kind === "note_off") onNote("off", ev.pitch, 0, recvMs);
+      else if (ev.kind === "pedal") onPedal(ev.cc, ev.value);
+      else if (ev.kind === "devices") onDevices(ev.names);
+      else if (ev.kind === "output_devices") onOutputs?.(ev.names);
+    };
+    const names = await invoke<string[]>("start_native_midi", { channel: ch });
+    onDevices(names ?? []);
+    if (onOutputs) {
+      const outs = await invoke<string[]>("list_native_midi_outputs").catch(() => []);
+      onOutputs(outs ?? []);
+    }
+    return true;
+  } catch (err) {
+    console.warn("Native Rust MIDI bridge unavailable, falling back to WebMIDI:", err);
+    return false;
+  }
+}
+
+export async function listNativeMidiOutputs(): Promise<string[]> {
+  if (!isTauriDesktop()) return [];
+  try {
+    const { invoke } = await import("@tauri-apps/api/core");
+    return (await invoke<string[]>("list_native_midi_outputs")) ?? [];
+  } catch {
+    return [];
+  }
+}
+
+export async function connectNativeMidiOutput(portName: string | null): Promise<string | null> {
+  if (!isTauriDesktop()) return null;
+  try {
+    const { invoke } = await import("@tauri-apps/api/core");
+    return await invoke<string | null>("connect_native_midi_output", { portName });
+  } catch {
+    return null;
+  }
+}
+
+export function sendNativeMidiBytes(bytes: number[]): void {
+  if (!isTauriDesktop() || bytes.length === 0) return;
+  void import("@tauri-apps/api/core").then(({ invoke }) => {
+    void invoke("send_native_midi", { bytes }).catch(() => {});
+  });
+}
+
+export async function setNativeLocalControl(enabled: boolean): Promise<void> {
+  if (!isTauriDesktop()) return;
+  try {
+    const { invoke } = await import("@tauri-apps/api/core");
+    await invoke("set_native_local_control", { enabled });
+  } catch {
+    // No-op when no output port is connected
+  }
+}
+
+export interface MidiDeviceDescriptor {
+  name: string;
+  transport: "usb" | "ble" | "midi2" | "virtual" | string;
+  direction: "in" | "out" | string;
+}
+
+export async function listNativeMidiDescriptors(): Promise<MidiDeviceDescriptor[]> {
+  if (!isTauriDesktop()) return [];
+  try {
+    const { invoke } = await import("@tauri-apps/api/core");
+    return (await invoke<MidiDeviceDescriptor[]>("list_native_midi_descriptors")) ?? [];
+  } catch {
+    return [];
+  }
+}
+
+// --- Native Rust Low-Latency SoundFont Audio (`rustysynth` + `cpal`) ---
+export interface NativeAudioStatus {
+  active: boolean;
+  device_name: string | null;
+  soundfont_name: string | null;
+  sample_rate: number;
+  buffer_frames: number;
+  estimated_latency_ms: number;
+  error: string | null;
+}
+
+export async function listNativeAudioDevices(): Promise<string[]> {
+  if (!isTauriDesktop()) return [];
+  try {
+    const { invoke } = await import("@tauri-apps/api/core");
+    return (await invoke<string[]>("list_native_audio_devices")) ?? [];
+  } catch {
+    return [];
+  }
+}
+
+export async function getNativeAudioStatus(): Promise<NativeAudioStatus | null> {
+  if (!isTauriDesktop()) return null;
+  try {
+    const { invoke } = await import("@tauri-apps/api/core");
+    return await invoke<NativeAudioStatus>("get_native_audio_status");
+  } catch {
+    return null;
+  }
+}
+
+export async function startNativeAudio(
+  sf2Path?: string | null,
+  deviceName?: string | null
+): Promise<NativeAudioStatus> {
+  const { invoke } = await import("@tauri-apps/api/core");
+  return invoke<NativeAudioStatus>("start_native_audio", {
+    sf2Path: sf2Path ?? null,
+    deviceName: deviceName ?? null,
+  });
+}
+
+export async function stopNativeAudio(): Promise<void> {
+  if (!isTauriDesktop()) return;
+  try {
+    const { invoke } = await import("@tauri-apps/api/core");
+    await invoke("stop_native_audio");
+  } catch {
+    // ignore
+  }
+}
+
+export function nativeAudioNoteOn(channel: number, pitch: number, velocity: number): void {
+  if (!isTauriDesktop()) return;
+  void import("@tauri-apps/api/core").then(({ invoke }) => {
+    void invoke("native_audio_note_on", { channel, pitch, velocity }).catch(() => {});
+  });
+}
+
+export function nativeAudioNoteOff(channel: number, pitch: number): void {
+  if (!isTauriDesktop()) return;
+  void import("@tauri-apps/api/core").then(({ invoke }) => {
+    void invoke("native_audio_note_off", { channel, pitch }).catch(() => {});
+  });
+}
+
+export function nativeAudioCc(channel: number, cc: number, value: number): void {
+  if (!isTauriDesktop()) return;
+  void import("@tauri-apps/api/core").then(({ invoke }) => {
+    void invoke("native_audio_cc", { channel, cc, value }).catch(() => {});
+  });
+}
+
+export function nativeAudioAllNotesOff(): void {
+  if (!isTauriDesktop()) return;
+  void import("@tauri-apps/api/core").then(({ invoke }) => {
+    void invoke("native_audio_all_notes_off").catch(() => {});
+  });
+}
+
+// --- Native WLED UDP LED Strip Output ---
+export interface WledConfig {
+  enabled: boolean;
+  host: string;
+  port: number;
+  led_count: number;
+  start_led: number;
+  end_led: number;
+  reversed: boolean;
+  brightness: number;
+}
+
+export interface WledKeyLight {
+  pitch: number;
+  r: number;
+  g: number;
+  b: number;
+}
+
+export async function configureWled(config: WledConfig): Promise<WledConfig | null> {
+  if (!isTauriDesktop()) return null;
+  try {
+    const { invoke } = await import("@tauri-apps/api/core");
+    return await invoke<WledConfig>("configure_wled", { config });
+  } catch {
+    return null;
+  }
+}
+
+export function sendWledKeys(keys: WledKeyLight[]): void {
+  if (!isTauriDesktop()) return;
+  void import("@tauri-apps/api/core").then(({ invoke }) => {
+    void invoke("send_wled_keys", { keys }).catch(() => {});
+  });
+}
+
+export async function testWledStrip(): Promise<void> {
+  if (!isTauriDesktop()) return;
+  const { invoke } = await import("@tauri-apps/api/core");
+  await invoke("test_wled_strip");
+}
+
+export async function desktopMinimize(): Promise<void> {
+  if (!isTauriDesktop()) return;
+  const { getCurrentWindow } = await import("@tauri-apps/api/window");
+  await getCurrentWindow().minimize();
+}
+
+export async function desktopToggleMaximize(): Promise<boolean> {
+  if (!isTauriDesktop()) return false;
+  const { getCurrentWindow } = await import("@tauri-apps/api/window");
+  const win = getCurrentWindow();
+  await win.toggleMaximize();
+  return win.isMaximized();
+}
+
+export async function desktopClose(): Promise<void> {
+  if (!isTauriDesktop()) return;
+  const { getCurrentWindow } = await import("@tauri-apps/api/window");
+  await getCurrentWindow().close();
+}

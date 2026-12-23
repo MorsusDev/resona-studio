@@ -1,0 +1,58 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Resona Studio",
+  "version": "1.0.0",
+  "identifier": "dev.morsus.resona-studio",
+  "build": {
+    "beforeDevCommand": "pnpm dev",
+    "devUrl": "http://localhost:5173",
+    "beforeBuildCommand": "pnpm build",
+    "frontendDist": "../frontend/dist"
+  },
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "Resona Studio",
+        "width": 1440,
+        "height": 900,
+        "minWidth": 500,
+        "minHeight": 600,
+        "center": true,
+        "decorations": false,
+        "resizable": true,
+        "backgroundColor": "#111114"
+      }
+    ],
+    "security": {
+      "csp": null
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": "all",
+    "resources": {
+      "../backend/pyproject.toml": "backend/pyproject.toml",
+      "../backend/app/*.py": "backend/app/",
+      "../backend/app/core/*.py": "backend/app/core/",
+      "../backend/app/features/companion/*.py": "backend/app/features/companion/",
+      "../backend/app/features/engrave/*.py": "backend/app/features/engrave/",
+      "../backend/app/features/export/*.py": "backend/app/features/export/",
+      "../backend/app/features/library/*.py": "backend/app/features/library/",
+      "../backend/app/features/practice/*.py": "backend/app/features/practice/",
+      "../backend/app/features/transcribe/*.py": "backend/app/features/transcribe/"
+    },
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
+      "icons/icon.ico"
+    ],
+    "windows": {
+      "webviewInstallMode": {
+        "type": "downloadBootstrapper"
+      }
+    }
+  }
+}

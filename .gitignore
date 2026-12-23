@@ -1,0 +1,31 @@
+# Dependencies & Virtual Environments
+node_modules/
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.pytest_tmp/
+
+# Build Outputs & Native Artifacts
+frontend/dist/
+src-tauri/target/
+src-tauri/gen/
+
+# Local Data, Media & Logs
+backend/data/
+*.db
+*.sqlite*
+*.wav
+*.flac
+*.mp3
+*.mid
+*.musicxml
+*.mxl
+*.pdf
+*.sf2
+*.sf3
+*.log
+.DS_Store
+Thumbs.db

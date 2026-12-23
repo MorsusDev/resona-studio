@@ -1,0 +1,2034 @@
+import { create } from "zustand";
+import {
+  api,
+  setApiBaseUrl,
+  type AnnotationItem,
+  type AudioSourceMode,
+  type BookmarkItem,
+  type FollowMode,
+  type FsrsQueueResponse,
+  type NoteEvent,
+  type PieceStatus,
+  type PluginInfo,
+  type PracticeStats,
+  type SongDetail,
+  type SongSummary,
+  type SystemInfo,
+  type TakeCompareResult,
+  type TranscribeJob,
+  type TranscribeOptions,
+} from "../api/client";
+import { masterClock } from "../audio/masterClock";
+import { micFollowerClient } from "../audio/micFollowerClient";
+import { pianoEngine, type PianoToneId, type PlayAlongMetrics, type WaitHandMode } from "../audio/pianoEngine";
+import {
+  configureWled,
+  getDesktopBackendStatus,
+  getNativeAudioStatus,
+  isTauriDesktop,
+  resolveDesktopBackendUrl,
+  type DesktopBackendStatus,
+  type NativeAudioStatus,
+} from "../desktop/tauriBridge";
+import type { GeneratedExercise } from "../midi/pianistTrainers";
+import {
+  applyHandPaletteCss,
+  centsToA4Hz,
+  KEYBOARD_PRESETS,
+  loadHardwareSettings,
+  midiOutputBridge,
+  saveHardwareSettings,
+  type KeyboardRangePreset,
+  type PianistHardwareSettings,
+} from "../midi/midiSettings";
+import { midiScoreFollower } from "../midi/scoreFollower";
+import {
+  detectAutoBookmarks,
+  type ArrangementMode,
+  type RhythmicVariationMode,
+} from "../midi/songAnalytics";
+import { setActiveNoteNaming } from "../midi/theory";
+
+export type LayoutMode = "split" | "sheet" | "waterfall";
+export type LeftTab = "library" | "metronome" | "chords" | "journal";
+export type InspectorTab = "mix" | "score" | "midi" | "ai";
+export type ScoreFont = "Leland" | "Bravura" | "Petaluma";
+export type RollFxPreset = "cinema" | "studio" | "minimal";
+export type PracticeStageMode = "play_along" | "spotlight";
+export type SpotlightTier = "rehearsal" | "interpretation" | "recital";
+export type ReviewPlaybackMode = "both" | "take" | "score";
+
+export interface ReviewOverlayState {
+  result: TakeCompareResult;
+  startSec: number;
+  endSec: number;
+  alignedTakeNotes: NoteEvent[];
+}
+
+export interface BackwardsChainState {
+  active: boolean;
+  targetStartBar: number;
+  targetEndBar: number;
+  currentStartBar: number;
+}
+
+export interface UncertainHandCluster {
+  index: number;
+  startSec: number;
+  endSec: number;
+  noteIds: string[];
+  minConfidence: number;
+  measure: number | null;
+}
+
+export function computeUncertainHandClusters(
+  notes: NoteEvent[],
+  measures: Array<{ number: number; start_sec: number; end_sec: number }>,
+  threshold = 0.72
+): UncertainHandCluster[] {
+  const candidates = notes
+    .filter((n) => !n.hand_locked && typeof n.hand_confidence === "number" && n.hand_confidence < threshold)
+    .sort((a, b) => a.onset - b.onset);
+  if (candidates.length === 0) return [];
+
+  const clusters: UncertainHandCluster[] = [];
+  for (const n of candidates) {
+    const prev = clusters[clusters.length - 1];
+    if (prev && n.onset - prev.endSec <= 1.6) {
+      prev.endSec = Math.max(prev.endSec, n.offset);
+      prev.noteIds.push(n.id);
+      prev.minConfidence = Math.min(prev.minConfidence, n.hand_confidence ?? 1);
+    } else {
+      const m = measures.find((x) => n.onset >= x.start_sec && n.onset < x.end_sec);
+      clusters.push({
+        index: clusters.length,
+        startSec: n.onset,
+        endSec: n.offset,
+        noteIds: [n.id],
+        minConfidence: n.hand_confidence ?? 0.5,
+        measure: m ? m.number : null,
+      });
+    }
+  }
+  return clusters;
+}
+
+interface StudioState {
+  system: SystemInfo | null;
+  plugins: PluginInfo[];
+  songs: SongSummary[];
+  currentSong: SongDetail | null;
+  selectedNoteId: string | null;
+  selectedNoteIds: string[];
+  pastNotes: NoteEvent[][];
+  futureNotes: NoteEvent[][];
+
+  // Playback & Practice
+  isPlaying: boolean;
+  speed: number;
+  transpose: number;
+  loopEnabled: boolean;
+  loopStart: number;
+  loopEnd: number;
+  autoRampEnabled: boolean;
+  rampStepPct: number;
+  rampMaxSpeed: number;
+  crossfade: number;
+  audioSource: AudioSourceMode;
+  pianoTone: PianoToneId;
+  customSoundFontName: string | null;
+  rhEnabled: boolean;
+  lhEnabled: boolean;
+  rhVolume: number;
+  lhVolume: number;
+  masterVolume: number;
+  metronomeEnabled: boolean;
+  metronomeSubdiv: number;
+  waitMode: boolean;
+  waitHand: WaitHandMode;
+  followMode: FollowMode;
+  followConfidence: number;
+  followError: string | null;
+  countInBars: 0 | 1 | 2;
+  countInText: string | null;
+  memoryFadePct: number; // 0..100
+  rollLookaheadSec: number;
+
+  // Live Play-Along Accuracy, Practice Journal, DTW Review & USB MIDI Take Recorder
+  playAlong: PlayAlongMetrics;
+  practiceStats: PracticeStats | null;
+  fsrsQueue: FsrsQueueResponse | null;
+  sessionStartMs: number | null;
+  midiTakeRecording: boolean;
+  takeCompareResult: TakeCompareResult | null;
+
+  // Phase B: Dedicated Practice Stage, Spotlight Tiers, Post-Run Review & Conservatory Drills
+  practiceStageOpen: boolean;
+  practiceMode: PracticeStageMode;
+  spotlightTier: SpotlightTier;
+  reviewOverlay: ReviewOverlayState | null;
+  reviewPlaybackMode: ReviewPlaybackMode;
+  backwardsChain: BackwardsChainState | null;
+  rhythmicVariation: RhythmicVariationMode;
+  arrangementMode: ArrangementMode;
+  showDifficultyHeatmap: boolean;
+  companionModalOpen: boolean;
+  handMirrorOpen: boolean;
+  nativeAudioStatus: NativeAudioStatus | null;
+
+  // Transcription Settings
+  transcribeOpts: TranscribeOptions;
+  activeJob: TranscribeJob | null;
+  busyMessage: string | null;
+  backendBootStatus: DesktopBackendStatus | null;
+
+  // UI & Layout
+  layout: LayoutMode;
+  leftTab: LeftTab;
+  inspectorTab: InspectorTab;
+  scoreFont: ScoreFont;
+  leftOpen: boolean;
+  rightOpen: boolean;
+  darkSheetPaper: boolean;
+  showPitchLabels: boolean;
+  showPerformanceCurves: boolean;
+  annotateMode: boolean;
+  rollFxPreset: RollFxPreset;
+  scaleRootPc: number;
+  scaleName: string;
+  theoryHighlightPitches: number[];
+  trainerModal: "sight_reading" | "ear_trainer" | null;
+  exportModal: "mp4" | "wav" | null;
+  commandPaletteOpen: boolean;
+
+  // Hardware WebMIDI & Ergonomics
+  midiDevices: string[];
+  midiOutputDevices: string[];
+  livePressedPitches: number[];
+  liveSustainValue: number;
+  hardware: PianistHardwareSettings;
+  learningRangeStage: "idle" | "low" | "high";
+  learnedLowTemp: number | null;
+  uncertainHandIdx: number;
+
+  // Actions
+  init: () => Promise<void>;
+  refreshPlugins: () => Promise<void>;
+  installPlugin: (pluginId: string) => Promise<void>;
+  refreshSongs: () => Promise<void>;
+  refreshPracticeStats: () => Promise<void>;
+  refreshFsrsQueue: () => Promise<void>;
+  submitFsrsReview: (payload: {
+    song_id: string;
+    song_title?: string;
+    section_id?: string;
+    section_label?: string;
+    rating: 1 | 2 | 3 | 4;
+    start_sec?: number | null;
+    end_sec?: number | null;
+  }) => Promise<void>;
+  deleteFsrsCard: (cardId: string) => Promise<void>;
+  enterPracticeStage: (mode?: PracticeStageMode) => void;
+  exitPracticeStage: () => void;
+  setPracticeMode: (mode: PracticeStageMode) => void;
+  setSpotlightTier: (tier: SpotlightTier) => void;
+  finishPracticeRun: () => Promise<void>;
+  setReviewPlaybackMode: (mode: ReviewPlaybackMode) => void;
+  revisitWeakBars: () => void;
+  clearReviewOverlay: () => void;
+  startBackwardsChain: (startBar: number, endBar: number) => void;
+  expandBackwardsChain: () => boolean;
+  stopBackwardsChain: () => void;
+  setRhythmicVariation: (mode: RhythmicVariationMode) => void;
+  setArrangementMode: (mode: ArrangementMode) => void;
+  setCompanionModalOpen: (open: boolean) => void;
+  setHandMirrorOpen: (open: boolean) => void;
+  loadStarterPack: () => Promise<number>;
+  refreshNativeAudioStatus: () => Promise<void>;
+  toggleDifficultyHeatmap: () => void;
+  autoGenerateBookmarks: () => Promise<number>;
+  applyTappedBeatGrid: (tapTimes: number[], timeSignature: string, snapToOnsets?: boolean) => Promise<void>;
+  selectSong: (id: string) => Promise<void>;
+  createBlankSong: (title?: string, bpm?: number, timeSignature?: string) => Promise<void>;
+  uploadFile: (file: File, customTitle?: string) => Promise<void>;
+  scanSheetFile: (file: File, customTitle?: string) => Promise<void>;
+  importFromUrl: (url: string, customTitle?: string) => Promise<void>;
+  toggleMidiTakeRecord: () => Promise<void>;
+  togglePlay: () => void;
+  stopPlayback: () => void;
+  seek: (sec: number) => void;
+  setSpeed: (s: number) => void;
+  setTranspose: (st: number) => void;
+  setLoop: (enabled: boolean, start?: number, end?: number) => void;
+  setAutoRamp: (enabled: boolean, stepPct?: number, maxSpeed?: number) => void;
+  setCrossfade: (val: number) => void;
+  setAudioSource: (source: AudioSourceMode) => void;
+  setPianoTone: (tone: PianoToneId) => void;
+  loadCustomSoundFont: (file: File) => Promise<void>;
+  setTheoryHighlightPitches: (pitches: number[]) => void;
+  setTrainerModal: (modal: "sight_reading" | "ear_trainer" | null) => void;
+  setExportModal: (modal: "mp4" | "wav" | null) => void;
+  loadGeneratedExercise: (ex: GeneratedExercise) => void;
+  setHandState: (hand: "L" | "R", enabled?: boolean, volume?: number) => void;
+  setMasterVolume: (val: number) => void;
+  setMetronome: (enabled: boolean, subdiv?: number) => void;
+  setWaitMode: (enabled: boolean, hand?: WaitHandMode) => void;
+  setFollowMode: (mode: FollowMode) => Promise<void>;
+  setCountInBars: (bars: 0 | 1 | 2) => void;
+  setMemoryFadePct: (pct: number) => void;
+  setRollLookaheadSec: (sec: number) => void;
+  resetPlayAlong: () => void;
+  savePracticeSession: () => Promise<void>;
+  addBookmark: (timeSec?: number, label?: string) => Promise<void>;
+  removeBookmark: (bookmarkId: string) => Promise<void>;
+  upsertAnnotation: (measure: number, text: string, color?: string | null) => Promise<void>;
+  removeAnnotation: (annotationId: string) => Promise<void>;
+  updateSongMeta: (songId: string, meta: { status?: PieceStatus; tags?: string[] }) => Promise<void>;
+  compareWithTake: (takeSongId: string, useLoopSlice?: boolean) => Promise<void>;
+  clearTakeCompare: () => void;
+  setLayout: (layout: LayoutMode) => void;
+  setLeftTab: (tab: LeftTab) => void;
+  setInspectorTab: (tab: InspectorTab) => void;
+  setScoreFont: (font: ScoreFont) => void;
+  toggleLeft: () => void;
+  toggleRight: () => void;
+  toggleDarkSheetPaper: () => void;
+  togglePitchLabels: () => void;
+  togglePerformanceCurves: () => void;
+  setAnnotateMode: (enabled: boolean) => void;
+  setRollFxPreset: (preset: RollFxPreset) => void;
+  setScaleOverlay: (rootPc: number, scaleName: string) => void;
+  setCommandPaletteOpen: (open: boolean) => void;
+  setTranscribeOpts: (partial: Partial<TranscribeOptions>) => void;
+  applyPedalSustainToCurrentSong: () => Promise<void>;
+  selectNote: (id: string | null, additive?: boolean) => void;
+  addNoteAt: (pitch: number, onset: number, duration?: number) => Promise<void>;
+  flipSelectedNoteHand: () => Promise<void>;
+  setSelectedNoteFinger: (finger: number) => Promise<void>;
+  updateNoteTiming: (noteId: string, onset: number, offset: number, pitch?: number) => Promise<void>;
+  deleteSelectedNote: () => Promise<void>;
+  undoNotes: () => Promise<void>;
+  redoNotes: () => Promise<void>;
+  joinSelectedNotes: () => Promise<void>;
+  autoJoinChoppedNotes: () => Promise<number>;
+  stepThrough: (direction: 1 | -1) => void;
+  jumpToUncertainHand: (index: number, loopPassage?: boolean) => void;
+  confirmUncertainHandCluster: (noteIds: string[]) => Promise<void>;
+  updateHardware: (partial: Partial<PianistHardwareSettings>) => Promise<void>;
+  applyKeyboardPreset: (preset: Exclude<KeyboardRangePreset, "custom">) => Promise<void>;
+  startLearnKeyboardRange: () => void;
+  cancelLearnKeyboardRange: () => void;
+  consumeLearnedRangeKey: (pitch: number) => boolean;
+  setMidiOutputDevices: (devs: string[]) => void;
+  setLiveSustainValue: (val01: number) => void;
+  reEngraveCurrent: (opts: {
+    bpm?: number | null;
+    key_signature?: string | null;
+    time_signature: string;
+    quantize_grid: number;
+    split_point: number;
+    show_chords: boolean;
+    show_fingerings: boolean;
+    show_dynamics: boolean;
+    hand_size: "S" | "M" | "L";
+    rubato_beat_track?: boolean;
+  }) => Promise<void>;
+  toggleFavoriteSong: (id: string) => Promise<void>;
+  deleteSongById: (id: string) => Promise<void>;
+  setMidiDevices: (devs: string[]) => void;
+  setLiveKey: (type: "on" | "off", pitch: number) => void;
+}
+
+function syncEngineFromState(st: StudioState): void {
+  const song = st.currentSong;
+  const beatsPerBar = song ? parseInt(song.time_signature.split("/")[0] || "4", 10) || 4 : 4;
+  pianoEngine.updateConfig({
+    notes: song?.notes ?? [],
+    pedals: song?.pedals ?? [],
+    measures: song?.measures ?? [],
+    rhEnabled: st.rhEnabled,
+    lhEnabled: st.lhEnabled,
+    rhVolume: st.rhVolume,
+    lhVolume: st.lhVolume,
+    masterVolume: st.masterVolume,
+    crossfade: song?.has_audio ? st.crossfade : 1.0,
+    transpose: st.transpose,
+    metronomeEnabled: st.metronomeEnabled,
+    bpm: song?.bpm ?? 120,
+    beatsPerBar,
+    metronomeSubdiv: st.metronomeSubdiv,
+    waitMode: st.waitMode,
+    waitHand: st.waitHand,
+    countInBars: st.countInBars,
+    liveBypassLimiter: st.hardware.liveBypassLimiter,
+    keyboardRangeLow: st.hardware.keyboardRangeLow,
+    keyboardRangeHigh: st.hardware.keyboardRangeHigh,
+    octaveInOutOfRange: st.hardware.octaveInOutOfRange,
+    midiOutputMode: st.hardware.midiOutputMode,
+    a4TuningCents: st.hardware.a4TuningCents,
+    rhythmicVariation: st.rhythmicVariation,
+    arrangementMode: st.arrangementMode,
+    reviewPlaybackMode: st.reviewOverlay ? st.reviewPlaybackMode : "score",
+    reviewTakeNotes: st.reviewOverlay ? st.reviewOverlay.alignedTakeNotes : [],
+    nativeAudioActive: Boolean(st.nativeAudioStatus?.active),
+    wledEnabled: st.hardware.wledEnabled,
+    handPaletteId: st.hardware.handPaletteId,
+  });
+}
+
+const EMPTY_METRICS: PlayAlongMetrics = {
+  hits: 0,
+  misses: 0,
+  streak: 0,
+  bestStreak: 0,
+  accuracyPct: 100,
+  avgTimingMs: 0,
+};
+
+let masteryPersistTimer: number | null = null;
+let noteEditRev = 0;
+let savedPracticeLayout: {
+  leftOpen: boolean;
+  rightOpen: boolean;
+  layout: LayoutMode;
+  speed: number;
+  waitMode: boolean;
+  metronomeEnabled: boolean;
+  showPitchLabels: boolean;
+} | null = null;
+
+function alignCapturedTakeToReference(
+  capturedNotes: NoteEvent[],
+  result: TakeCompareResult,
+  startSec: number
+): NoteEvent[] {
+  const out: NoteEvent[] = [];
+  let idx = 0;
+  for (const r of result.note_reviews ?? []) {
+    if (r.status === "missed") continue;
+    const shiftSec = (r.drift_ms || 0) / 1000;
+    const on = Math.max(0, r.onset + shiftSec);
+    const dur = Math.max(0.08, r.offset - r.onset);
+    out.push({
+      id: `rev_m_${idx++}`,
+      pitch: r.pitch,
+      onset: on,
+      offset: on + dur,
+      velocity: r.take_vel ?? r.ref_vel ?? 82,
+      hand: r.hand === "L" ? "L" : "R",
+    });
+  }
+  for (const ex of result.extra_notes ?? []) {
+    out.push({
+      id: `rev_e_${idx++}`,
+      pitch: ex.pitch,
+      onset: ex.aligned_onset,
+      offset: ex.aligned_offset,
+      velocity: ex.velocity,
+      hand: ex.pitch < 60 ? "L" : "R",
+    });
+  }
+  if (out.length === 0 && capturedNotes.length > 0) {
+    return capturedNotes.map((n, i) => ({
+      ...n,
+      id: `rev_raw_${i}`,
+      onset: startSec + n.onset,
+      offset: startSec + n.offset,
+    }));
+  }
+  return out.sort((a, b) => a.onset - b.onset || a.pitch - b.pitch);
+}
+
+const initialHardware = loadHardwareSettings();
+masterClock.setPreferredLatencyHint(initialHardware.latencyMode);
+setActiveNoteNaming(initialHardware.noteNaming);
+applyHandPaletteCss(initialHardware.handPaletteId);
+
+export const useStudioStore = create<StudioState>((set, get) => {
+  pianoEngine.setListeners({
+    onMetrics: (m) => set({ playAlong: m }),
+    onCountIn: (label) => set({ countInText: label }),
+    onBarMastery: (measureNum, pct) => {
+      const song = get().currentSong;
+      if (!song) return;
+      const nextMastery = { ...(song.mastery || {}), [String(measureNum)]: pct };
+      set({ currentSong: { ...song, mastery: nextMastery } });
+      if (masteryPersistTimer !== null) window.clearTimeout(masteryPersistTimer);
+      masteryPersistTimer = window.setTimeout(() => {
+        const cur = get().currentSong;
+        if (cur) void api.saveMastery(cur.id, cur.mastery).catch(() => {});
+      }, 1500);
+    },
+  });
+
+  masterClock.setCallbacks(
+    () => {
+      const st = get();
+      // Backwards Chaining: automatically expand 1 bar earlier after each clean loop pass
+      if (st.backwardsChain?.active && st.backwardsChain.currentStartBar > st.backwardsChain.targetStartBar) {
+        const shouldGateClean = st.waitMode || st.midiDevices.length > 0;
+        const passClean = !shouldGateClean || pianoEngine.consumeLoopRoundWasClean(true);
+        if (passClean) {
+          st.expandBackwardsChain();
+          return;
+        }
+      }
+      if (st.autoRampEnabled && st.speed < st.rampMaxSpeed) {
+        const shouldGateClean = st.hardware.cleanAutoRampOnly && (st.waitMode || st.midiDevices.length > 0);
+        const canBump = !shouldGateClean || pianoEngine.consumeLoopRoundWasClean(true);
+        if (canBump) {
+          const next = Math.min(st.rampMaxSpeed, Math.round((st.speed + st.rampStepPct / 100) * 100) / 100);
+          st.setSpeed(next);
+        }
+      } else {
+        pianoEngine.consumeLoopRoundWasClean(false);
+      }
+    },
+    () => {
+      const st = get();
+      pianoEngine.pauseTransport();
+      void st.savePracticeSession();
+      set({ isPlaying: false });
+      if (st.practiceStageOpen && !st.reviewOverlay) {
+        void st.finishPracticeRun();
+      }
+    }
+  );
+
+  return {
+    system: null,
+    plugins: [],
+    songs: [],
+    currentSong: null,
+    selectedNoteId: null,
+    selectedNoteIds: [],
+    pastNotes: [],
+    futureNotes: [],
+
+    isPlaying: false,
+    speed: 1.0,
+    transpose: 0,
+    loopEnabled: false,
+    loopStart: 0,
+    loopEnd: 12,
+    autoRampEnabled: false,
+    rampStepPct: 5,
+    rampMaxSpeed: 1.0,
+    crossfade: 1.0,
+    audioSource: "mix",
+    pianoTone: "concert_grand",
+    customSoundFontName: null,
+    rhEnabled: true,
+    lhEnabled: true,
+    rhVolume: 1.0,
+    lhVolume: 0.9,
+    masterVolume: 0.95,
+    metronomeEnabled: false,
+    metronomeSubdiv: 1,
+    waitMode: false,
+    waitHand: "both",
+    followMode: "off",
+    followConfidence: 0,
+    followError: null,
+    countInBars: 0,
+    countInText: null,
+    memoryFadePct: 0,
+    rollLookaheadSec: 3.2,
+
+    playAlong: EMPTY_METRICS,
+    practiceStats: null,
+    fsrsQueue: null,
+    sessionStartMs: null,
+    midiTakeRecording: false,
+    takeCompareResult: null,
+
+    practiceStageOpen: false,
+    practiceMode: "play_along",
+    spotlightTier: "rehearsal",
+    reviewOverlay: null,
+    reviewPlaybackMode: "both",
+    backwardsChain: null,
+    rhythmicVariation: "straight",
+    arrangementMode: "original",
+    showDifficultyHeatmap: true,
+    companionModalOpen: false,
+    handMirrorOpen: false,
+    nativeAudioStatus: null,
+
+    transcribeOpts: {
+      tta: false,
+      note_bias: 1.2,
+      extend_pedal: true,
+      device: "cuda",
+      quantize_grid: 4,
+      split_point: 60,
+      time_signature: "auto",
+      show_chords: true,
+      rubato_beat_track: true,
+      isolate_piano: false,
+      stem_model: "bs_roformer_sw",
+    },
+    activeJob: null,
+    busyMessage: null,
+    backendBootStatus: null,
+
+    layout: "split",
+    leftTab: "library",
+    inspectorTab: "mix",
+    scoreFont: "Leland",
+    leftOpen: true,
+    rightOpen: true,
+    darkSheetPaper: false,
+    showPitchLabels: true,
+    showPerformanceCurves: false,
+    annotateMode: false,
+    rollFxPreset: "cinema",
+    scaleRootPc: 0,
+    scaleName: "None",
+    theoryHighlightPitches: [],
+    trainerModal: null,
+    exportModal: null,
+    commandPaletteOpen: false,
+
+    midiDevices: [],
+    midiOutputDevices: [],
+    livePressedPitches: [],
+    liveSustainValue: 0,
+    hardware: initialHardware,
+    learningRangeStage: "idle",
+    learnedLowTemp: null,
+    uncertainHandIdx: 0,
+
+    init: async () => {
+      try {
+        const desktopBase = await resolveDesktopBackendUrl();
+        if (desktopBase) setApiBaseUrl(desktopBase);
+        // Preload Grand Piano samples in the background after backend base URL is resolved
+        void pianoEngine.ensurePianoLoaded();
+
+        // Wait for local desktop backend (including automatic first-run Python setup if needed)
+        let sys: SystemInfo | null = null;
+        const maxAttempts = isTauriDesktop() ? 420 : 20;
+        for (let attempt = 0; attempt < maxAttempts; attempt++) {
+          if (isTauriDesktop()) {
+            const st = await getDesktopBackendStatus();
+            if (st) {
+              set({ backendBootStatus: st.state === "ready" ? null : st });
+              if (st.state === "error") {
+                return;
+              }
+            }
+          }
+          try {
+            sys = await api.getSystem();
+            set({ backendBootStatus: null });
+            break;
+          } catch {
+            if (attempt === maxAttempts - 1) throw new Error("Could not connect to Resona Studio backend");
+            await new Promise((r) => window.setTimeout(r, isTauriDesktop() ? 600 : 350));
+          }
+        }
+        if (!sys) return;
+
+        // Ensure offline soundfonts load once backend is up (in case initial fetch happened before boot)
+        void pianoEngine.ensurePianoLoaded();
+
+        const [songs, stats, plugins, fsrsQueue] = await Promise.all([
+          api.listSongs(),
+          api.getPracticeStats().catch(() => null),
+          api.listPlugins().catch(() => []),
+          api.getFsrsQueue().catch(() => null),
+        ]);
+        set((s) => ({
+          system: sys,
+          plugins,
+          songs,
+          practiceStats: stats,
+          fsrsQueue,
+          transcribeOpts: { ...s.transcribeOpts, device: sys.default_device },
+        }));
+        if (songs.length > 0 && !get().currentSong) {
+          await get().selectSong(songs[0].id);
+        }
+
+        // Automatically download Salamander C5 Concert Grand SoundFont & Resona-AMT V1.0 on first launch
+        const sfPlugin = plugins.find((p) => p.id === "piano_soundfonts");
+        if (sfPlugin && sfPlugin.status !== "ready" && sfPlugin.install_status !== "installing") {
+          void get().installPlugin("piano_soundfonts");
+        }
+        const amtPlugin = plugins.find((p) => p.id === "resona_amt");
+        if (amtPlugin && amtPlugin.status !== "ready" && amtPlugin.install_status !== "installing") {
+          void get().installPlugin("resona_amt");
+        }
+      } catch (err) {
+        console.error("Failed to connect to Resona Studio backend:", err);
+      }
+    },
+
+    refreshPlugins: async () => {
+      const plugins = await api.listPlugins().catch(() => get().plugins);
+      set({ plugins });
+    },
+
+    installPlugin: async (pluginId: string) => {
+      await api.installPlugin(pluginId);
+      await get().refreshPlugins();
+      const pollInstall = async () => {
+        const list = await api.listPlugins().catch(() => null);
+        if (!list) return;
+        set({ plugins: list });
+        const item = list.find((p) => p.id === pluginId);
+        if (item?.install_status === "installing") {
+          window.setTimeout(pollInstall, 1400);
+        } else if (item?.install_status === "done") {
+          if (pluginId === "piano_soundfonts") {
+            void pianoEngine.reloadSoundFonts();
+          } else if (pluginId === "resona_amt") {
+            const sys = await api.getSystem().catch(() => null);
+            if (sys) {
+              set((s) => ({
+                system: sys,
+                transcribeOpts: { ...s.transcribeOpts, device: sys.default_device },
+              }));
+            }
+          }
+        }
+      };
+      window.setTimeout(pollInstall, 1400);
+    },
+
+    refreshSongs: async () => {
+      const songs = await api.listSongs();
+      set({ songs });
+    },
+
+    refreshPracticeStats: async () => {
+      const stats = await api.getPracticeStats().catch(() => null);
+      if (stats) set({ practiceStats: stats });
+    },
+
+    refreshFsrsQueue: async () => {
+      const fsrsQueue = await api.getFsrsQueue().catch(() => null);
+      if (fsrsQueue) set({ fsrsQueue });
+    },
+
+    submitFsrsReview: async (payload) => {
+      await api.submitFsrsReview(payload);
+      await get().refreshFsrsQueue();
+    },
+
+    deleteFsrsCard: async (cardId) => {
+      await api.deleteFsrsCard(cardId).catch(() => {});
+      await get().refreshFsrsQueue();
+    },
+
+    enterPracticeStage: (mode) => {
+      const st = get();
+      if (!st.currentSong) return;
+      if (!st.practiceStageOpen) {
+        savedPracticeLayout = {
+          leftOpen: st.leftOpen,
+          rightOpen: st.rightOpen,
+          layout: st.layout,
+          speed: st.speed,
+          waitMode: st.waitMode,
+          metronomeEnabled: st.metronomeEnabled,
+          showPitchLabels: st.showPitchLabels,
+        };
+      }
+      const nextMode = mode ?? st.practiceMode;
+      set({
+        practiceStageOpen: true,
+        practiceMode: nextMode,
+        leftOpen: false,
+        rightOpen: false,
+        reviewOverlay: null,
+        reviewPlaybackMode: "both",
+      });
+      if (nextMode === "spotlight") {
+        get().setSpotlightTier(st.spotlightTier);
+      } else {
+        syncEngineFromState(get());
+      }
+    },
+
+    exitPracticeStage: () => {
+      const st = get();
+      if (!st.practiceStageOpen) return;
+      pianoEngine.pauseTransport();
+      pianoEngine.stopPracticeRunCapture();
+      const snap = savedPracticeLayout;
+      savedPracticeLayout = null;
+      if (snap) {
+        pianoEngine.syncSpeed(snap.speed);
+      }
+      set({
+        practiceStageOpen: false,
+        isPlaying: false,
+        reviewOverlay: null,
+        reviewPlaybackMode: "score",
+        backwardsChain: null,
+        ...(snap
+          ? {
+              leftOpen: snap.leftOpen,
+              rightOpen: snap.rightOpen,
+              layout: snap.layout,
+              speed: snap.speed,
+              waitMode: snap.waitMode,
+              metronomeEnabled: snap.metronomeEnabled,
+              showPitchLabels: snap.showPitchLabels,
+            }
+          : { leftOpen: true, rightOpen: true }),
+      });
+      syncEngineFromState(get());
+    },
+
+    setPracticeMode: (mode) => {
+      const st = get();
+      set({ practiceMode: mode, reviewOverlay: null });
+      if (mode === "spotlight") {
+        get().setSpotlightTier(st.spotlightTier);
+      } else {
+        syncEngineFromState(get());
+      }
+    },
+
+    setSpotlightTier: (tier) => {
+      const st = get();
+      if (tier === "rehearsal") {
+        set({ spotlightTier: tier, waitMode: false });
+      } else if (tier === "interpretation") {
+        const nextSpeed = Math.max(0.8, st.speed);
+        pianoEngine.syncSpeed(nextSpeed);
+        set({ spotlightTier: tier, waitMode: false, metronomeEnabled: false, speed: nextSpeed });
+      } else {
+        // Recital: 100% tempo, no metronome, no visual crutches
+        pianoEngine.syncSpeed(1.0);
+        set({
+          spotlightTier: tier,
+          waitMode: false,
+          metronomeEnabled: false,
+          speed: 1.0,
+          showPitchLabels: false,
+        });
+      }
+      syncEngineFromState(get());
+    },
+
+    finishPracticeRun: async () => {
+      const st = get();
+      const song = st.currentSong;
+      if (!song) return;
+      const cap = pianoEngine.stopPracticeRunCapture();
+      if (cap.notes.length < 3) return;
+      const startSec = Math.max(0, cap.startSongSec - 0.15);
+      const endSec = Math.min(song.duration_sec, Math.max(cap.endSongSec + 0.5, startSec + 1.5));
+      try {
+        const result = await api.compareTake(song.id, {
+          take_notes: cap.notes,
+          take_pedals: cap.pedals.length > 0 ? cap.pedals : undefined,
+          start_sec: startSec,
+          end_sec: endSec,
+        });
+        const alignedTakeNotes = alignCapturedTakeToReference(cap.notes, result, startSec);
+        set({
+          reviewOverlay: { result, startSec, endSec, alignedTakeNotes },
+          reviewPlaybackMode: "both",
+          takeCompareResult: result,
+        });
+        pianoEngine.seekTransport(startSec);
+        syncEngineFromState(get());
+      } catch {
+        // ignore review alignment errors if offline
+      }
+    },
+
+    setReviewPlaybackMode: (reviewPlaybackMode) => {
+      set({ reviewPlaybackMode });
+      syncEngineFromState(get());
+    },
+
+    revisitWeakBars: () => {
+      const st = get();
+      const song = st.currentSong;
+      const bars = st.reviewOverlay?.result.per_bar ?? st.takeCompareResult?.per_bar ?? [];
+      if (!song || bars.length === 0) return;
+
+      // Find lowest-accuracy contiguous window (up to 4 bars)
+      const sorted = [...bars].sort((a, b) => a.accuracy_pct - b.accuracy_pct);
+      const worstBar = sorted[0].measure;
+      const weakNums = bars
+        .filter((b) => b.measure >= worstBar - 1 && b.measure <= worstBar + 2 && b.accuracy_pct < 92)
+        .map((b) => b.measure);
+      const minBar = weakNums.length ? Math.min(...weakNums) : worstBar;
+      const maxBar = weakNums.length ? Math.max(...weakNums) : worstBar;
+
+      const mStart = song.measures.find((m) => m.number === minBar);
+      const mEnd = song.measures.find((m) => m.number === maxBar);
+      if (!mStart || !mEnd) return;
+
+      set({ reviewOverlay: null, reviewPlaybackMode: "score" });
+      get().setLoop(true, mStart.start_sec, mEnd.end_sec);
+      get().seek(mStart.start_sec);
+      syncEngineFromState(get());
+    },
+
+    clearReviewOverlay: () => {
+      set({ reviewOverlay: null, reviewPlaybackMode: "score" });
+      syncEngineFromState(get());
+    },
+
+    startBackwardsChain: (startBar, endBar) => {
+      const song = get().currentSong;
+      if (!song || song.measures.length === 0) return;
+      const lo = Math.max(1, Math.min(startBar, endBar));
+      const hi = Math.min(song.measures.length, Math.max(startBar, endBar));
+      const mEnd = song.measures.find((m) => m.number === hi);
+      if (!mEnd) return;
+      set({
+        backwardsChain: {
+          active: true,
+          targetStartBar: lo,
+          targetEndBar: hi,
+          currentStartBar: hi,
+        },
+      });
+      get().setLoop(true, mEnd.start_sec, mEnd.end_sec);
+      get().seek(mEnd.start_sec);
+    },
+
+    expandBackwardsChain: () => {
+      const st = get();
+      const song = st.currentSong;
+      const bc = st.backwardsChain;
+      if (!song || !bc || !bc.active || bc.currentStartBar <= bc.targetStartBar) return false;
+      const nextStart = Math.max(bc.targetStartBar, bc.currentStartBar - 1);
+      const mStart = song.measures.find((m) => m.number === nextStart);
+      const mEnd = song.measures.find((m) => m.number === bc.targetEndBar);
+      if (!mStart || !mEnd) return false;
+      set({ backwardsChain: { ...bc, currentStartBar: nextStart } });
+      get().setLoop(true, mStart.start_sec, mEnd.end_sec);
+      get().seek(mStart.start_sec);
+      return true;
+    },
+
+    stopBackwardsChain: () => set({ backwardsChain: null }),
+
+    setRhythmicVariation: (rhythmicVariation) => {
+      set({ rhythmicVariation });
+      syncEngineFromState(get());
+    },
+
+    setArrangementMode: (arrangementMode) => {
+      set({ arrangementMode });
+      syncEngineFromState(get());
+    },
+
+    setCompanionModalOpen: (companionModalOpen) => set({ companionModalOpen }),
+
+    setHandMirrorOpen: (handMirrorOpen) => set({ handMirrorOpen }),
+
+    loadStarterPack: async () => {
+      set({ busyMessage: "Loading 5 classical starter pieces..." });
+      try {
+        const res = await api.installStarterPack();
+        await get().refreshSongs();
+        if (res.added.length > 0) {
+          await get().selectSong(res.added[0].id);
+        }
+        return res.added_count;
+      } finally {
+        set({ busyMessage: null });
+      }
+    },
+
+    refreshNativeAudioStatus: async () => {
+      const st = await getNativeAudioStatus();
+      set({ nativeAudioStatus: st });
+      syncEngineFromState(get());
+    },
+
+    toggleDifficultyHeatmap: () => set((s) => ({ showDifficultyHeatmap: !s.showDifficultyHeatmap })),
+
+    autoGenerateBookmarks: async () => {
+      const song = get().currentSong;
+      if (!song) return 0;
+      const generated = detectAutoBookmarks(song.notes, song.measures);
+      if (generated.length === 0) return 0;
+      // Merge with existing manual bookmarks without duplicating near identical timestamps
+      const existing = song.bookmarks ?? [];
+      const merged = [...existing];
+      let added = 0;
+      for (const bm of generated) {
+        if (!merged.some((e) => Math.abs(e.time_sec - bm.time_sec) < 1.2)) {
+          merged.push(bm);
+          added++;
+        }
+      }
+      merged.sort((a, b) => a.time_sec - b.time_sec);
+      set({ currentSong: { ...song, bookmarks: merged } });
+      await api.saveBookmarks(song.id, merged).catch(() => {});
+      return added;
+    },
+
+    applyTappedBeatGrid: async (tapTimes, timeSignature, snapToOnsets = true) => {
+      const song = get().currentSong;
+      if (!song || tapTimes.length < 4) return;
+      set({ busyMessage: "Aligning beat grid..." });
+      try {
+        const updated = await api.applyTappedBeatGrid(song.id, {
+          tap_times: tapTimes,
+          time_signature: timeSignature,
+          snap_to_onsets: snapToOnsets,
+        });
+        set({ currentSong: updated });
+        await get().refreshSongs();
+        syncEngineFromState(get());
+      } finally {
+        set({ busyMessage: null });
+      }
+    },
+
+    selectSong: async (id: string) => {
+      micFollowerClient.stop();
+      pianoEngine.pauseTransport();
+      pianoEngine.resetMetrics();
+      const song = await api.getSong(id);
+      masterClock.setDuration(song.duration_sec);
+      masterClock.seek(0);
+      const defaultLoopEnd = Math.min(song.duration_sec, Math.max(4, Math.min(16, song.duration_sec * 0.25)));
+      masterClock.setLoop(false, 0, defaultLoopEnd);
+      pianoEngine.clearAudioCache();
+      pianoEngine.loadOriginalAudio(song.has_audio ? api.audioUrl(song.id, "mix") : null);
+
+      set({
+        currentSong: {
+          ...song,
+          bookmarks: song.bookmarks ?? [],
+          annotations: song.annotations ?? [],
+          mastery: song.mastery ?? {},
+          status: song.status ?? "learning",
+          tags: song.tags ?? [],
+        },
+        selectedNoteId: null,
+        selectedNoteIds: [],
+        pastNotes: [],
+        futureNotes: [],
+        isPlaying: false,
+        followMode: "off",
+        followConfidence: 0,
+        followError: null,
+        takeCompareResult: null,
+        reviewOverlay: null,
+        reviewPlaybackMode: "score",
+        backwardsChain: null,
+        countInText: null,
+        sessionStartMs: null,
+        loopEnabled: false,
+        loopStart: 0,
+        loopEnd: defaultLoopEnd,
+        crossfade: song.has_audio ? 0.65 : 1.0,
+        audioSource: "mix",
+      });
+      syncEngineFromState(get());
+      // Pre-decode opening SF3 piano samples in the background so clicking Play starts immediately
+      pianoEngine.preloadInBackground();
+    },
+
+    createBlankSong: async (title?: string, bpm = 100, timeSignature = "4/4") => {
+      const existingCount = get().songs.filter((s) => s.title.startsWith("Untitled Piece")).length;
+      const defaultTitle = existingCount > 0 ? `Untitled Piece ${existingCount + 1}` : "Untitled Piece";
+      const created = await api.createBlankSong({
+        title: title?.trim() || defaultTitle,
+        bpm,
+        time_signature: timeSignature,
+        bars: 16,
+      });
+      await get().refreshSongs();
+      await get().selectSong(created.id);
+    },
+
+    uploadFile: async (file: File, customTitle?: string) => {
+      const opts = { ...get().transcribeOpts, title: customTitle };
+      const job = await api.startTranscribe(file, opts);
+      set({ activeJob: job });
+
+      const finish = async (finalJob: TranscribeJob) => {
+        await get().refreshSongs();
+        if (finalJob.song_id) {
+          await get().selectSong(finalJob.song_id);
+        }
+        window.setTimeout(() => set({ activeJob: null }), 1800);
+      };
+
+      if (job.status === "done") {
+        await finish(job);
+        return;
+      }
+
+      const poll = async () => {
+        const cur = await api.pollJob(job.job_id);
+        set({ activeJob: cur });
+        if (cur.status === "done") {
+          await finish(cur);
+        } else if (cur.status === "error") {
+          window.setTimeout(() => set({ activeJob: null }), 6500);
+        } else {
+          window.setTimeout(poll, 450);
+        }
+      };
+      window.setTimeout(poll, 450);
+    },
+
+    scanSheetFile: async (file: File, customTitle?: string) => {
+      const job = await api.startOmrScan(file, customTitle);
+      set({ activeJob: job });
+
+      const finish = async (finalJob: TranscribeJob) => {
+        await get().refreshSongs();
+        if (finalJob.song_id) {
+          await get().selectSong(finalJob.song_id);
+        }
+        window.setTimeout(() => set({ activeJob: null }), 1800);
+      };
+
+      if (job.status === "done") {
+        await finish(job);
+        return;
+      }
+
+      const poll = async () => {
+        const cur = await api.pollJob(job.job_id);
+        set({ activeJob: cur });
+        if (cur.status === "done") {
+          await finish(cur);
+        } else if (cur.status === "error") {
+          window.setTimeout(() => set({ activeJob: null }), 7500);
+        } else {
+          window.setTimeout(poll, 550);
+        }
+      };
+      window.setTimeout(poll, 550);
+    },
+
+    importFromUrl: async (url: string, customTitle?: string) => {
+      const opts = { ...get().transcribeOpts, title: customTitle };
+      const job = await api.startUrlTranscribe(url, opts);
+      set({ activeJob: job });
+
+      const finish = async (finalJob: TranscribeJob) => {
+        await get().refreshSongs();
+        if (finalJob.song_id) {
+          await get().selectSong(finalJob.song_id);
+        }
+        window.setTimeout(() => set({ activeJob: null }), 1800);
+      };
+
+      const poll = async () => {
+        const cur = await api.pollJob(job.job_id);
+        set({ activeJob: cur });
+        if (cur.status === "done") {
+          await finish(cur);
+        } else if (cur.status === "error") {
+          window.setTimeout(() => set({ activeJob: null }), 7500);
+        } else {
+          window.setTimeout(poll, 550);
+        }
+      };
+      window.setTimeout(poll, 550);
+    },
+
+    toggleMidiTakeRecord: async () => {
+      const st = get();
+      if (!st.midiTakeRecording) {
+        void pianoEngine.ensurePianoLoaded();
+        pianoEngine.startMidiTake();
+        set({ midiTakeRecording: true });
+        return;
+      }
+      const notes = pianoEngine.stopMidiTake();
+      set({ midiTakeRecording: false });
+      if (notes.length === 0) return;
+      const stamp = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+      set({ busyMessage: "Engraving MIDI take..." });
+      try {
+        const created = await api.createMidiTake({ title: `MIDI Take (${stamp})`, notes });
+        await get().refreshSongs();
+        await get().selectSong(created.id);
+      } finally {
+        set({ busyMessage: null });
+      }
+    },
+
+    togglePlay: () => {
+      const st = get();
+      if (!st.currentSong) return;
+      if (st.isPlaying) {
+        pianoEngine.pauseTransport();
+        void st.savePracticeSession();
+        set({ isPlaying: false, sessionStartMs: null });
+      } else {
+        if (st.followMode !== "off") {
+          micFollowerClient.stop();
+          set({ followMode: "off", followConfidence: 0, followError: null });
+        }
+        syncEngineFromState(get());
+        if (st.practiceStageOpen && !st.reviewOverlay) {
+          pianoEngine.startPracticeRunCapture(masterClock.getTime());
+        }
+        pianoEngine.startTransport();
+        set({ isPlaying: true, sessionStartMs: performance.now() });
+      }
+    },
+
+    stopPlayback: () => {
+      const st = get();
+      pianoEngine.pauseTransport();
+      void st.savePracticeSession();
+      const shouldReview = st.practiceStageOpen && !st.reviewOverlay;
+      if (!shouldReview) {
+        pianoEngine.seekTransport(st.loopEnabled ? st.loopStart : 0);
+      }
+      set({ isPlaying: false, countInText: null, sessionStartMs: null });
+      if (shouldReview) {
+        void st.finishPracticeRun();
+      }
+    },
+
+    seek: (sec: number) => {
+      pianoEngine.seekTransport(sec);
+      const fm = get().followMode;
+      if (fm === "midi") midiScoreFollower.seek(sec);
+      else if (fm === "mic") micFollowerClient.seek(sec);
+    },
+
+    setSpeed: (s: number) => {
+      const clamped = Math.max(0.25, Math.min(1.5, Math.round(s * 100) / 100));
+      pianoEngine.syncSpeed(clamped);
+      set({ speed: clamped });
+    },
+
+    setTranspose: (st: number) => {
+      const clamped = Math.max(-12, Math.min(12, Math.round(st)));
+      set({ transpose: clamped });
+      syncEngineFromState(get());
+    },
+
+    setLoop: (enabled: boolean, start?: number, end?: number) => {
+      const st = get();
+      const dur = st.currentSong?.duration_sec ?? 60;
+      const s = Math.max(0, start ?? st.loopStart);
+      const e = Math.min(dur, Math.max(s + 0.5, end ?? st.loopEnd));
+      masterClock.setLoop(enabled, s, e);
+      set({ loopEnabled: enabled, loopStart: s, loopEnd: e });
+    },
+
+    setAutoRamp: (enabled, stepPct, maxSpeed) => {
+      set((s) => ({
+        autoRampEnabled: enabled,
+        rampStepPct: stepPct ?? s.rampStepPct,
+        rampMaxSpeed: maxSpeed ?? s.rampMaxSpeed,
+      }));
+    },
+
+    setCrossfade: (val: number) => {
+      set({ crossfade: Math.max(0, Math.min(1, val)) });
+      syncEngineFromState(get());
+    },
+
+    setAudioSource: (source: AudioSourceMode) => {
+      const song = get().currentSong;
+      if (!song?.has_audio) return;
+      if (source === "piano" && !song.has_piano_stem) return;
+      if (get().audioSource === source) return;
+      set({ audioSource: source });
+      pianoEngine.loadOriginalAudio(api.audioUrl(song.id, source));
+    },
+
+    setPianoTone: (tone: PianoToneId) => {
+      pianoEngine.setPianoTone(tone);
+      set({ pianoTone: tone });
+    },
+
+    loadCustomSoundFont: async (file: File) => {
+      set({ busyMessage: "Loading SoundFont..." });
+      try {
+        const name = await pianoEngine.loadCustomSoundFont(file);
+        set({ pianoTone: "custom", customSoundFontName: name });
+      } finally {
+        set({ busyMessage: null });
+      }
+    },
+
+    setTheoryHighlightPitches: (pitches: number[]) => {
+      set({ theoryHighlightPitches: pitches });
+    },
+
+    setTrainerModal: (modal) => {
+      set({ trainerModal: modal });
+    },
+
+    setExportModal: (modal) => {
+      set({ exportModal: modal });
+    },
+
+    loadGeneratedExercise: (ex: GeneratedExercise) => {
+      pianoEngine.pauseTransport();
+      pianoEngine.resetMetrics();
+      const beatSec = 60 / Math.max(40, ex.bpm);
+      const barSec = beatSec * 4;
+      const nBars = Math.max(1, Math.ceil(ex.durationSec / barSec));
+      const measures = Array.from({ length: nBars }, (_, i) => ({
+        number: i + 1,
+        start_sec: i * barSec,
+        end_sec: (i + 1) * barSec,
+      }));
+      const waveform = Array.from({ length: 120 }, (_, i) => {
+        const t = (i / 120) * ex.durationSec;
+        const active = ex.notes.some((n) => n.onset <= t && n.offset >= t);
+        return active ? 0.55 + ((i * 19) % 30) / 100 : 0.12;
+      });
+      const virtualSong: SongDetail = {
+        id: `exercise_${Date.now()}`,
+        title: ex.title,
+        created_at: Date.now() / 1000,
+        duration_sec: ex.durationSec,
+        bpm: ex.bpm,
+        key_signature: "C Major",
+        time_signature: "4/4",
+        note_count: ex.notes.length,
+        has_audio: false,
+        favorite: false,
+        settings: { show_fingerings: true, show_chords: false, show_dynamics: false, quantize_grid: 4, split_point: 60 },
+        notes: ex.notes,
+        pedals: [],
+        measures,
+        waveform,
+        bookmarks: [],
+        mastery: {},
+        musicxml: ex.musicxml,
+      };
+      masterClock.setDuration(virtualSong.duration_sec);
+      masterClock.seek(0);
+      masterClock.setLoop(false, 0, virtualSong.duration_sec);
+      pianoEngine.clearAudioCache();
+      pianoEngine.loadOriginalAudio(null);
+      set({
+        currentSong: virtualSong,
+        selectedNoteId: null,
+        selectedNoteIds: [],
+        pastNotes: [],
+        futureNotes: [],
+        isPlaying: false,
+        countInText: null,
+        sessionStartMs: null,
+        loopEnabled: false,
+        loopStart: 0,
+        loopEnd: virtualSong.duration_sec,
+        crossfade: 1.0,
+        audioSource: "mix",
+      });
+      syncEngineFromState(get());
+    },
+
+    setHandState: (hand, enabled, volume) => {
+      set((s) => ({
+        rhEnabled: hand === "R" && enabled !== undefined ? enabled : s.rhEnabled,
+        lhEnabled: hand === "L" && enabled !== undefined ? enabled : s.lhEnabled,
+        rhVolume: hand === "R" && volume !== undefined ? volume : s.rhVolume,
+        lhVolume: hand === "L" && volume !== undefined ? volume : s.lhVolume,
+      }));
+      syncEngineFromState(get());
+    },
+
+    setMasterVolume: (val: number) => {
+      set({ masterVolume: Math.max(0, Math.min(1, val)) });
+      syncEngineFromState(get());
+    },
+
+    setMetronome: (enabled, subdiv) => {
+      set((s) => ({
+        metronomeEnabled: enabled,
+        metronomeSubdiv: subdiv ?? s.metronomeSubdiv,
+      }));
+      syncEngineFromState(get());
+    },
+
+    setWaitMode: (enabled, hand) => {
+      if (enabled && get().followMode !== "off") {
+        micFollowerClient.stop();
+      }
+      set((s) => ({
+        waitMode: enabled,
+        waitHand: hand ?? s.waitHand,
+        ...(enabled ? { followMode: "off" as FollowMode, followConfidence: 0, followError: null } : {}),
+      }));
+      syncEngineFromState(get());
+    },
+
+    setFollowMode: async (mode: FollowMode) => {
+      micFollowerClient.stop();
+      if (mode === "off") {
+        set({ followMode: "off", followConfidence: 0, followError: null });
+        return;
+      }
+      const st = get();
+      const song = st.currentSong;
+      if (!song) return;
+
+      // Mutually exclusive with Wait Mode and active audio playback
+      if (st.isPlaying) {
+        pianoEngine.pauseTransport();
+        void st.savePracticeSession();
+      }
+      set({
+        isPlaying: false,
+        sessionStartMs: null,
+        waitMode: false,
+        followMode: mode,
+        followConfidence: 0,
+        followError: null,
+      });
+      syncEngineFromState(get());
+
+      if (mode === "midi") {
+        midiScoreFollower.load(song.notes, song.measures, masterClock.getTime());
+        return;
+      }
+
+      // Acoustic Microphone Score Following over WS /ws/follow/{song_id}
+      const ok = await micFollowerClient.start(song.id, {
+        transpose: get().transpose,
+        startSec: masterClock.getTime(),
+        a4Hz: centsToA4Hz(get().hardware.a4TuningCents),
+        onUpdate: (u) => {
+          if (get().followMode !== "mic") return;
+          if (u.confidence >= 0.15) {
+            masterClock.seek(u.time_sec);
+          }
+          set({ followConfidence: u.confidence });
+        },
+        onError: (msg) => {
+          set({ followMode: "off", followConfidence: 0, followError: msg });
+        },
+      });
+      if (!ok && get().followMode === "mic") {
+        set({ followMode: "off", followConfidence: 0 });
+      }
+    },
+
+    setCountInBars: (countInBars) => {
+      set({ countInBars });
+      syncEngineFromState(get());
+    },
+
+    setMemoryFadePct: (pct) => {
+      set({ memoryFadePct: Math.max(0, Math.min(100, Math.round(pct))) });
+    },
+
+    setRollLookaheadSec: (sec) => {
+      set({ rollLookaheadSec: Math.max(1.5, Math.min(6.0, Math.round(sec * 10) / 10)) });
+    },
+
+    resetPlayAlong: () => {
+      pianoEngine.resetMetrics();
+    },
+
+    savePracticeSession: async () => {
+      const st = get();
+      if (!st.currentSong || !st.sessionStartMs) return;
+      const durSec = (performance.now() - st.sessionStartMs) / 1000;
+      if (durSec < 12) return;
+      const m = pianoEngine.getMetrics();
+      const totalPlayed = m.hits + m.misses;
+      try {
+        await api.logPracticeSession({
+          song_id: st.currentSong.id,
+          song_title: st.currentSong.title,
+          duration_sec: Math.round(durSec),
+          speed_pct: Math.round(st.speed * 100),
+          accuracy_pct: totalPlayed >= 5 ? m.accuracyPct : null,
+          notes_hit: m.hits,
+          notes_total: totalPlayed,
+        });
+        await get().refreshPracticeStats();
+      } catch {
+        // ignore offline failure
+      }
+    },
+
+    addBookmark: async (timeSec, label) => {
+      const song = get().currentSong;
+      if (!song) return;
+      const t = Math.max(0, Math.min(song.duration_sec, timeSec ?? masterClock.getTime()));
+      const m = song.measures.find((x) => t >= x.start_sec && t < x.end_sec);
+      const item: BookmarkItem = {
+        id: `bm_${Math.random().toString(36).slice(2, 8)}`,
+        time_sec: Math.round(t * 100) / 100,
+        label: label ?? (m ? `Bar ${m.number}` : `Mark ${song.bookmarks.length + 1}`),
+      };
+      const next = [...song.bookmarks, item].sort((a, b) => a.time_sec - b.time_sec);
+      set({ currentSong: { ...song, bookmarks: next } });
+      await api.saveBookmarks(song.id, next).catch(() => {});
+    },
+
+    removeBookmark: async (bookmarkId) => {
+      const song = get().currentSong;
+      if (!song) return;
+      const next = song.bookmarks.filter((b) => b.id !== bookmarkId);
+      set({ currentSong: { ...song, bookmarks: next } });
+      await api.saveBookmarks(song.id, next).catch(() => {});
+    },
+
+    upsertAnnotation: async (measure, text, color = null) => {
+      const song = get().currentSong;
+      if (!song) return;
+      const existing = song.annotations ?? [];
+      const trimmed = text.trim();
+      const idx = existing.findIndex((a) => a.measure === measure);
+      let next: AnnotationItem[];
+      if (!trimmed && !color) {
+        next = existing.filter((a) => a.measure !== measure);
+      } else if (idx >= 0) {
+        next = existing.map((a, i) => (i === idx ? { ...a, text: trimmed, color } : a));
+      } else {
+        next = [
+          ...existing,
+          { id: `an_${Math.random().toString(36).slice(2, 8)}`, measure, text: trimmed, color },
+        ].sort((a, b) => a.measure - b.measure);
+      }
+      set({ currentSong: { ...song, annotations: next } });
+      await api.saveAnnotations(song.id, next).catch(() => {});
+    },
+
+    removeAnnotation: async (annotationId) => {
+      const song = get().currentSong;
+      if (!song) return;
+      const next = (song.annotations ?? []).filter((a) => a.id !== annotationId);
+      set({ currentSong: { ...song, annotations: next } });
+      await api.saveAnnotations(song.id, next).catch(() => {});
+    },
+
+    updateSongMeta: async (songId, meta) => {
+      const res = await api.saveSongMeta(songId, meta);
+      set((s) => ({
+        songs: s.songs.map((item) =>
+          item.id === songId ? { ...item, status: res.status, tags: res.tags } : item
+        ),
+        currentSong:
+          s.currentSong && s.currentSong.id === songId
+            ? { ...s.currentSong, status: res.status, tags: res.tags }
+            : s.currentSong,
+      }));
+    },
+
+    compareWithTake: async (takeSongId, useLoopSlice = false) => {
+      const st = get();
+      if (!st.currentSong) return;
+      const payload =
+        useLoopSlice && st.loopEnabled
+          ? { take_song_id: takeSongId, start_sec: st.loopStart, end_sec: st.loopEnd }
+          : { take_song_id: takeSongId };
+      const result = await api.compareTake(st.currentSong.id, payload);
+      set({ takeCompareResult: result });
+    },
+
+    clearTakeCompare: () => set({ takeCompareResult: null }),
+
+    setLayout: (layout) => set({ layout }),
+    setLeftTab: (leftTab) => set({ leftTab }),
+    setInspectorTab: (inspectorTab) => set({ inspectorTab }),
+    setScoreFont: (scoreFont) => set({ scoreFont }),
+    toggleLeft: () => set((s) => ({ leftOpen: !s.leftOpen })),
+    toggleRight: () => set((s) => ({ rightOpen: !s.rightOpen })),
+    toggleDarkSheetPaper: () => set((s) => ({ darkSheetPaper: !s.darkSheetPaper })),
+    togglePitchLabels: () => set((s) => ({ showPitchLabels: !s.showPitchLabels })),
+    togglePerformanceCurves: () => set((s) => ({ showPerformanceCurves: !s.showPerformanceCurves })),
+    setAnnotateMode: (annotateMode) => set({ annotateMode }),
+    setRollFxPreset: (rollFxPreset) => set({ rollFxPreset }),
+    setScaleOverlay: (scaleRootPc, scaleName) => set({ scaleRootPc, scaleName }),
+    setCommandPaletteOpen: (commandPaletteOpen) => set({ commandPaletteOpen }),
+    setTranscribeOpts: (partial) => set((s) => ({ transcribeOpts: { ...s.transcribeOpts, ...partial } })),
+
+    applyPedalSustainToCurrentSong: async () => {
+      const song = get().currentSong;
+      if (!song || !song.pedals || song.pedals.length === 0) return;
+      set({ busyMessage: "Extending notes by sustain pedal..." });
+      try {
+        const updated = await api.applyPedalSustain(song.id, 0.5);
+        set({
+          currentSong: updated,
+          pastNotes: [...get().pastNotes.slice(-19), song.notes],
+          futureNotes: [],
+        });
+        syncEngineFromState(get());
+        await get().refreshSongs();
+      } finally {
+        set({ busyMessage: null });
+      }
+    },
+
+    selectNote: (id, additive = false) =>
+      set((s) => {
+        if (!id) return { selectedNoteId: null, selectedNoteIds: [] };
+        if (!additive) return { selectedNoteId: id, selectedNoteIds: [id] };
+        const exists = s.selectedNoteIds.includes(id);
+        const nextIds = exists ? s.selectedNoteIds.filter((x) => x !== id) : [...s.selectedNoteIds, id];
+        return { selectedNoteId: nextIds[nextIds.length - 1] ?? null, selectedNoteIds: nextIds };
+      }),
+
+    addNoteAt: async (pitch, onset, duration = 0.35) => {
+      const st = get();
+      if (!st.currentSong) return;
+      const songId = st.currentSong.id;
+      const prev = st.currentSong.notes;
+      const clampedPitch = Math.max(21, Math.min(108, pitch));
+      const newNote: NoteEvent = {
+        id: `ed_${Math.random().toString(36).slice(2, 9)}`,
+        pitch: clampedPitch,
+        onset: Math.max(0, Math.round(onset * 1000) / 1000),
+        offset: Math.max(0.08, Math.round((onset + duration) * 1000) / 1000),
+        velocity: 84,
+        hand: clampedPitch < 60 ? "L" : "R",
+        hand_locked: true,
+      };
+      const next = [...prev, newNote].sort((a, b) => a.onset - b.onset || a.pitch - b.pitch);
+      const rev = ++noteEditRev;
+      // Optimistic 0ms update so Piano Roll reacts instantaneously
+      set({
+        currentSong: { ...st.currentSong, notes: next, note_count: next.length },
+        pastNotes: [...st.pastNotes.slice(-24), prev],
+        futureNotes: [],
+        selectedNoteId: newNote.id,
+        selectedNoteIds: [newNote.id],
+      });
+      syncEngineFromState(get());
+      const updated = await api.updateNotes(songId, next, true);
+      if (rev === noteEditRev && get().currentSong?.id === songId) {
+        set({ currentSong: updated });
+        syncEngineFromState(get());
+      }
+    },
+
+    flipSelectedNoteHand: async () => {
+      const st = get();
+      const targetIds = new Set(st.selectedNoteIds.length > 0 ? st.selectedNoteIds : st.selectedNoteId ? [st.selectedNoteId] : []);
+      if (!st.currentSong || targetIds.size === 0) return;
+      const songId = st.currentSong.id;
+      const prev = st.currentSong.notes;
+      const next = prev.map((n) =>
+        targetIds.has(n.id) ? { ...n, hand: (n.hand === "L" ? "R" : "L") as "L" | "R", hand_locked: true } : n
+      );
+      const rev = ++noteEditRev;
+      set({
+        currentSong: { ...st.currentSong, notes: next },
+        pastNotes: [...st.pastNotes.slice(-24), prev],
+        futureNotes: [],
+      });
+      syncEngineFromState(get());
+      const updated = await api.updateNotes(songId, next, true);
+      if (rev === noteEditRev && get().currentSong?.id === songId) {
+        set({ currentSong: updated });
+        syncEngineFromState(get());
+      }
+    },
+
+    setSelectedNoteFinger: async (finger: number) => {
+      const st = get();
+      if (!st.currentSong || !st.selectedNoteId) return;
+      const songId = st.currentSong.id;
+      const prev = st.currentSong.notes;
+      const next = prev.map((n) => (n.id === st.selectedNoteId ? { ...n, finger, finger_locked: true } : n));
+      const rev = ++noteEditRev;
+      set({
+        currentSong: { ...st.currentSong, notes: next },
+        pastNotes: [...st.pastNotes.slice(-24), prev],
+        futureNotes: [],
+      });
+      syncEngineFromState(get());
+      const updated = await api.updateNotes(songId, next, true);
+      if (rev === noteEditRev && get().currentSong?.id === songId) {
+        set({ currentSong: updated });
+        syncEngineFromState(get());
+      }
+    },
+
+    updateNoteTiming: async (noteId, onset, offset, pitch) => {
+      const st = get();
+      if (!st.currentSong) return;
+      const songId = st.currentSong.id;
+      const prev = st.currentSong.notes;
+      const next = prev
+        .map((n) =>
+          n.id === noteId
+            ? {
+                ...n,
+                onset: Math.max(0, Math.round(onset * 1000) / 1000),
+                offset: Math.max(onset + 0.05, Math.round(offset * 1000) / 1000),
+                pitch: pitch !== undefined ? Math.max(21, Math.min(108, pitch)) : n.pitch,
+              }
+            : n
+        )
+        .sort((a, b) => a.onset - b.onset || a.pitch - b.pitch);
+      const rev = ++noteEditRev;
+      set({
+        currentSong: { ...st.currentSong, notes: next },
+        pastNotes: [...st.pastNotes.slice(-24), prev],
+        futureNotes: [],
+      });
+      syncEngineFromState(get());
+      const updated = await api.updateNotes(songId, next, true);
+      if (rev === noteEditRev && get().currentSong?.id === songId) {
+        set({ currentSong: updated });
+        syncEngineFromState(get());
+      }
+    },
+
+    deleteSelectedNote: async () => {
+      const st = get();
+      const targetIds = new Set(st.selectedNoteIds.length > 0 ? st.selectedNoteIds : st.selectedNoteId ? [st.selectedNoteId] : []);
+      if (!st.currentSong || targetIds.size === 0) return;
+      const songId = st.currentSong.id;
+      const prev = st.currentSong.notes;
+      const next = prev.filter((n) => !targetIds.has(n.id));
+      const rev = ++noteEditRev;
+      set({
+        currentSong: { ...st.currentSong, notes: next, note_count: next.length },
+        pastNotes: [...st.pastNotes.slice(-24), prev],
+        futureNotes: [],
+        selectedNoteId: null,
+        selectedNoteIds: [],
+      });
+      syncEngineFromState(get());
+      const updated = await api.updateNotes(songId, next, true);
+      if (rev === noteEditRev && get().currentSong?.id === songId) {
+        set({ currentSong: updated });
+        syncEngineFromState(get());
+      }
+    },
+
+    undoNotes: async () => {
+      const st = get();
+      if (!st.currentSong || st.pastNotes.length === 0) return;
+      const songId = st.currentSong.id;
+      const prev = st.pastNotes[st.pastNotes.length - 1];
+      const rev = ++noteEditRev;
+      set({
+        currentSong: { ...st.currentSong, notes: prev, note_count: prev.length },
+        pastNotes: st.pastNotes.slice(0, -1),
+        futureNotes: [st.currentSong.notes, ...st.futureNotes.slice(0, 24)],
+      });
+      syncEngineFromState(get());
+      const updated = await api.updateNotes(songId, prev, true);
+      if (rev === noteEditRev && get().currentSong?.id === songId) {
+        set({ currentSong: updated });
+        syncEngineFromState(get());
+      }
+    },
+
+    redoNotes: async () => {
+      const st = get();
+      if (!st.currentSong || st.futureNotes.length === 0) return;
+      const songId = st.currentSong.id;
+      const next = st.futureNotes[0];
+      const rev = ++noteEditRev;
+      set({
+        currentSong: { ...st.currentSong, notes: next, note_count: next.length },
+        pastNotes: [...st.pastNotes.slice(-24), st.currentSong.notes],
+        futureNotes: st.futureNotes.slice(1),
+      });
+      syncEngineFromState(get());
+      const updated = await api.updateNotes(songId, next, true);
+      if (rev === noteEditRev && get().currentSong?.id === songId) {
+        set({ currentSong: updated });
+        syncEngineFromState(get());
+      }
+    },
+
+    joinSelectedNotes: async () => {
+      const st = get();
+      if (!st.currentSong || st.selectedNoteIds.length < 2) return;
+      const songId = st.currentSong.id;
+      const prev = st.currentSong.notes;
+      const selSet = new Set(st.selectedNoteIds);
+      const selected = prev.filter((n) => selSet.has(n.id));
+      const byPitch = new Map<number, NoteEvent[]>();
+      for (const n of selected) {
+        const arr = byPitch.get(n.pitch) ?? [];
+        arr.push(n);
+        byPitch.set(n.pitch, arr);
+      }
+      const removeIds = new Set<string>();
+      const replacements = new Map<string, NoteEvent>();
+      for (const group of byPitch.values()) {
+        if (group.length < 2) continue;
+        group.sort((a, b) => a.onset - b.onset);
+        const keep = group[0];
+        const maxOffset = Math.max(...group.map((g) => g.offset));
+        replacements.set(keep.id, { ...keep, offset: Math.round(maxOffset * 1000) / 1000 });
+        for (let i = 1; i < group.length; i++) removeIds.add(group[i].id);
+      }
+      if (removeIds.size === 0) return;
+      const next = prev
+        .filter((n) => !removeIds.has(n.id))
+        .map((n) => replacements.get(n.id) ?? n);
+      const nextSel = Array.from(replacements.keys());
+      const rev = ++noteEditRev;
+      set({
+        currentSong: { ...st.currentSong, notes: next, note_count: next.length },
+        pastNotes: [...st.pastNotes.slice(-24), prev],
+        futureNotes: [],
+        selectedNoteId: nextSel[0] ?? null,
+        selectedNoteIds: nextSel,
+      });
+      syncEngineFromState(get());
+      const updated = await api.updateNotes(songId, next, true);
+      if (rev === noteEditRev && get().currentSong?.id === songId) {
+        set({ currentSong: updated });
+        syncEngineFromState(get());
+      }
+    },
+
+    autoJoinChoppedNotes: async () => {
+      const st = get();
+      if (!st.currentSong || st.currentSong.notes.length < 2) return 0;
+      const songId = st.currentSong.id;
+      const prev = st.currentSong.notes;
+      const sorted = [...prev].sort((a, b) => a.pitch - b.pitch || a.onset - b.onset);
+      const merged: NoteEvent[] = [];
+      let joinCount = 0;
+      for (const n of sorted) {
+        const last = merged[merged.length - 1];
+        // Merge AMT micro-splits: same pitch, gap <= 45ms, and at least one fragment is very short (<110ms)
+        if (
+          last &&
+          last.pitch === n.pitch &&
+          n.onset - last.offset <= 0.045 &&
+          (last.offset - last.onset < 0.11 || n.offset - n.onset < 0.11)
+        ) {
+          last.offset = Math.max(last.offset, n.offset);
+          last.velocity = Math.max(last.velocity, n.velocity);
+          joinCount += 1;
+        } else {
+          merged.push({ ...n });
+        }
+      }
+      if (joinCount === 0) return 0;
+      merged.sort((a, b) => a.onset - b.onset || a.pitch - b.pitch);
+      const rev = ++noteEditRev;
+      set({
+        currentSong: { ...st.currentSong, notes: merged, note_count: merged.length },
+        pastNotes: [...st.pastNotes.slice(-24), prev],
+        futureNotes: [],
+      });
+      syncEngineFromState(get());
+      const updated = await api.updateNotes(songId, merged, true);
+      if (rev === noteEditRev && get().currentSong?.id === songId) {
+        set({ currentSong: updated });
+        syncEngineFromState(get());
+      }
+      return joinCount;
+    },
+
+    stepThrough: (direction) => {
+      const t = pianoEngine.stepThrough(direction);
+      if (t !== null) {
+        set({ isPlaying: false });
+      }
+    },
+
+    jumpToUncertainHand: (index, loopPassage = true) => {
+      const st = get();
+      if (!st.currentSong) return;
+      const clusters = computeUncertainHandClusters(st.currentSong.notes, st.currentSong.measures);
+      if (clusters.length === 0) return;
+      const safeIdx = ((index % clusters.length) + clusters.length) % clusters.length;
+      const cl = clusters[safeIdx];
+      pianoEngine.pauseTransport();
+      const targetSec = Math.max(0, cl.startSec - 0.15);
+      pianoEngine.seekTransport(targetSec);
+      set({
+        isPlaying: false,
+        uncertainHandIdx: safeIdx,
+        selectedNoteId: cl.noteIds[0] ?? null,
+        selectedNoteIds: cl.noteIds,
+      });
+      if (loopPassage) {
+        const lStart = Math.max(0, cl.startSec - 0.6);
+        const lEnd = Math.min(st.currentSong.duration_sec, Math.max(cl.endSec + 0.8, lStart + 2.0));
+        get().setLoop(true, lStart, lEnd);
+      }
+    },
+
+    confirmUncertainHandCluster: async (noteIds) => {
+      const st = get();
+      if (!st.currentSong || noteIds.length === 0) return;
+      const songId = st.currentSong.id;
+      const idSet = new Set(noteIds);
+      const prev = st.currentSong.notes;
+      const next = prev.map((n) =>
+        idSet.has(n.id) ? { ...n, hand_locked: true, hand_confidence: 1.0 } : n
+      );
+      const rev = ++noteEditRev;
+      set({
+        currentSong: { ...st.currentSong, notes: next },
+        pastNotes: [...st.pastNotes.slice(-24), prev],
+        futureNotes: [],
+      });
+      syncEngineFromState(get());
+      const updated = await api.updateNotes(songId, next, false);
+      if (rev === noteEditRev && get().currentSong?.id === songId) {
+        set({ currentSong: updated });
+        syncEngineFromState(get());
+      }
+    },
+
+    updateHardware: async (partial) => {
+      const prev = get().hardware;
+      const next: PianistHardwareSettings = { ...prev, ...partial };
+      saveHardwareSettings(next);
+      set({ hardware: next });
+
+      if (partial.latencyMode && partial.latencyMode !== prev.latencyMode) {
+        masterClock.setPreferredLatencyHint(next.latencyMode);
+      }
+      if (partial.noteNaming && partial.noteNaming !== prev.noteNaming) {
+        setActiveNoteNaming(next.noteNaming);
+      }
+      if (partial.handPaletteId && partial.handPaletteId !== prev.handPaletteId) {
+        applyHandPaletteCss(next.handPaletteId);
+      }
+      if ("midiOutputPort" in partial && partial.midiOutputPort !== prev.midiOutputPort) {
+        await midiOutputBridge.connect(next.midiOutputPort);
+        if (next.localControlOff && next.midiOutputPort) {
+          await midiOutputBridge.setLocalControl(false);
+        }
+      }
+      if ("localControlOff" in partial && partial.localControlOff !== prev.localControlOff) {
+        await midiOutputBridge.setLocalControl(!next.localControlOff);
+      }
+      if (
+        "wledEnabled" in partial ||
+        "wledHost" in partial ||
+        "wledPort" in partial ||
+        "wledLedCount" in partial ||
+        "wledReversed" in partial ||
+        "wledBrightness" in partial
+      ) {
+        await configureWled({
+          enabled: next.wledEnabled,
+          host: next.wledHost,
+          port: next.wledPort,
+          led_count: next.wledLedCount,
+          start_led: 0,
+          end_led: Math.max(0, next.wledLedCount - 1),
+          reversed: next.wledReversed,
+          brightness: next.wledBrightness,
+        });
+      }
+      syncEngineFromState(get());
+    },
+
+    applyKeyboardPreset: async (preset) => {
+      const range = KEYBOARD_PRESETS[preset];
+      await get().updateHardware({
+        keyboardPreset: preset,
+        keyboardRangeLow: range.low,
+        keyboardRangeHigh: range.high,
+      });
+    },
+
+    startLearnKeyboardRange: () => set({ learningRangeStage: "low", learnedLowTemp: null }),
+
+    cancelLearnKeyboardRange: () => set({ learningRangeStage: "idle", learnedLowTemp: null }),
+
+    consumeLearnedRangeKey: (pitch) => {
+      const st = get();
+      if (st.learningRangeStage === "idle") return false;
+      if (st.learningRangeStage === "low") {
+        set({ learningRangeStage: "high", learnedLowTemp: pitch });
+        return true;
+      }
+      const lo = Math.min(st.learnedLowTemp ?? pitch, pitch);
+      const hi = Math.max(st.learnedLowTemp ?? pitch, pitch);
+      set({ learningRangeStage: "idle", learnedLowTemp: null });
+      if (hi - lo >= 12) {
+        const matchedPreset = (Object.entries(KEYBOARD_PRESETS).find(
+          ([, v]) => v.low === lo && v.high === hi
+        )?.[0] ?? "custom") as KeyboardRangePreset;
+        void get().updateHardware({
+          keyboardPreset: matchedPreset,
+          keyboardRangeLow: lo,
+          keyboardRangeHigh: hi,
+        });
+      }
+      return true;
+    },
+
+    setMidiOutputDevices: (midiOutputDevices) => {
+      set({ midiOutputDevices });
+      const wanted = get().hardware.midiOutputPort;
+      if (wanted && midiOutputDevices.includes(wanted) && midiOutputBridge.getConnectedPort() !== wanted) {
+        void midiOutputBridge.connect(wanted).then(() => {
+          if (get().hardware.localControlOff) void midiOutputBridge.setLocalControl(false);
+        });
+      }
+    },
+
+    setLiveSustainValue: (liveSustainValue) => set({ liveSustainValue }),
+
+    reEngraveCurrent: async (opts) => {
+      const st = get();
+      if (!st.currentSong) return;
+      set({ busyMessage: "Engraving score..." });
+      const updated = await api.reEngrave(st.currentSong.id, {
+        ...opts,
+        preserve_manual_hands: true,
+      });
+      set({ currentSong: updated, busyMessage: null });
+      await get().refreshSongs();
+      syncEngineFromState(get());
+    },
+
+    toggleFavoriteSong: async (id) => {
+      await api.toggleFavorite(id);
+      await get().refreshSongs();
+    },
+
+    deleteSongById: async (id) => {
+      const wasActive = get().currentSong?.id === id;
+      await api.deleteSong(id);
+      const songs = await api.listSongs();
+      set({ songs });
+      if (wasActive) {
+        if (songs.length > 0) await get().selectSong(songs[0].id);
+        else {
+          pianoEngine.pauseTransport();
+          pianoEngine.loadOriginalAudio(null);
+          set({ currentSong: null, isPlaying: false });
+        }
+      }
+    },
+
+    setMidiDevices: (midiDevices) => set({ midiDevices }),
+
+    setLiveKey: (type, pitch) => {
+      set((s) => {
+        const cur = new Set(s.livePressedPitches);
+        if (type === "on") cur.add(pitch);
+        else cur.delete(pitch);
+        return { livePressedPitches: Array.from(cur).sort((a, b) => a - b) };
+      });
+      if (type === "on") {
+        const st = get();
+        if (st.followMode === "midi" && st.currentSong) {
+          const update = midiScoreFollower.onNoteOn(pitch, st.transpose);
+          if (update) {
+            masterClock.seek(update.time_sec);
+            set({ followConfidence: update.confidence });
+          }
+        }
+      }
+    },
+  };
+});

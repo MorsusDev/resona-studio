@@ -1,0 +1,539 @@
+"""Vertical-slice verification tests for Resona Studio backend."""
+
+from __future__ import annotations
+
+import io
+import os
+import xml.etree.ElementTree as ET
+from pathlib import Path
+
+import pretty_midi
+from fastapi.testclient import TestClient
+
+from app.features.engrave.service import engrave_piano_score, split_hands_dp
+
+
+def test_split_hands_inverted_onset_chords_and_trill() -> None:
+    """High melody note landing 20ms BEFORE low bass note must still split cleanly (RH=high, LH=low)."""
+    notes = [
+        # Inverted onset: A5 (81) lands 22ms BEFORE A2 (45)
+        {"id": "hi1", "pitch": 81, "onset": 1.000, "offset": 1.300, "velocity": 60},
+        {"id": "lo1", "pitch": 45, "onset": 1.022, "offset": 1.700, "velocity": 45},
+        # Held C#4 + fast E4/F4 trill on RH
+        {"id": "tr0", "pitch": 65, "onset": 2.000, "offset": 2.060, "velocity": 65},
+        {"id": "tr1", "pitch": 61, "onset": 2.008, "offset": 2.600, "velocity": 62},
+        {"id": "tr2", "pitch": 64, "onset": 2.070, "offset": 2.120, "velocity": 58},
+        {"id": "tr3", "pitch": 65, "onset": 2.130, "offset": 2.180, "velocity": 58},
+        {"id": "tr4", "pitch": 64, "onset": 2.190, "offset": 2.240, "velocity": 58},
+        # Inverted onset: Bb5 (82) lands 3ms BEFORE G2 (43)
+        {"id": "hi2", "pitch": 82, "onset": 3.000, "offset": 3.500, "velocity": 76},
+        {"id": "lo2", "pitch": 43, "onset": 3.003, "offset": 3.500, "velocity": 49},
+    ]
+    out = {n["id"]: n["hand"] for n in split_hands_dp(notes, split_point=60)}
+    assert out["hi1"] == "R"
+    assert out["lo1"] == "L"
+    assert out["hi2"] == "R"
+    assert out["lo2"] == "L"
+    assert out["tr2"] == "R" and out["tr3"] == "R" and out["tr4"] == "R"
+
+
+def _make_sample_midi_bytes() -> bytes:
+    pm = pretty_midi.PrettyMIDI(initial_tempo=120.0)
+    piano = pretty_midi.Instrument(program=0)
+    # 2 bars of C major LH bass + RH arpeggio melody
+    lh_pitches = [48, 55, 48, 55, 45, 52, 43, 50]
+    rh_pitches = [64, 67, 72, 71, 69, 72, 71, 67]
+    for i in range(8):
+        t = i * 0.5
+        piano.notes.append(pretty_midi.Note(velocity=75, pitch=lh_pitches[i], start=t, end=t + 0.45))
+        piano.notes.append(pretty_midi.Note(velocity=92, pitch=rh_pitches[i], start=t, end=t + 0.45))
+    pm.instruments.append(piano)
+    buf = io.BytesIO()
+    pm.write(buf)
+    return buf.getvalue()
+
+
+def test_engraver_grand_staff_valid_musicxml() -> None:
+    notes = [
+        {"id": "n0", "pitch": 48, "onset": 0.0, "offset": 0.5, "velocity": 80, "hand": "L"},
+        {"id": "n1", "pitch": 64, "onset": 0.0, "offset": 0.5, "velocity": 90, "hand": "R"},
+        {"id": "n2", "pitch": 67, "onset": 0.0, "offset": 0.5, "velocity": 88, "hand": "R"},
+        {"id": "n3", "pitch": 55, "onset": 0.5, "offset": 1.0, "velocity": 78, "hand": "L"},
+        {"id": "n4", "pitch": 72, "onset": 0.5, "offset": 1.0, "velocity": 95, "hand": "R"},
+    ]
+    res = engrave_piano_score(notes, title="Test Piece", bpm=120.0, time_signature="4/4", quantize_grid=4)
+    assert res.bpm == 120.0
+    assert len(res.measures) >= 1
+    assert any(n["hand"] == "L" for n in res.notes)
+    assert any(n["hand"] == "R" for n in res.notes)
+
+    root = ET.fromstring(res.musicxml)
+    assert root.tag == "score-partwise"
+    assert root.find(".//staves").text == "2"
+    measures = root.findall(".//measure")
+    assert len(measures) == len(res.measures)
+
+
+def test_midi_import_edit_reengrave_and_exports(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("RESONA_STUDIO_DATA_DIR", str(tmp_path))
+    import importlib
+    import app.core.config as cfg_mod
+    import app.core.db as db_mod
+    import app.features.transcribe.router as tr_mod
+    import app.features.library.router as lib_mod
+    import app.main as main_mod
+
+    importlib.reload(cfg_mod)
+    importlib.reload(db_mod)
+    importlib.reload(tr_mod)
+    importlib.reload(lib_mod)
+    importlib.reload(main_mod)
+
+    with TestClient(main_mod.app) as client:
+        # 1. System info
+        r_sys = client.get("/api/system")
+        assert r_sys.status_code == 200
+        assert "model_version" in r_sys.json()
+
+        # 2. Import MIDI directly
+        mid_bytes = _make_sample_midi_bytes()
+        r_up = client.post(
+            "/api/transcribe",
+            files={"file": ("chopin_test.mid", mid_bytes, "audio/midi")},
+            data={"title": "Chopin Study Test", "quantize_grid": "4"},
+        )
+        assert r_up.status_code == 200
+        job = r_up.json()
+        assert job["status"] == "done"
+        song_id = job["song_id"]
+
+        # 3. Fetch full song & verify Grand Staff MusicXML
+        r_song = client.get(f"/api/songs/{song_id}")
+        assert r_song.status_code == 200
+        song = r_song.json()
+        assert song["note_count"] == 16
+        assert "<staves>2</staves>" in song["musicxml"]
+
+        # 4. Flip a note's hand + re-engrave
+        notes = song["notes"]
+        notes[0]["hand"] = "R" if notes[0]["hand"] == "L" else "L"
+        notes[0]["hand_locked"] = True
+        r_upd = client.put(f"/api/songs/{song_id}/notes", json={"notes": notes, "re_engrave": True})
+        assert r_upd.status_code == 200
+        assert r_upd.json()["notes"][0]["hand_locked"] is True
+
+        # 5. Export MIDI + MusicXML
+        r_mid = client.get(f"/api/songs/{song_id}/export/midi")
+        assert r_mid.status_code == 200
+        assert r_mid.content[:4] == b"MThd"
+
+        r_xml = client.get(f"/api/songs/{song_id}/export/musicxml")
+        assert r_xml.status_code == 200
+        assert b"<score-partwise" in r_xml.content
+
+        # 6. Delete cleanup
+        r_del = client.delete(f"/api/songs/{song_id}")
+        assert r_del.status_code == 200
+
+
+def test_rubato_beat_grid_engraving_and_musicxml_import(tmp_path: Path, monkeypatch) -> None:
+    """Verify variable-tempo rubato beat-grid engraving, lossless MusicXML import, and /api/plugins."""
+    from app.features.engrave.beat_tracker import build_rubato_beat_grid
+
+    # Construct a 4-bar 3/4 rubato waltz accelerating from 100 BPM to 135 BPM
+    downbeats = [0.0, 1.80, 3.45, 4.90, 6.23]
+    beats = [0.0, 0.60, 1.20, 1.80, 2.35, 2.90, 3.45, 3.93, 4.42, 4.90, 5.34, 5.79, 6.23]
+    grid = build_rubato_beat_grid(
+        beats,
+        downbeats,
+        duration_sec=6.23,
+        requested_time_sig="3/4",
+        source="beat_this",
+    )
+    assert grid is not None
+    assert grid["time_signature"] == "3/4"
+    assert len(grid["measures"]) >= 4
+    # First bar slower than fourth bar
+    assert grid["measures"][0]["bpm"] < grid["measures"][3]["bpm"]
+
+    notes = [
+        {"id": "n0", "pitch": 45, "onset": 0.01, "offset": 0.55, "velocity": 72},
+        {"id": "n1", "pitch": 64, "onset": 0.60, "offset": 1.15, "velocity": 84},
+        {"id": "n2", "pitch": 69, "onset": 1.20, "offset": 1.75, "velocity": 86},
+        {"id": "n3", "pitch": 45, "onset": 1.80, "offset": 2.30, "velocity": 75},
+        {"id": "n4", "pitch": 72, "onset": 3.45, "offset": 4.20, "velocity": 92},
+        {"id": "n5", "pitch": 52, "onset": 4.90, "offset": 5.50, "velocity": 78},
+    ]
+    engraved = engrave_piano_score(notes, title="Rubato Waltz", time_signature="3/4", beat_grid=grid)
+    assert engraved.time_signature == "3/4"
+    assert engraved.beat_grid is not None
+    root = ET.fromstring(engraved.musicxml)
+    sounds = root.findall(".//sound[@tempo]")
+    assert len(sounds) >= 4  # Per-measure variable tempo tags emitted for Verovio sync
+
+    # Round-trip the generated MusicXML through the direct MusicXML importer endpoint
+    monkeypatch.setenv("RESONA_STUDIO_DATA_DIR", str(tmp_path))
+    import importlib
+    import app.core.config as cfg_mod
+    import app.core.db as db_mod
+    import app.core.plugins as plug_mod
+    import app.features.transcribe.router as tr_mod
+    import app.features.library.router as lib_mod
+    import app.main as main_mod
+
+    importlib.reload(cfg_mod)
+    importlib.reload(db_mod)
+    importlib.reload(plug_mod)
+    importlib.reload(tr_mod)
+    importlib.reload(lib_mod)
+    importlib.reload(main_mod)
+
+    with TestClient(main_mod.app) as client:
+        r_plug = client.get("/api/plugins")
+        assert r_plug.status_code == 200
+        plugs = {p["id"]: p for p in r_plug.json()}
+        assert "beat_this" in plugs and "url_import" in plugs and "stem_separator" in plugs
+
+        r_xml_up = client.post(
+            "/api/transcribe",
+            files={"file": ("waltz.musicxml", engraved.musicxml.encode("utf-8"), "application/xml")},
+            data={"title": "Imported Waltz"},
+        )
+        assert r_xml_up.status_code == 200
+        job = r_xml_up.json()
+        assert job["status"] == "done"
+        song = client.get(f"/api/songs/{job['song_id']}").json()
+        assert song["note_count"] == 6
+        assert song["time_signature"] == "3/4"
+        assert "Rubato Waltz" in song["musicxml"]  # Original MusicXML preserved verbatim
+
+
+def test_stem_isolation_dual_audio_and_cleanup(tmp_path: Path, monkeypatch) -> None:
+    """Verify dual-audio storage (?source=mix|piano), stem isolation wiring, and clean file deletion."""
+    import importlib
+    import time
+    from types import SimpleNamespace
+    import numpy as np
+    import soundfile as sf
+
+    from app.features.transcribe.stem_separator import get_stem_model_label, normalize_stem_model
+
+    assert normalize_stem_model("bs_roformer_sw") == "bs_roformer_sw"
+    assert normalize_stem_model("htdemucs_6s") == "htdemucs_6s"
+    assert normalize_stem_model("unknown_model") == "bs_roformer_sw"
+    assert "HTDemucs" in get_stem_model_label("htdemucs_6s")
+
+    monkeypatch.setenv("RESONA_STUDIO_DATA_DIR", str(tmp_path))
+    import app.core.config as cfg_mod
+    import app.core.db as db_mod
+    import app.features.transcribe.router as tr_mod
+    import app.features.library.router as lib_mod
+    import app.main as main_mod
+
+    importlib.reload(cfg_mod)
+    importlib.reload(db_mod)
+    importlib.reload(tr_mod)
+    importlib.reload(lib_mod)
+    importlib.reload(main_mod)
+
+    sr = 16000
+    t = np.linspace(0, 1.0, sr, endpoint=False, dtype=np.float32)
+    mix_wav = 0.25 * np.sin(2 * np.pi * 440.0 * t)
+    stem_wav = 0.25 * np.sin(2 * np.pi * 523.25 * t)
+
+    mix_buf = io.BytesIO()
+    sf.write(mix_buf, mix_wav, sr, format="WAV")
+    mix_bytes = mix_buf.getvalue()
+
+    seen_calls: dict[str, object] = {}
+
+    def _fake_isolate(input_audio: Path, output_path: Path, *, model_key: str, device: str, on_progress=None) -> Path:
+        seen_calls["stem_input"] = input_audio
+        seen_calls["stem_model"] = model_key
+        sf.write(output_path, stem_wav, sr, format="FLAC")
+        return output_path
+
+    class _FakeTranscriber:
+        device = "cpu"
+        cfg = SimpleNamespace(
+            calibrated_note_bias=1.2,
+            audio=SimpleNamespace(frame_duration_sec=0.02),
+        )
+
+        def transcribe(self, audio_path: Path, **_kwargs):
+            seen_calls["amt_input"] = Path(audio_path)
+            return SimpleNamespace(
+                notes=[
+                    SimpleNamespace(pitch=60, onset=0.0, offset=0.5, velocity=84),
+                    SimpleNamespace(pitch=64, onset=0.5, offset=1.0, velocity=88),
+                ],
+                pedals=np.zeros((50, 3), dtype=np.float32),
+                duration_sec=1.0,
+                elapsed_sec=0.1,
+                realtime_factor=10.0,
+            )
+
+    monkeypatch.setattr(tr_mod, "isolate_piano_stem", _fake_isolate)
+    monkeypatch.setattr(tr_mod, "get_transcriber", lambda device="cpu": _FakeTranscriber())
+
+    with TestClient(main_mod.app) as client:
+        r_up = client.post(
+            "/api/transcribe",
+            files={"file": ("band_track.wav", mix_bytes, "audio/wav")},
+            data={
+                "title": "Full Mix Song",
+                "isolate_piano": "true",
+                "stem_model": "htdemucs_6s",
+                "rubato_beat_track": "false",
+                "device": "cpu",
+            },
+        )
+        assert r_up.status_code == 200
+        job_id = r_up.json()["job_id"]
+
+        final = None
+        for _ in range(50):
+            final = client.get(f"/api/transcribe/{job_id}").json()
+            if final["status"] in ("done", "error"):
+                break
+            time.sleep(0.05)
+        assert final is not None and final["status"] == "done", f"Unexpected job state: {final}"
+        song_id = final["song_id"]
+
+        # Resona-AMT must have received the isolated piano stem, NOT the raw full mix
+        assert seen_calls["stem_model"] == "htdemucs_6s"
+        assert str(seen_calls["amt_input"]).endswith("_piano.flac")
+
+        song = client.get(f"/api/songs/{song_id}").json()
+        assert song["has_audio"] is True
+        assert song["has_piano_stem"] is True
+        assert "piano_stem_path" not in song
+        assert song["settings"]["isolate_piano"] is True
+        assert song["settings"]["stem_model"] == "htdemucs_6s"
+
+        # Both full mix and isolated piano stem stream cleanly via ?source=mix|piano
+        r_mix = client.get(f"/api/songs/{song_id}/audio?source=mix")
+        r_piano = client.get(f"/api/songs/{song_id}/audio?source=piano")
+        assert r_mix.status_code == 200 and len(r_mix.content) > 100
+        assert r_piano.status_code == 200 and r_piano.content[:4] == b"fLaC"
+
+        # Deleting the song removes both audio files from disk
+        stem_file = cfg_mod.AUDIO_DIR / f"{song_id}_piano.flac"
+        mix_file = cfg_mod.AUDIO_DIR / f"{song_id}.wav"
+        assert stem_file.exists() and mix_file.exists()
+        assert client.delete(f"/api/songs/{song_id}").status_code == 200
+        assert not stem_file.exists() and not mix_file.exists()
+
+
+def test_omr_scan_merge_and_acoustic_ws_follower(tmp_path: Path, monkeypatch) -> None:
+    """Verify multi-page MusicXML stitching, /api/transcribe/scan, and WS /ws/follow/{song_id} OLTW."""
+    import importlib
+    import time
+    import numpy as np
+
+    from app.features.transcribe.omr_scanner import merge_musicxml_pages
+
+    # Build two single-page MusicXML docs and verify continuous multi-page stitching
+    page1_notes = [
+        {"id": "p1_0", "pitch": 60, "onset": 0.0, "offset": 0.5, "velocity": 85},
+        {"id": "p1_1", "pitch": 64, "onset": 0.5, "offset": 1.0, "velocity": 85},
+        {"id": "p1_2", "pitch": 67, "onset": 1.0, "offset": 1.5, "velocity": 85},
+        {"id": "p1_3", "pitch": 72, "onset": 1.5, "offset": 2.0, "velocity": 85},
+    ]
+    page2_notes = [
+        {"id": "p2_0", "pitch": 69, "onset": 0.0, "offset": 0.5, "velocity": 85},
+        {"id": "p2_1", "pitch": 65, "onset": 0.5, "offset": 1.0, "velocity": 85},
+        {"id": "p2_2", "pitch": 62, "onset": 1.0, "offset": 1.5, "velocity": 85},
+        {"id": "p2_3", "pitch": 60, "onset": 1.5, "offset": 2.0, "velocity": 85},
+    ]
+    xml1 = engrave_piano_score(page1_notes, title="Page 1", bpm=120.0, time_signature="4/4").musicxml
+    xml2 = engrave_piano_score(page2_notes, title="Page 2", bpm=120.0, time_signature="4/4").musicxml
+    merged = merge_musicxml_pages([xml1, xml2], title="Scanned 2-Page Etude")
+    root = ET.fromstring(merged)
+    measures = root.findall(".//part/measure")
+    assert len(measures) >= 2
+    assert [m.get("number") for m in measures] == [str(i + 1) for i in range(len(measures))]
+
+    monkeypatch.setenv("RESONA_STUDIO_DATA_DIR", str(tmp_path))
+    import app.core.config as cfg_mod
+    import app.core.db as db_mod
+    import app.features.transcribe.router as tr_mod
+    import app.features.practice.router as prac_mod
+    import app.features.library.router as lib_mod
+    import app.main as main_mod
+
+    importlib.reload(cfg_mod)
+    importlib.reload(db_mod)
+    importlib.reload(tr_mod)
+    importlib.reload(prac_mod)
+    importlib.reload(lib_mod)
+    importlib.reload(main_mod)
+
+    monkeypatch.setattr(tr_mod, "scan_sheet_to_musicxml", lambda *_a, **_kw: merged)
+
+    with TestClient(main_mod.app) as client:
+        # 1. Scan a PNG via POST /api/transcribe/scan
+        r_scan = client.post(
+            "/api/transcribe/scan",
+            files={"file": ("etude_p1.png", b"\x89PNG\r\n\x1a\nfake", "image/png")},
+            data={"title": "Scanned 2-Page Etude"},
+        )
+        assert r_scan.status_code == 200
+        job_id = r_scan.json()["job_id"]
+
+        final = None
+        for _ in range(50):
+            final = client.get(f"/api/transcribe/{job_id}").json()
+            if final["status"] in ("done", "error"):
+                break
+            time.sleep(0.05)
+        assert final is not None and final["status"] == "done", f"Unexpected OMR job: {final}"
+        song_id = final["song_id"]
+
+        song = client.get(f"/api/songs/{song_id}").json()
+        assert song["note_count"] == 8
+        assert song["settings"]["source"] == "omr_scan"
+
+        # 2. Stream synthesized acoustic audio of the exact 8 notes (played at ~0.85x rubato) over WS /ws/follow/{song_id}
+        sr = 16000
+        played_pitches = [60, 64, 67, 72, 69, 65, 62, 60]
+        segs = []
+        for p in played_pitches:
+            n_samp = 9600  # 0.60s exact multiple of 1600-sample (100ms) WS chunk
+            tt = np.arange(n_samp, dtype=np.float32) / sr
+            f0 = 440.0 * (2.0 ** ((p - 69) / 12.0))
+            env = np.exp(-tt * 2.0)
+            seg = 0.35 * env * (np.sin(2 * np.pi * f0 * tt) + 0.35 * np.sin(2 * np.pi * 2 * f0 * tt))
+            segs.append(seg)
+        pcm_f32 = np.concatenate(segs)
+        pcm_i16 = np.clip(pcm_f32 * 32767.0, -32768, 32767).astype(np.int16)
+
+        with client.websocket_connect(f"/ws/follow/{song_id}?sr={sr}&transpose=0&start=0") as ws:
+            init_msg = ws.receive_json()
+            assert init_msg["ready"] is True
+            assert init_msg["measure"] == 1
+
+            last_state = init_msg
+            chunk = 1600  # 100ms chunks
+            for i in range(0, len(pcm_i16), chunk):
+                ws.send_bytes(pcm_i16[i : i + chunk].tobytes())
+                last_state = ws.receive_json()
+
+            # Cursor must have tracked smoothly forward across bar 1 -> bar 2
+            assert last_state["time_sec"] > 2.2
+            assert last_state["measure"] >= 2
+            assert last_state["confidence"] > 0.3
+
+            # Verify seek command resets cursor cleanly
+            ws.send_json({"type": "seek", "time_sec": 0.0})
+            reset_state = ws.receive_json()
+            assert reset_state["time_sec"] == 0.0
+            assert reset_state["measure"] == 1
+
+
+def test_annotations_meta_tags_and_dtw_compare(tmp_path: Path, monkeypatch) -> None:
+    """Verify score annotations, piece status/tags, and pure-Python DTW take comparison."""
+    import importlib
+
+    monkeypatch.setenv("RESONA_STUDIO_DATA_DIR", str(tmp_path))
+    import app.core.config as cfg_mod
+    import app.core.db as db_mod
+    import app.features.transcribe.router as tr_mod
+    import app.features.library.router as lib_mod
+    import app.main as main_mod
+
+    importlib.reload(cfg_mod)
+    importlib.reload(db_mod)
+    importlib.reload(tr_mod)
+    importlib.reload(lib_mod)
+    importlib.reload(main_mod)
+
+    with TestClient(main_mod.app) as client:
+        # 1. Create reference piece via MIDI import
+        r_ref = client.post(
+            "/api/transcribe",
+            files={"file": ("ref_study.mid", _make_sample_midi_bytes(), "audio/midi")},
+            data={"title": "Reference Study"},
+        )
+        assert r_ref.status_code == 200
+        ref_id = r_ref.json()["song_id"]
+        ref_song = client.get(f"/api/songs/{ref_id}").json()
+
+        # 2. Persist measure annotations and verify round-trip
+        annots = [
+            {"id": "a1", "measure": 1, "text": "bring out melody", "color": "amber"},
+            {"id": "a2", "measure": 2, "text": "rit.", "color": "blue"},
+        ]
+        r_ann = client.put(f"/api/songs/{ref_id}/annotations", json={"annotations": annots})
+        assert r_ann.status_code == 200
+        assert len(client.get(f"/api/songs/{ref_id}").json()["annotations"]) == 2
+
+        # 3. Update status + custom tags and verify list & detail
+        r_meta = client.put(
+            f"/api/songs/{ref_id}/meta",
+            json={"status": "polishing", "tags": ["Chopin", "Recital", "chopin"]},
+        )
+        assert r_meta.status_code == 200
+        assert r_meta.json()["status"] == "polishing"
+        assert r_meta.json()["tags"] == ["Chopin", "Recital"]  # deduplicated case-insensitively
+
+        # 4. Create a simulated user MIDI take played ~15% slower with 1 missed note
+        take_notes = []
+        for idx, n in enumerate(ref_song["notes"]):
+            if idx == 3:
+                continue  # Simulate 1 missed note
+            take_notes.append(
+                {
+                    "id": f"tk_{idx}",
+                    "pitch": n["pitch"],
+                    "onset": round(n["onset"] * 1.15 + 0.01 * (idx % 3), 4),
+                    "offset": round(n["offset"] * 1.15, 4),
+                    "velocity": n["velocity"],
+                    "hand": n["hand"],
+                }
+            )
+        r_take = client.post("/api/songs/midi-take", json={"title": "My Take 1", "notes": take_notes})
+        assert r_take.status_code == 200
+        take_id = r_take.json()["id"]
+
+        # 5. Run DTW comparison against reference
+        r_cmp = client.post(f"/api/songs/{ref_id}/compare-take", json={"take_song_id": take_id})
+        assert r_cmp.status_code == 200
+        cmp_res = r_cmp.json()
+        assert cmp_res["accuracy_pct"] >= 85.0
+        assert cmp_res["matched_count"] >= 14
+        assert cmp_res["missed_count"] >= 1
+        assert 1.05 <= cmp_res["tempo_ratio"] <= 1.25
+        assert len(cmp_res["per_bar"]) >= 1
+
+
+def test_blank_song_and_soundfont_addon(tmp_path, monkeypatch):
+    """Verify creating a blank composition track and offline SoundFont add-on listing."""
+    import app.core.config as cfg
+    import app.core.db as db_mod
+    import app.features.library.router as lib_mod
+    from app.main import app
+
+    monkeypatch.setattr(cfg, "DATA_DIR", tmp_path)
+    monkeypatch.setattr(cfg, "AUDIO_DIR", tmp_path / "audio")
+    monkeypatch.setattr(cfg, "SCORES_DIR", tmp_path / "scores")
+    monkeypatch.setattr(cfg, "SOUNDFONTS_DIR", tmp_path / "soundfonts")
+    monkeypatch.setattr(cfg, "DB_PATH", tmp_path / "library.sqlite3")
+    monkeypatch.setattr(db_mod, "DB_PATH", tmp_path / "library.sqlite3")
+    monkeypatch.setattr(lib_mod, "SCORES_DIR", tmp_path / "scores")
+    cfg.ensure_data_dirs()
+    db_mod.init_db()
+
+    with TestClient(app) as client:
+        r = client.post("/api/songs/blank", json={"title": "Sketch 1", "bpm": 120, "time_signature": "3/4", "bars": 8})
+        assert r.status_code == 200
+        song = r.json()
+        assert song["title"] == "Sketch 1"
+        assert song["note_count"] == 0
+        assert len(song["measures"]) == 8
+        assert "<measure number=\"8\">" in song["musicxml"]
+
+        r_plug = client.get("/api/plugins")
+        assert r_plug.status_code == 200
+        ids = {p["id"] for p in r_plug.json()}
+        assert "piano_soundfonts" in ids
