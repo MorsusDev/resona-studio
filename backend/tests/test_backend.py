@@ -564,3 +564,53 @@ def test_ensure_ffmpeg_on_path_shims_versioned_binary(tmp_path: Path, monkeypatc
     which_ff = shutil.which("ffmpeg")
     assert which_ff is not None
     assert Path(which_ff).resolve() == Path(resolved).resolve()
+
+
+def test_stem_separator_normalizes_non_pcm_subtype_before_separate(tmp_path: Path, monkeypatch) -> None:
+    """Non-PCM_16/24 inputs (MP3/OGG/32-bit float WAV) must be converted to PCM_16 WAV before audio-separator."""
+    import sys
+    import types
+    import numpy as np
+    import soundfile as sf
+    import app.features.transcribe.stem_separator as sep_mod
+
+    sr = 16000
+    wave = 0.2 * np.sin(2 * np.pi * 440.0 * np.linspace(0, 0.25, sr // 4, dtype=np.float32))
+    float_wav = tmp_path / "float32_mix.wav"
+    sf.write(str(float_wav), wave, sr, format="WAV", subtype="FLOAT")
+    assert sf.info(str(float_wav)).subtype == "FLOAT"
+
+    seen: dict[str, object] = {}
+
+    class _FakeSeparator:
+        def __init__(self, **kwargs):
+            self.output_dir = Path(kwargs["output_dir"])
+
+        def load_model(self, model_filename: str):
+            seen["model_filename"] = model_filename
+
+        def separate(self, path_str: str):
+            p = Path(path_str)
+            seen["sep_input_subtype"] = sf.info(str(p)).subtype
+            out_file = self.output_dir / "track_(piano)_BS-Roformer-SW.flac"
+            sf.write(str(out_file), wave, sr, format="FLAC", subtype="PCM_16")
+            return [out_file.name]
+
+    fake_audio_sep = types.ModuleType("audio_separator")
+    fake_sep_sub = types.ModuleType("audio_separator.separator")
+    fake_sep_sub.Separator = _FakeSeparator  # type: ignore[attr-defined]
+    fake_audioread = types.ModuleType("audioread")
+
+    monkeypatch.setitem(sys.modules, "audio_separator", fake_audio_sep)
+    monkeypatch.setitem(sys.modules, "audio_separator.separator", fake_sep_sub)
+    monkeypatch.setitem(sys.modules, "audioread", fake_audioread)
+    monkeypatch.setattr(sep_mod, "MODELS_DIR", tmp_path / "models")
+    monkeypatch.setattr(sep_mod, "ensure_data_dirs", lambda: None)
+    monkeypatch.setattr(sep_mod, "ensure_ffmpeg_on_path", lambda: "ffmpeg")
+    monkeypatch.setattr(sep_mod, "release_gpu_transcriber", lambda: None)
+
+    out_flac = tmp_path / "out_piano.flac"
+    res = sep_mod.isolate_piano_stem(float_wav, out_flac, model_key="bs_roformer_sw", device="cpu")
+    assert res == out_flac
+    assert out_flac.exists()
+    assert seen["sep_input_subtype"] == "PCM_16"

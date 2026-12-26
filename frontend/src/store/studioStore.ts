@@ -253,6 +253,7 @@ interface StudioState {
   uploadFile: (file: File, customTitle?: string) => Promise<void>;
   scanSheetFile: (file: File, customTitle?: string) => Promise<void>;
   importFromUrl: (url: string, customTitle?: string) => Promise<void>;
+  dismissActiveJob: () => void;
   toggleMidiTakeRecord: () => Promise<void>;
   togglePlay: () => void;
   stopPlayback: () => void;
@@ -1067,14 +1068,24 @@ export const useStudioStore = create<StudioState>((set, get) => {
       }
 
       const poll = async () => {
-        const cur = await api.pollJob(job.job_id);
-        set({ activeJob: cur });
-        if (cur.status === "done") {
-          await finish(cur);
-        } else if (cur.status === "error") {
-          window.setTimeout(() => set({ activeJob: null }), 6500);
-        } else {
-          window.setTimeout(poll, 450);
+        try {
+          const cur = await api.pollJob(job.job_id);
+          set({ activeJob: cur });
+          if (cur.status === "done") {
+            await finish(cur);
+          } else if (cur.status !== "error") {
+            window.setTimeout(poll, 450);
+          }
+        } catch (err) {
+          set({
+            activeJob: {
+              ...job,
+              status: "error",
+              progress: 100,
+              stage: "Transcription failed",
+              error: err instanceof Error ? err.message : "Lost connection to local backend.",
+            },
+          });
         }
       };
       window.setTimeout(poll, 450);
@@ -1098,14 +1109,24 @@ export const useStudioStore = create<StudioState>((set, get) => {
       }
 
       const poll = async () => {
-        const cur = await api.pollJob(job.job_id);
-        set({ activeJob: cur });
-        if (cur.status === "done") {
-          await finish(cur);
-        } else if (cur.status === "error") {
-          window.setTimeout(() => set({ activeJob: null }), 7500);
-        } else {
-          window.setTimeout(poll, 550);
+        try {
+          const cur = await api.pollJob(job.job_id);
+          set({ activeJob: cur });
+          if (cur.status === "done") {
+            await finish(cur);
+          } else if (cur.status !== "error") {
+            window.setTimeout(poll, 550);
+          }
+        } catch (err) {
+          set({
+            activeJob: {
+              ...job,
+              status: "error",
+              progress: 100,
+              stage: "Sheet scan failed",
+              error: err instanceof Error ? err.message : "Lost connection to local backend.",
+            },
+          });
         }
       };
       window.setTimeout(poll, 550);
@@ -1125,18 +1146,30 @@ export const useStudioStore = create<StudioState>((set, get) => {
       };
 
       const poll = async () => {
-        const cur = await api.pollJob(job.job_id);
-        set({ activeJob: cur });
-        if (cur.status === "done") {
-          await finish(cur);
-        } else if (cur.status === "error") {
-          window.setTimeout(() => set({ activeJob: null }), 7500);
-        } else {
-          window.setTimeout(poll, 550);
+        try {
+          const cur = await api.pollJob(job.job_id);
+          set({ activeJob: cur });
+          if (cur.status === "done") {
+            await finish(cur);
+          } else if (cur.status !== "error") {
+            window.setTimeout(poll, 550);
+          }
+        } catch (err) {
+          set({
+            activeJob: {
+              ...job,
+              status: "error",
+              progress: 100,
+              stage: "Link import failed",
+              error: err instanceof Error ? err.message : "Lost connection to local backend.",
+            },
+          });
         }
       };
       window.setTimeout(poll, 550);
     },
+
+    dismissActiveJob: () => set({ activeJob: null }),
 
     toggleMidiTakeRecord: async () => {
       const st = get();

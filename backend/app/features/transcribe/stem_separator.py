@@ -16,6 +16,8 @@ import shutil
 from pathlib import Path
 from typing import Callable, Dict, Optional
 
+import soundfile as sf
+
 try:
     import torch
 except ImportError:  # pragma: no cover - optional for MIDI/MusicXML-only setups
@@ -88,8 +90,31 @@ def isolate_piano_stem(
 
     separator = None
     try:
+        model_cached = (stems_model_dir / model_filename).exists()
         if on_progress:
-            on_progress(f"Loading {model_label} model...")
+            on_progress(
+                f"Loading {model_label} model..."
+                if model_cached
+                else f"Downloading {model_label} model (first run only)..."
+            )
+
+        # Work around upstream `audio-separator` soundfile bug: `common_separator.py`
+        # forwards the input file's subtype (e.g. `MPEG_LAYER_III` for MP3, `VORBIS`
+        # for OGG, `FLOAT` for 32-bit WAV) straight into `sf.write("*.flac", subtype=...)`,
+        # which raises `ValueError: Invalid combination of format, subtype and endian`.
+        sep_input = input_audio
+        try:
+            in_info = sf.info(str(input_audio))
+            needs_pcm_normalize = in_info.subtype not in ("PCM_16", "PCM_24")
+        except Exception:
+            needs_pcm_normalize = True
+
+        pcm_wav: Optional[Path] = None
+        if needs_pcm_normalize:
+            data, sr = sf.read(str(input_audio), always_2d=True, dtype="float32")
+            pcm_wav = tmp_dir / "_sep_input_pcm16.wav"
+            sf.write(str(pcm_wav), data, sr, format="WAV", subtype="PCM_16")
+            sep_input = pcm_wav
 
         separator = Separator(
             log_level=logging.WARNING,
@@ -124,7 +149,7 @@ def isolate_piano_stem(
             dev_tag = "GPU" if use_cuda else "CPU"
             on_progress(f"Isolating piano stem ({model_label} on {dev_tag})...")
 
-        raw_outputs = separator.separate(str(input_audio))
+        raw_outputs = separator.separate(str(sep_input))
         if not raw_outputs:
             raise RuntimeError("Stem separation completed without producing a piano stem file.")
 
@@ -134,7 +159,7 @@ def isolate_piano_stem(
         ]
         resolved_paths = [p for p in resolved_paths if p.exists()]
         if not resolved_paths:
-            resolved_paths = sorted(tmp_dir.glob("*"))
+            resolved_paths = [p for p in sorted(tmp_dir.glob("*")) if p != pcm_wav]
         if not resolved_paths:
             raise RuntimeError("Isolated piano stem file was not found on disk.")
 

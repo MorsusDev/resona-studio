@@ -130,6 +130,7 @@ export const LeftSidebar: React.FC = () => {
   const uploadFile = useStudioStore((s) => s.uploadFile);
   const scanSheetFile = useStudioStore((s) => s.scanSheetFile);
   const importFromUrl = useStudioStore((s) => s.importFromUrl);
+  const dismissActiveJob = useStudioStore((s) => s.dismissActiveJob);
   const toggleMidiTakeRecord = useStudioStore((s) => s.toggleMidiTakeRecord);
   const toggleFavoriteSong = useStudioStore((s) => s.toggleFavoriteSong);
   const deleteSongById = useStudioStore((s) => s.deleteSongById);
@@ -489,9 +490,21 @@ export const LeftSidebar: React.FC = () => {
 
             {activeJob && (
               <div className="p-3 rounded-md bg-[var(--color-bg-elevated)] border border-[var(--color-border-strong)]">
-                <div className="flex items-center justify-between text-[13px] mb-1.5">
+                <div className="flex items-center justify-between gap-2 text-[13px] mb-1.5">
                   <span className="font-medium text-[var(--color-text-primary)] truncate">{activeJob.stage}</span>
-                  <span className="mono-num text-[12px] text-[var(--color-text-muted)]">{activeJob.progress}%</span>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <span className="mono-num text-[12px] text-[var(--color-text-muted)]">{activeJob.progress}%</span>
+                    {activeJob.status === "error" && (
+                      <button
+                        type="button"
+                        onClick={dismissActiveJob}
+                        className="p-0.5 rounded text-[var(--color-text-muted)] hover:text-[var(--color-text-primary)] cursor-pointer"
+                        title="Dismiss error"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
                 </div>
                 <div className="w-full h-1.5 rounded-full bg-white/10 overflow-hidden">
                   <div
@@ -501,7 +514,7 @@ export const LeftSidebar: React.FC = () => {
                     style={{ width: `${activeJob.progress}%` }}
                   />
                 </div>
-                {activeJob.error && <p className="mt-1.5 text-[12px] text-[#df5757]">{activeJob.error}</p>}
+                {activeJob.error && <p className="mt-1.5 text-[12px] text-[#df5757] break-words">{activeJob.error}</p>}
               </div>
             )}
 
