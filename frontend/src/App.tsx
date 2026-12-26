@@ -318,33 +318,33 @@ export const App: React.FC = () => {
         const f = e.dataTransfer.files?.[0];
         if (f) void uploadFile(f);
       }}
-      className="flex flex-col w-screen h-screen overflow-hidden bg-[var(--color-bg-void)] text-[var(--color-text-primary)]"
+      className="print-flow flex flex-col w-screen h-screen overflow-hidden bg-[var(--color-bg-void)] text-[var(--color-text-primary)]"
     >
       {practiceStageOpen ? <PracticeStageBar /> : <TransportBar />}
 
-      <div className="flex-1 min-h-0 overflow-hidden">
-        <Group orientation="horizontal" className="w-full h-full">
+      <div className="print-flow flex-1 min-h-0 overflow-hidden">
+        <Group orientation="horizontal" className="print-flow w-full h-full">
           {leftOpen && (
             <>
-              <Panel id="left-sidebar" defaultSize="17%" minSize="14%" maxSize="26%">
+              <Panel id="left-sidebar" defaultSize="17%" minSize="14%" maxSize="26%" className="no-print">
                 <LeftSidebar />
               </Panel>
               <Separator className="no-print w-[1px] bg-[var(--color-border-hairline)] hover:bg-white/25 active:bg-white/40 transition-colors cursor-col-resize" />
             </>
           )}
 
-          <Panel id="center-stage" minSize="44%">
-            <main className="flex flex-col w-full h-full min-w-0 min-h-0 overflow-hidden">
+          <Panel id="center-stage" minSize="44%" className="print-flow">
+            <main className="print-flow flex flex-col w-full h-full min-w-0 min-h-0 overflow-hidden">
               <TimelineScrubber />
 
-              <div className="flex-1 min-h-0 overflow-hidden">
+              <div className="print-flow flex-1 min-h-0 overflow-hidden">
                 {layout === "split" && (
-                  <Group orientation="vertical" className="w-full h-full">
-                    <Panel id="sheet-pane" defaultSize="47%" minSize="22%" maxSize="78%">
+                  <Group orientation="vertical" className="print-flow w-full h-full">
+                    <Panel id="sheet-pane" defaultSize="47%" minSize="22%" maxSize="78%" className="print-flow">
                       <SheetMusicPane />
                     </Panel>
                     <Separator className="no-print h-[3px] bg-[#18181b] hover:bg-white/25 active:bg-white/40 border-y border-[var(--color-border-hairline)] transition-colors cursor-row-resize" />
-                    <Panel id="roll-pane" defaultSize="53%" minSize="22%">
+                    <Panel id="roll-pane" defaultSize="53%" minSize="22%" className="no-print">
                       <PianoRollCanvas />
                     </Panel>
                   </Group>
@@ -362,7 +362,7 @@ export const App: React.FC = () => {
           {rightOpen && (
             <>
               <Separator className="no-print w-[1px] bg-[var(--color-border-hairline)] hover:bg-white/25 active:bg-white/40 transition-colors cursor-col-resize" />
-              <Panel id="right-inspector" defaultSize="18%" minSize="15%" maxSize="28%">
+              <Panel id="right-inspector" defaultSize="18%" minSize="15%" maxSize="28%" className="no-print">
                 <RightInspector />
               </Panel>
             </>

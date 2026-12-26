@@ -200,23 +200,64 @@ input[type="range"].studio-slider::-webkit-slider-thumb:hover {
   stroke: #48b884 !important;
 }
 
-/* Print-clean sheet music PDF export */
+/* Print-clean multi-page sheet music PDF export */
+@page {
+  margin: 10mm;
+}
+
 @media print {
+  html,
   body,
-  #root {
+  #root,
+  .print-flow,
+  [data-panel-group],
+  [data-panel]:not(.no-print),
+  .print-sheet-only,
+  .print-sheet-scroll,
+  .print-sheet-inner {
+    display: block !important;
+    position: static !important;
+    width: 100% !important;
+    max-width: none !important;
     height: auto !important;
+    min-height: 0 !important;
+    max-height: none !important;
+    flex: none !important;
     overflow: visible !important;
+    padding: 0 !important;
+    margin: 0 !important;
     background: #ffffff !important;
+    filter: none !important;
   }
   .no-print {
     display: none !important;
   }
-  .print-sheet-only {
-    position: static !important;
+  .verovio-stage .vrv-page {
+    content-visibility: visible !important;
+    contain: none !important;
+    contain-intrinsic-size: none !important;
+    margin: 0 !important;
+    break-inside: avoid !important;
+    page-break-inside: avoid !important;
+    break-after: page !important;
+    page-break-after: always !important;
+  }
+  .verovio-stage .vrv-page:last-child {
+    break-after: auto !important;
+    page-break-after: auto !important;
+  }
+  .verovio-stage svg {
     width: 100% !important;
     height: auto !important;
-    overflow: visible !important;
-    background: #ffffff !important;
-    filter: none !important;
+    max-height: 265mm !important;
+  }
+  /* Always print Night Dark paper as crisp black archival ink on white paper */
+  .vrv-dark-paper svg {
+    color: #111111 !important;
+    fill: #111111 !important;
+    stroke: #111111 !important;
+  }
+  .vrv-dark-paper svg g.fing text {
+    fill: #444444 !important;
   }
 }

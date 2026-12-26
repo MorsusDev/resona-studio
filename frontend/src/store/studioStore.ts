@@ -134,6 +134,7 @@ interface StudioState {
   rampStepPct: number;
   rampMaxSpeed: number;
   crossfade: number;
+  audioSyncOffsetMs: number;
   audioSource: AudioSourceMode;
   pianoTone: PianoToneId;
   customSoundFontName: string | null;
@@ -263,6 +264,7 @@ interface StudioState {
   setLoop: (enabled: boolean, start?: number, end?: number) => void;
   setAutoRamp: (enabled: boolean, stepPct?: number, maxSpeed?: number) => void;
   setCrossfade: (val: number) => void;
+  setAudioSyncOffsetMs: (ms: number) => void;
   setAudioSource: (source: AudioSourceMode) => void;
   setPianoTone: (tone: PianoToneId) => void;
   loadCustomSoundFont: (file: File) => Promise<void>;
@@ -353,6 +355,7 @@ function syncEngineFromState(st: StudioState): void {
     lhVolume: st.lhVolume,
     masterVolume: st.masterVolume,
     crossfade: song?.has_audio ? st.crossfade : 1.0,
+    audioSyncOffsetMs: st.audioSyncOffsetMs,
     transpose: st.transpose,
     metronomeEnabled: st.metronomeEnabled,
     bpm: song?.bpm ?? 120,
@@ -516,6 +519,15 @@ export const useStudioStore = create<StudioState>((set, get) => {
     rampStepPct: 5,
     rampMaxSpeed: 1.0,
     crossfade: 1.0,
+    audioSyncOffsetMs: (() => {
+      try {
+        const raw = window.localStorage.getItem("resona_audio_sync_offset_ms");
+        const parsed = raw ? Number(raw) : 0;
+        return Number.isFinite(parsed) ? Math.max(-150, Math.min(150, Math.round(parsed))) : 0;
+      } catch {
+        return 0;
+      }
+    })(),
     audioSource: "mix",
     pianoTone: "concert_grand",
     customSoundFontName: null,
@@ -1266,6 +1278,17 @@ export const useStudioStore = create<StudioState>((set, get) => {
 
     setCrossfade: (val: number) => {
       set({ crossfade: Math.max(0, Math.min(1, val)) });
+      syncEngineFromState(get());
+    },
+
+    setAudioSyncOffsetMs: (ms: number) => {
+      const clamped = Math.max(-150, Math.min(150, Math.round(ms)));
+      try {
+        window.localStorage.setItem("resona_audio_sync_offset_ms", String(clamped));
+      } catch {
+        // ignore storage restrictions
+      }
+      set({ audioSyncOffsetMs: clamped });
       syncEngineFromState(get());
     },
 

@@ -323,26 +323,35 @@ export const TransportBar: React.FC = () => {
                     label: "MIDI File (RH + LH + Pedals)",
                     shortcut: ".mid",
                     onClick: () => {
-                      const a = document.createElement("a");
-                      a.href = api.midiExportUrl(currentSong.id);
-                      a.download = "";
-                      a.click();
+                      const slug =
+                        (currentSong.title || "resona_piano")
+                          .replace(/[^A-Za-z0-9._-]+/g, "_")
+                          .replace(/^_+|_+$/g, "") || "resona_piano";
+                      void api.downloadExportFile(api.midiExportUrl(currentSong.id), `${slug}.mid`);
                     },
                   },
                   {
                     label: "MusicXML (MuseScore / Dorico)",
                     shortcut: ".musicxml",
                     onClick: () => {
-                      const a = document.createElement("a");
-                      a.href = api.xmlExportUrl(currentSong.id);
-                      a.download = "";
-                      a.click();
+                      const slug =
+                        (currentSong.title || "resona_piano")
+                          .replace(/[^A-Za-z0-9._-]+/g, "_")
+                          .replace(/^_+|_+$/g, "") || "resona_piano";
+                      void api.downloadExportFile(api.xmlExportUrl(currentSong.id), `${slug}.musicxml`);
                     },
                   },
                   {
                     label: "Print / Save Sheet PDF",
                     shortcut: "Ctrl+P",
-                    onClick: () => window.print(),
+                    onClick: () => {
+                      if (layout === "waterfall") {
+                        setLayout("sheet");
+                        window.setTimeout(() => window.print(), 350);
+                      } else {
+                        window.print();
+                      }
+                    },
                   },
                 ]
               : []

@@ -614,3 +614,173 @@ def test_stem_separator_normalizes_non_pcm_subtype_before_separate(tmp_path: Pat
     assert res == out_flac
     assert out_flac.exists()
     assert seen["sep_input_subtype"] == "PCM_16"
+
+
+def test_musicxml_importer_preserves_grand_staff_hands_and_piecewise_tempo(tmp_path: Path) -> None:
+    """Treble-staff notes below C4 must remain RH, bass-staff notes above C4 must remain LH, and tempo changes must apply."""
+    from app.features.engrave.musicxml_importer import import_musicxml_file
+
+    xml = """<?xml version="1.0" encoding="UTF-8"?>
+<score-partwise version="3.1">
+  <part-list><score-part id="P1"><part-name>Piano</part-name></score-part></part-list>
+  <part id="P1">
+    <measure number="1">
+      <attributes>
+        <divisions>4</divisions><time><beats>4</beats><beat-type>4</beat-type></time><staves>2</staves>
+        <clef number="1"><sign>G</sign><line>2</line></clef>
+        <clef number="2"><sign>F</sign><line>4</line></clef>
+      </attributes>
+      <direction><direction-type><metronome><beat-unit>quarter</beat-unit><per-minute>60</per-minute></metronome></direction-type><sound tempo="60"/></direction>
+      <note><pitch><step>G</step><octave>3</octave></pitch><duration>8</duration><voice>1</voice><type>half</type><staff>1</staff></note>
+      <note><pitch><step>A</step><octave>3</octave></pitch><duration>8</duration><voice>1</voice><type>half</type><staff>1</staff></note>
+      <backup><duration>16</duration></backup>
+      <note><pitch><step>E</step><octave>4</octave></pitch><duration>16</duration><voice>5</voice><type>whole</type><staff>2</staff></note>
+    </measure>
+    <measure number="2">
+      <direction><direction-type><metronome><beat-unit>quarter</beat-unit><per-minute>120</per-minute></metronome></direction-type><sound tempo="120"/></direction>
+      <note><pitch><step>B</step><octave>3</octave></pitch><duration>16</duration><voice>1</voice><type>whole</type><staff>1</staff></note>
+      <backup><duration>16</duration></backup>
+      <note><pitch><step>C</step><octave>3</octave></pitch><duration>16</duration><voice>5</voice><type>whole</type><staff>2</staff></note>
+    </measure>
+  </part>
+</score-partwise>"""
+    xml_path = tmp_path / "grand_staff_hands.musicxml"
+    xml_path.write_text(xml, encoding="utf-8")
+
+    imported = import_musicxml_file(xml_path, fallback_title="Grand Staff Test")
+    by_pitch = {n["pitch"]: n for n in imported.notes}
+    # Staff 1 notes below Middle C (G3=55, A3=57, B3=59) must stay Right Hand
+    assert by_pitch[55]["hand"] == "R"
+    assert by_pitch[57]["hand"] == "R"
+    assert by_pitch[59]["hand"] == "R"
+    # Staff 2 note above Middle C (E4=64) must stay Left Hand
+    assert by_pitch[64]["hand"] == "L"
+    assert by_pitch[48]["hand"] == "L"
+    # Measure 1 @ 60 BPM = 4.0s, Measure 2 @ 120 BPM = 2.0s (ends at 6.0s)
+    assert abs(imported.measures[0]["end_sec"] - 4.0) < 0.05
+    assert abs(imported.measures[1]["end_sec"] - 6.0) < 0.05
+
+
+def test_omr_page_merge_preserves_clef_changes_and_sanitizes_extreme_octaves() -> None:
+    """Multi-page OMR merge must keep cross-page clef changes and clamp extreme ledger-line octave glitches."""
+    from app.features.transcribe.omr_scanner import merge_musicxml_pages, sanitize_omr_musicxml
+
+    page1 = """<?xml version="1.0" encoding="UTF-8"?>
+<score-partwise version="3.1">
+  <part-list><score-part id="P1"><part-name>Piano</part-name></score-part></part-list>
+  <part id="P1">
+    <measure number="1">
+      <attributes>
+        <divisions>4</divisions><staves>2</staves>
+        <clef number="1"><sign>G</sign><line>2</line></clef>
+        <clef number="2"><sign>F</sign><line>4</line></clef>
+      </attributes>
+      <note><pitch><step>C</step><octave>4</octave></pitch><duration>16</duration><voice>1</voice><type>whole</type><staff>1</staff></note>
+      <backup><duration>16</duration></backup>
+      <note><pitch><step>C</step><octave>-1</octave></pitch><duration>16</duration><voice>5</voice><type>whole</type><staff>2</staff></note>
+    </measure>
+    <measure number="2">
+      <attributes><clef number="2"><sign>G</sign><line>2</line></clef></attributes>
+      <note><pitch><step>E</step><octave>4</octave></pitch><duration>16</duration><voice>1</voice><type>whole</type><staff>1</staff></note>
+      <backup><duration>16</duration></backup>
+      <note><pitch><step>G</step><octave>4</octave></pitch><duration>16</duration><voice>5</voice><type>whole</type><staff>2</staff></note>
+    </measure>
+  </part>
+</score-partwise>"""
+
+    # Page 2 resets staff 2 back to F clef (must be KEPT!) while staff 1 stays G clef (redundant, dropped)
+    page2 = """<?xml version="1.0" encoding="UTF-8"?>
+<score-partwise version="3.1">
+  <part-list><score-part id="P1"><part-name>Piano</part-name></score-part></part-list>
+  <part id="P1">
+    <measure number="1">
+      <attributes>
+        <divisions>4</divisions><staves>2</staves>
+        <clef number="1"><sign>G</sign><line>2</line></clef>
+        <clef number="2"><sign>F</sign><line>4</line></clef>
+      </attributes>
+      <note><pitch><step>G</step><octave>4</octave></pitch><duration>16</duration><voice>1</voice><type>whole</type><staff>1</staff></note>
+      <backup><duration>16</duration></backup>
+      <note><pitch><step>C</step><octave>2</octave></pitch><duration>16</duration><voice>5</voice><type>whole</type><staff>2</staff></note>
+    </measure>
+  </part>
+</score-partwise>"""
+
+    merged = merge_musicxml_pages([page1, page2], title="Claudio Test")
+    root = ET.fromstring(merged)
+    measures = root.findall(".//part/measure")
+    assert len(measures) == 3
+
+    # Measure 1 had <octave>-1</octave> -> must be clamped into playable piano range (>= octave 1 for C)
+    m1_octaves = [int(el.text) for el in measures[0].findall(".//pitch/octave") if el.text]
+    assert all(o >= 1 for o in m1_octaves)
+
+    # Measure 3 (first bar of page 2) must KEEP the F clef on staff 2 because page 1 ended in G clef on staff 2
+    m3_clefs = {(c.attrib.get("number"), c.findtext("sign")) for c in measures[2].findall(".//attributes/clef")}
+    assert ("2", "F") in m3_clefs
+    assert ("1", "G") not in m3_clefs
+
+    # Standalone extreme bass-clef high outlier (>C6 on F clef) also gets folded cleanly
+    wild = sanitize_omr_musicxml(
+        """<score-partwise version="3.1"><part-list><score-part id="P1"><part-name>P</part-name></score-part></part-list>
+        <part id="P1"><measure number="1"><attributes><divisions>4</divisions><staves>2</staves>
+        <clef number="1"><sign>G</sign><line>2</line></clef><clef number="2"><sign>F</sign><line>4</line></clef></attributes>
+        <note><pitch><step>C</step><octave>9</octave></pitch><duration>16</duration><voice>5</voice><type>whole</type><staff>2</staff></note>
+        </measure></part></score-partwise>"""
+    )
+    wild_oct = int(ET.fromstring(wild).findtext(".//pitch/octave") or "9")
+    assert wild_oct <= 5
+
+
+def test_engraver_auto_32nd_runs_and_per_bar_grid() -> None:
+    """Slow 60 BPM score with a rapid ~125ms descending/ascending run must upgrade to divisions=8 (32nd notes)."""
+    notes = []
+    # Sparse 4-bar intro (quarter/half notes at 60 BPM)
+    for b in range(4):
+        t = b * 4.0
+        notes.append({"id": f"i_{b}", "pitch": 64 + b, "onset": t, "offset": t + 1.8, "velocity": 75, "hand": "R"})
+        notes.append({"id": f"ib_{b}", "pitch": 45, "onset": t, "offset": t + 3.5, "velocity": 70, "hand": "L"})
+    # Bar 5: fast 16-note descending/ascending run (~125ms per note = 32nd notes at 60 BPM)
+    run_pitches = [76, 74, 72, 71, 69, 67, 65, 64, 65, 67, 69, 71, 72, 74, 76, 79]
+    for idx, p in enumerate(run_pitches):
+        t = 16.0 + idx * 0.125
+        notes.append({"id": f"r_{idx}", "pitch": p, "onset": t, "offset": t + 0.115, "velocity": 88, "hand": "R"})
+
+    engraved = engrave_piano_score(notes, title="Ko Ki Run Test", bpm=60.0, time_signature="4/4", quantize_grid=4)
+    root = ET.fromstring(engraved.musicxml)
+    assert root.findtext(".//attributes/divisions") == "8"
+    types = [el.text for el in root.findall(".//note/type")]
+    assert "32nd" in types
+    beams3 = [el.text for el in root.findall(".//beam[@number='3']")]
+    assert len(beams3) >= 4
+
+
+def test_ensure_decodable_audio_normalizes_mp3_via_ffmpeg(tmp_path: Path, monkeypatch) -> None:
+    """Lossy .mp3 uploads must be decoded to lossless .flac via FFmpeg when available to strip priming delay."""
+    import numpy as np
+    import soundfile as sf
+    import app.features.transcribe.router as tr_mod
+
+    monkeypatch.setattr(tr_mod, "AUDIO_DIR", tmp_path)
+    fake_mp3 = tmp_path / "song123.mp3"
+    fake_mp3.write_bytes(b"fake-mp3")
+
+    # Simulate soundfile succeeding on .mp3 (libsndfile/libmpg123) while FFmpeg is installed
+    monkeypatch.setattr(tr_mod.sf, "info", lambda p: object())
+    monkeypatch.setattr(tr_mod, "resolve_ffmpeg_exe", lambda: "ffmpeg")
+
+    called = {"ffmpeg": False}
+
+    def _fake_run(cmd, capture_output=True, text=True):
+        called["ffmpeg"] = True
+        out_p = Path(cmd[-1])
+        sr = 16000
+        sf.write(str(out_p), np.zeros(sr // 10, dtype=np.float32), sr, format="FLAC")
+        return type("P", (), {"returncode": 0, "stderr": ""})()
+
+    monkeypatch.setattr(tr_mod.subprocess, "run", _fake_run)
+    out = tr_mod._ensure_decodable_audio(fake_mp3, "song123", "job1")
+    assert called["ffmpeg"] is True
+    assert out.suffix == ".flac"
+    assert out.exists()
+    assert not fake_mp3.exists()

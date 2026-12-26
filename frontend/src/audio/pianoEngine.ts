@@ -72,6 +72,7 @@ interface PlaybackConfig {
   lhVolume: number;
   masterVolume: number;
   crossfade: number; // 0 = original audio only, 1 = synthesized piano only
+  audioSyncOffsetMs: number; // -150..+150 ms micro-trim for original audio vs notes/synth
   transpose: number;
   metronomeEnabled: boolean;
   bpm: number;
@@ -315,6 +316,7 @@ class PianoAudioEngine {
     lhVolume: 0.9,
     masterVolume: 0.95,
     crossfade: 1.0,
+    audioSyncOffsetMs: 0,
     transpose: 0,
     metronomeEnabled: false,
     bpm: 120,
@@ -1077,6 +1079,7 @@ class PianoAudioEngine {
   updateConfig(partial: Partial<PlaybackConfig>): void {
     const prevTranspose = this.cfg.transpose;
     const prevCrossfade = this.cfg.crossfade;
+    const prevSyncOffset = this.cfg.audioSyncOffsetMs;
     const prevBypass = this.cfg.liveBypassLimiter;
     const prevOutMode = this.cfg.midiOutputMode;
     const prevCents = this.cfg.a4TuningCents;
@@ -1122,6 +1125,12 @@ class PianoAudioEngine {
       this.resumeOriginalAudioAt(masterClock.getTime());
     } else if (masterClock.getIsPlaying() && prevCrossfade < 0.99 && this.cfg.crossfade >= 0.99) {
       this.pauseOriginalAudio();
+    } else if (
+      masterClock.getIsPlaying() &&
+      this.cfg.crossfade < 0.99 &&
+      prevSyncOffset !== this.cfg.audioSyncOffsetMs
+    ) {
+      this.resumeOriginalAudioAt(masterClock.getTime());
     }
   }
 
@@ -1291,7 +1300,7 @@ class PianoAudioEngine {
         this.stretchGain.gain.setValueAtTime(0, ctx.currentTime);
         void this.stretchNode.schedule({
           active: true,
-          input: masterClock.getTime(),
+          input: Math.max(0, masterClock.getTime() + this.cfg.audioSyncOffsetMs / 1000),
           rate: masterClock.getSpeed(),
           semitones: this.cfg.transpose + this.cfg.a4TuningCents / 100,
         });
@@ -1625,11 +1634,14 @@ class PianoAudioEngine {
       return;
     }
 
+    const offsetSec = this.cfg.audioSyncOffsetMs / 1000;
+    const origSec = sec + offsetSec;
+
     if (this.stretchReady && this.stretchNode) {
       if (this.audioEl && !this.audioEl.paused) this.audioEl.pause();
       void this.stretchNode.schedule({
         active: true,
-        input: sec,
+        input: Math.max(0, origSec),
         rate: masterClock.getSpeed(),
         semitones: this.cfg.transpose + this.cfg.a4TuningCents / 100,
       });
@@ -1648,12 +1660,13 @@ class PianoAudioEngine {
       }
       const origGain = Math.max(0, Math.min(1, (1 - this.cfg.crossfade) * this.cfg.masterVolume));
       this.origGainNode.gain.setValueAtTime(origGain, ctx.currentTime);
-      const offset = Math.max(0, Math.min(cachedBuf.duration - 0.01, sec));
+      const startWhen = origSec < 0 ? ctx.currentTime + -origSec : ctx.currentTime;
+      const offset = Math.max(0, Math.min(cachedBuf.duration - 0.01, origSec));
       if (offset < cachedBuf.duration - 0.02) {
         const src = ctx.createBufferSource();
         src.buffer = cachedBuf;
         src.connect(this.origGainNode);
-        src.start(ctx.currentTime, offset);
+        src.start(startWhen, offset);
         this.origBufferSource = src;
       }
       return;
@@ -1664,7 +1677,7 @@ class PianoAudioEngine {
       void this.ensureDecodedOriginalAudio(this.originalAudioUrl, this.audioLoadToken);
     }
     if (this.audioEl && this.cfg.transpose === 0) {
-      this.audioEl.currentTime = sec;
+      this.audioEl.currentTime = Math.max(0, origSec);
       this.syncOriginalAudioParams();
       void this.audioEl.play().catch(() => {});
     }
@@ -1691,7 +1704,7 @@ class PianoAudioEngine {
     this.resumeOriginalAudioAt(masterClock.getTime());
 
     if (this.schedulerTimer !== null) window.clearInterval(this.schedulerTimer);
-    this.schedulerTimer = window.setInterval(() => this.schedulerTick(), 12);
+    this.schedulerTimer = window.setInterval(() => this.schedulerTick(), 8);
   }
 
   /**
@@ -1815,7 +1828,7 @@ class PianoAudioEngine {
         if (this.cfg.crossfade < 0.99) {
           await Promise.race([
             this.ensureDecodedOriginalAudio(this.originalAudioUrl, this.audioLoadToken),
-            new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 1200)),
+            new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 2500)),
           ]);
           if (myToken !== this.playSessionToken) return;
         } else {
@@ -1942,9 +1955,10 @@ class PianoAudioEngine {
       this.cfg.crossfade < 0.99 &&
       this.cfg.transpose === 0
     ) {
+      const targetOrig = Math.max(0, nowSong + this.cfg.audioSyncOffsetMs / 1000);
       if (this.audioEl.paused) void this.audioEl.play().catch(() => {});
-      if (Math.abs(this.audioEl.currentTime - nowSong) > 0.045) {
-        this.audioEl.currentTime = nowSong;
+      if (Math.abs(this.audioEl.currentTime - targetOrig) > 0.03) {
+        this.audioEl.currentTime = targetOrig;
       }
     }
 
@@ -2015,7 +2029,7 @@ class PianoAudioEngine {
     }
 
     const metroWindowEnd = nowSong + 0.14 * speed;
-    const spessaWindowEnd = nowSong + 0.018 * speed;
+    const spessaWindowEnd = nowSong + 0.006 * speed;
     const synthGain = this.cfg.crossfade;
 
     // Sync continuous CC64 sustain pedal curve BEFORE releasing noteOffs so notes never cut prematurely

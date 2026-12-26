@@ -82,8 +82,9 @@ def import_musicxml_file(file_path: Path, fallback_title: str = "Imported Score"
     # Parse via music21 directly from the extracted XML string
     score = music21.converter.parseData(xml_text, format="musicxml")
 
-    # Tempo (BPM)
+    # Build piecewise tempo-aware seconds map from music21's metronomeMarkBoundaries()
     bpm = 110.0
+    tempo_segments: List[tuple[float, float, float]] = []  # (start_ql, end_ql, qpm)
     try:
         mm_list = list(score.recurse().getElementsByClass(music21.tempo.MetronomeMark))
         for mm in mm_list:
@@ -91,8 +92,17 @@ def import_musicxml_file(file_path: Path, fallback_title: str = "Imported Score"
             if qpm and 20.0 <= float(qpm) <= 280.0:
                 bpm = round(float(qpm), 1)
                 break
+        bounds = score.metronomeMarkBoundaries()
+        for start_ql, end_ql, mm_obj in bounds:
+            qpm_val = mm_obj.getQuarterBPM() if mm_obj is not None else None
+            eff_qpm = float(qpm_val) if (qpm_val and 20.0 <= float(qpm_val) <= 280.0) else bpm
+            s_q = float(start_ql)
+            e_q = float(end_ql) if end_ql is not None and math.isfinite(float(end_ql)) else float("inf")
+            if e_q > s_q:
+                tempo_segments.append((s_q, e_q, eff_qpm))
     except Exception:
-        pass
+        tempo_segments = []
+
     sec_per_quarter = 60.0 / bpm
 
     # Time signature
@@ -121,29 +131,97 @@ def import_musicxml_file(file_path: Path, fallback_title: str = "Imported Score"
     except Exception:
         pass
 
-    # Build tempo-aware seconds map from music21's secondsMap if available, fallback to constant BPM
+    # Piecewise quarterLength -> seconds converter honoring mid-score tempo changes
     def _ql_to_sec(ql: float) -> float:
-        return float(ql) * sec_per_quarter
+        target = max(0.0, float(ql))
+        if not tempo_segments:
+            return target * sec_per_quarter
+        acc_sec = 0.0
+        cursor = 0.0
+        for seg_s, seg_e, seg_qpm in tempo_segments:
+            if target <= cursor:
+                break
+            if seg_s > cursor:
+                gap = min(target, seg_s) - cursor
+                acc_sec += gap * sec_per_quarter
+                cursor += gap
+            if target <= cursor:
+                break
+            if seg_e > cursor:
+                span = min(target, seg_e) - cursor
+                acc_sec += span * (60.0 / seg_qpm)
+                cursor += span
+        if target > cursor:
+            last_qpm = tempo_segments[-1][2] if tempo_segments else bpm
+            acc_sec += (target - cursor) * (60.0 / last_qpm)
+        return acc_sec
+
+    def _infer_part_hand(part_obj: Any, p_idx: int, total_parts: int) -> Optional[str]:
+        """Resolve piano hand ('R' / 'L') from music21 PartStaff ID, part order, or primary clef."""
+        pid = str(getattr(part_obj, "id", "") or "")
+        if pid.endswith("Staff1") or pid.endswith("-1"):
+            return "R"
+        if pid.endswith("Staff2") or pid.endswith("-2"):
+            return "L"
+
+        # Inspect clefs declared in this part
+        first_clef = None
+        try:
+            clefs = list(part_obj.recurse().getElementsByClass(music21.clef.Clef))
+            if clefs:
+                first_clef = clefs[0]
+        except Exception:
+            first_clef = None
+
+        if total_parts == 2:
+            # Handle standard Grand Staff (Part 0 = RH, Part 1 = LH), including inverted clef order
+            if p_idx == 0 and isinstance(first_clef, music21.clef.BassClef):
+                try:
+                    other_clefs = list(parts[1].recurse().getElementsByClass(music21.clef.Clef))
+                    if other_clefs and isinstance(other_clefs[0], music21.clef.TrebleClef):
+                        return "L"
+                except Exception:
+                    pass
+            if p_idx == 1 and isinstance(first_clef, music21.clef.TrebleClef):
+                try:
+                    other_clefs = list(parts[0].recurse().getElementsByClass(music21.clef.Clef))
+                    if other_clefs and isinstance(other_clefs[0], music21.clef.BassClef):
+                        return "R"
+                except Exception:
+                    pass
+            return "R" if p_idx == 0 else "L"
+
+        if total_parts > 2:
+            if isinstance(first_clef, music21.clef.BassClef):
+                return "L"
+            if isinstance(first_clef, music21.clef.TrebleClef):
+                return "R"
+            return "R" if p_idx == 0 else "L"
+
+        # Single-part score: only assign fixed hand if exclusively bass clef; else split by pitch
+        if isinstance(first_clef, music21.clef.BassClef):
+            return "L"
+        return None
 
     # Extract per-part / per-staff timed notes
     raw_notes: List[Dict[str, Any]] = []
     parts = list(score.parts) if hasattr(score, "parts") and len(score.parts) > 0 else [score]
 
     for p_idx, part in enumerate(parts):
-        # Determine default hand for this part (Part 1 = RH, Part 2 = LH for multi-part piano scores)
-        part_default_hand = "L" if (len(parts) >= 2 and p_idx >= 1) else None
+        part_default_hand = _infer_part_hand(part, p_idx, len(parts))
         flat_part = part.flatten()
 
-        # Check tempo marks inside score for piecewise conversion
         for el in flat_part.notes:
             # ChordSymbol subclasses Chord in music21; never turn printed <harmony> labels into played notes
             if isinstance(el, music21.harmony.Harmony):
                 continue
-            onset_sec = round(_ql_to_sec(float(el.offset)), 4)
+            onset_ql = float(el.offset)
+            onset_sec = round(_ql_to_sec(onset_ql), 4)
             dur_ql = max(0.0625, float(el.quarterLength))
-            offset_sec = round(onset_sec + max(0.06, _ql_to_sec(dur_ql)), 4)
+            end_sec = _ql_to_sec(onset_ql + dur_ql)
+            offset_sec = round(max(onset_sec + 0.06, end_sec), 4)
 
-            # Determine staff -> hand
+            # Determine staff -> hand (music21 splits Grand Staff into PartStaffs rather than setting el.staff)
             staff_num = getattr(el, "staff", None)
             if staff_num in (2, "2"):
                 hand = "L"
@@ -152,7 +230,7 @@ def import_musicxml_file(file_path: Path, fallback_title: str = "Imported Score"
             elif part_default_hand is not None:
                 hand = part_default_hand
             else:
-                # Fallback by pitch
+                # Single-staff fallback by pitch
                 first_midi = el.pitch.midi if isinstance(el, music21.note.Note) else el.pitches[0].midi
                 hand = "L" if first_midi < 60 else "R"
 
@@ -216,21 +294,24 @@ def import_musicxml_file(file_path: Path, fallback_title: str = "Imported Score"
 
     duration_sec = round(max((float(n["offset"]) for n in raw_notes), default=4.0) + 0.4, 3)
 
-    # Extract measure boundaries from the first part
+    # Extract measure boundaries from the first part (using piecewise tempo-aware timings)
     measures: List[Dict[str, Any]] = []
     try:
         m_elems = list(parts[0].getElementsByClass(music21.stream.Measure))
         for m_i, m in enumerate(m_elems):
-            m_start = _ql_to_sec(float(m.offset))
+            m_ql_start = float(m.offset)
             m_dur_ql = float(m.barDuration.quarterLength) if m.barDuration else max(0.5, float(m.quarterLength))
-            m_end = m_start + _ql_to_sec(m_dur_ql)
+            m_start = _ql_to_sec(m_ql_start)
+            m_end = _ql_to_sec(m_ql_start + m_dur_ql)
+            m_dur_sec = max(0.1, m_end - m_start)
+            m_bpm = round((m_dur_ql * 60.0) / m_dur_sec, 1)
             m_num = int(m.number) if isinstance(m.number, int) and m.number > 0 else (m_i + 1)
             measures.append(
                 {
                     "number": m_num,
                     "start_sec": round(m_start, 4),
                     "end_sec": round(max(m_start + 0.1, m_end), 4),
-                    "bpm": bpm,
+                    "bpm": m_bpm,
                 }
             )
     except Exception:

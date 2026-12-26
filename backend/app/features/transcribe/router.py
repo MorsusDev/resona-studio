@@ -94,16 +94,31 @@ def _downsample_pedals(pedals: np.ndarray, dt: float = 0.02, stride: int = 2) ->
     return out
 
 
+_LOSSY_PRIMING_EXTS = {".mp3", ".m4a", ".aac", ".ogg", ".opus", ".webm"}
+
+
 def _ensure_decodable_audio(audio_path: Path, song_id: str, job_id: str) -> Path:
-    """Ensure `audio_path` is readable by libsndfile/soundfile (auto-convert .m4a/.aac/.webm/.opus via FFmpeg)."""
+    """Decode lossy formats (MP3/M4A/AAC/OGG/Opus/WEBM) to lossless FLAC via FFmpeg on ingest.
+
+    Eliminates cross-decoder LAME/Xing priming delay offsets (12-51 ms) between `libsndfile`,
+    `BS-Roformer`, `Resona-AMT`, and browser/WKWebView `decodeAudioData` so sample 0 matches
+    identically across backend transcription and frontend playback.
+    """
+    ext = audio_path.suffix.lower()
+    sf_readable = False
     try:
         sf.info(str(audio_path))
-        return audio_path
+        sf_readable = True
     except Exception:
-        pass
+        sf_readable = False
+
+    if sf_readable and ext not in _LOSSY_PRIMING_EXTS:
+        return audio_path
 
     ffmpeg_exe = resolve_ffmpeg_exe()
     if not ffmpeg_exe:
+        if sf_readable:
+            return audio_path
         raise RuntimeError(
             f"Cannot decode '{audio_path.suffix}' directly without FFmpeg. {ffmpeg_friendly_message()}"
         )
@@ -112,7 +127,7 @@ def _ensure_decodable_audio(audio_path: Path, song_id: str, job_id: str) -> Path
         job_id,
         status="queued",
         progress=8,
-        stage=f"Converting {audio_path.suffix.upper().lstrip('.')} audio via FFmpeg...",
+        stage=f"Normalizing {audio_path.suffix.upper().lstrip('.')} audio for sample-locked playback...",
     )
     flac_path = AUDIO_DIR / f"{song_id}.flac"
     if flac_path.resolve() == audio_path.resolve():
@@ -130,6 +145,9 @@ def _ensure_decodable_audio(audio_path: Path, song_id: str, job_id: str) -> Path
     ]
     proc = subprocess.run(cmd, capture_output=True, text=True)
     if proc.returncode != 0 or not flac_path.exists() or flac_path.stat().st_size == 0:
+        if sf_readable:
+            flac_path.unlink(missing_ok=True)
+            return audio_path
         err_tail = (proc.stderr or "").strip().splitlines()[-1:] or ["FFmpeg conversion failed."]
         raise RuntimeError(f"Could not decode '{audio_path.name}': {err_tail[0]}")
 

@@ -25,9 +25,47 @@ const ANNOT_COLORS: ReadonlyArray<{ id: string | null; label: string; bg: string
 ];
 
 interface TimemapEntry {
+  qstamp?: number;
   tstamp?: number;
   on?: string[];
   off?: string[];
+}
+
+function qstampToRubatoSec(
+  qstamp: number | undefined,
+  fallbackSec: number,
+  beatGrid: { beats?: number[]; bar_beats?: number } | null | undefined,
+  timeSignature: string | undefined
+): number {
+  const beats = beatGrid?.beats;
+  if (qstamp === undefined || !beats || beats.length < 2) {
+    return fallbackSec;
+  }
+  let beatsNum = 4;
+  let beatType = 4;
+  if (timeSignature && timeSignature.includes("/")) {
+    const [nStr, dStr] = timeSignature.split("/");
+    const n = parseInt(nStr, 10);
+    const d = parseInt(dStr, 10);
+    if (n > 0 && d > 0) {
+      beatsNum = n;
+      beatType = d;
+    }
+  }
+  const quartersPerBar = beatsNum * (4 / beatType);
+  const barBeats = Math.max(1, beatGrid?.bar_beats || beatsNum);
+  const quartersPerBeat = quartersPerBar / barBeats;
+  const beatPos = qstamp / Math.max(1e-6, quartersPerBeat);
+
+  if (beatPos <= 0) return beats[0];
+  const lastIdx = beats.length - 1;
+  if (beatPos >= lastIdx) {
+    const tailDur = Math.max(0.05, beats[lastIdx] - beats[lastIdx - 1]);
+    return beats[lastIdx] + (beatPos - lastIdx) * tailDur;
+  }
+  const idx = Math.floor(beatPos);
+  const frac = beatPos - idx;
+  return beats[idx] + frac * (beats[idx + 1] - beats[idx]);
 }
 
 let vrvPromise: Promise<VerovioToolkit> | null = null;
@@ -180,7 +218,13 @@ export const SheetMusicPane: React.FC = () => {
         const idToTime = new Map<string, number>();
 
         for (const ev of rawTimemap) {
-          const sec = (ev.tstamp ?? 0) / 1000;
+          const fallbackSec = (ev.tstamp ?? 0) / 1000;
+          const sec = qstampToRubatoSec(
+            ev.qstamp,
+            fallbackSec,
+            currentSong.beat_grid,
+            currentSong.time_signature
+          );
           if (ev.off) {
             for (const id of ev.off) {
               const s = activeStart.get(id);
@@ -261,11 +305,16 @@ export const SheetMusicPane: React.FC = () => {
       lastTickTimeRef.current = now;
       const measures = currentSong.measures;
 
-      let foundM = 1;
-      for (let i = 0; i < measures.length; i++) {
-        if (now >= measures[i].start_sec && now < measures[i].end_sec) {
-          foundM = measures[i].number;
-          break;
+      let foundM = measures[0].number;
+      const lastMeasure = measures[measures.length - 1];
+      if (now >= lastMeasure.end_sec) {
+        foundM = lastMeasure.number;
+      } else {
+        for (let i = 0; i < measures.length; i++) {
+          if (now >= measures[i].start_sec && now < measures[i].end_sec) {
+            foundM = measures[i].number;
+            break;
+          }
         }
       }
       setActiveMeasure((prev) => (prev === foundM ? prev : foundM));
@@ -607,7 +656,7 @@ export const SheetMusicPane: React.FC = () => {
       )}
 
       {/* Engraved Grand Staff Viewport */}
-      <div ref={scrollRef} className="flex-1 overflow-auto px-8 py-3.5">
+      <div ref={scrollRef} className="print-sheet-scroll flex-1 overflow-auto px-8 py-3.5">
         {!currentSong ? (
           <div className="flex flex-col items-center justify-center h-full text-center gap-2 text-[#7a7872]">
             <p className="text-[15px] font-medium">No score loaded</p>
@@ -620,7 +669,7 @@ export const SheetMusicPane: React.FC = () => {
             Score engraving error: {renderError}
           </div>
         ) : (
-          <div className="relative max-w-[1340px] mx-auto pt-9">
+          <div className="print-sheet-inner relative max-w-[1340px] mx-auto pt-9">
             {loadingWasm && (
               <div className="text-[13.5px] text-[#7a7872] py-8 text-center mono-num">
                 Preparing Grand Staff...

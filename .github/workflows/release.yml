@@ -52,6 +52,17 @@ jobs:
           tauriScript: ${{ runner.os == 'Windows' && '.\frontend\node_modules\.bin\tauri.cmd' || './frontend/node_modules/.bin/tauri' }}
           tagName: ${{ github.ref_name }}
           releaseName: "Resona Studio ${{ github.ref_name }}"
-          releaseBody: "Native desktop builds for Windows and macOS."
+          releaseBody: "Native desktop builds for Windows and macOS.\n\nmacOS note: because this open-source build uses an ad-hoc signature without Apple notarization, run `xattr -dr com.apple.quarantine \"/Applications/Resona Studio.app\"` (or open via System Settings > Privacy & Security > Open Anyway) after dragging the app into Applications."
           releaseDraft: true
           prerelease: false
+
+      - name: Verify macOS bundle signature
+        if: runner.os == 'macOS'
+        run: |
+          APP_PATH="src-tauri/target/release/bundle/macos/Resona Studio.app"
+          test -d "$APP_PATH/Contents/_CodeSignature"
+          codesign --verify --deep --strict --verbose=2 "$APP_PATH"
+          if codesign -dv --verbose=4 "$APP_PATH" 2>&1 | grep -q "Info.plist=not bound"; then
+            echo "ERROR: Info.plist is not bound in macOS app signature"
+            exit 1
+          fi

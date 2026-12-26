@@ -94,6 +94,16 @@ cd ..
 
 On first launch, the desktop app sets up an isolated Python venv in `~/.resona-studio/venv` (using `uv` if available, else `python -m venv`), starts the local backend on `127.0.0.1:8742`, and downloads the Salamander C5 Concert Grand soundfont and Resona-AMT V1.0 automatically in the background.
 
+### macOS Gatekeeper note
+
+Prebuilt macOS `.dmg` releases are ad-hoc signed without Apple notarization. On macOS Sequoia and later, after dragging `Resona Studio.app` into `/Applications`, clear the download quarantine flag once in Terminal:
+
+```bash
+xattr -dr com.apple.quarantine "/Applications/Resona Studio.app"
+```
+
+Alternatively, try opening the app once, click **Done**, then open **System Settings -> Privacy & Security** and click **Open Anyway**.
+
 ### Browser / dev mode
 
 ```bash

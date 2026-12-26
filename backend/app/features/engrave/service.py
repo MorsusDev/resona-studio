@@ -864,26 +864,43 @@ def engrave_piano_score(
         beats_num, beat_type = [int(x) for x in eff_ts.split("/")]
     except Exception:
         beats_num, beat_type = 4, 4
-    divisions = 4 if quantize_grid >= 4 else 2  # ticks per quarter note
+    sec_per_quarter = 60.0 / eff_bpm
+
+    # Auto-upgrade to 32nd-note grid (divisions=8) when slow/half-time tempo (<= 78 BPM)
+    # contains rapid arpeggio runs (< 0.36 quarter = < 180ms at 60 BPM) that would collapse on a 16th grid
+    att_times: List[float] = []
+    for n in sorted(assigned_notes, key=lambda x: float(x["onset"])):
+        t_on = float(n["onset"])
+        if not att_times or t_on - att_times[-1] > 0.035:
+            att_times.append(t_on)
+
+    rapid_32nd_count = 0
+    if len(att_times) >= 6:
+        rapid_thresh = min(0.165, 0.34 * sec_per_quarter)
+        rapid_32nd_count = sum(
+            1 for i in range(1, len(att_times)) if (att_times[i] - att_times[i - 1]) < rapid_thresh
+        )
+
+    if quantize_grid >= 8 or (quantize_grid >= 4 and eff_bpm <= 78.0 and rapid_32nd_count >= 6):
+        divisions = 8  # 32nd notes per quarter
+    elif quantize_grid >= 4:
+        divisions = 4  # 16th notes per quarter
+    else:
+        divisions = 2  # 8th notes per quarter
+
     measure_ticks = int(round(beats_num * divisions * (4.0 / beat_type)))
     quarters_per_bar = measure_ticks / float(divisions)
-    sec_per_quarter = 60.0 / eff_bpm
     sec_per_tick = sec_per_quarter / float(divisions)
     measure_dur_sec = measure_ticks * sec_per_tick
 
-    # Detect whether piece is lyrical (almost no real 16th-note runs) to suppress 16th rubato jitter
-    prefer_eighth_grid = False
-    if divisions == 4 and len(assigned_notes) >= 8:
-        att_times: List[float] = []
-        for n in sorted(assigned_notes, key=lambda x: float(x["onset"])):
-            t_on = float(n["onset"])
-            if not att_times or t_on - att_times[-1] > 0.035:
-                att_times.append(t_on)
-        if len(att_times) >= 6:
-            fast_16ths = sum(
-                1 for i in range(1, len(att_times)) if (att_times[i] - att_times[i - 1]) < (0.37 * sec_per_quarter)
-            )
-            prefer_eighth_grid = (fast_16ths / float(len(att_times) - 1)) < 0.09
+    # Detect whether overall piece is lyrical; applied PER-MEASURE below so a sparse intro
+    # never forces a fast solo bar onto a coarse 8th-note grid
+    global_lyrical = False
+    if divisions == 4 and len(att_times) >= 6:
+        fast_16ths = sum(
+            1 for i in range(1, len(att_times)) if (att_times[i] - att_times[i - 1]) < (0.37 * sec_per_quarter)
+        )
+        global_lyrical = (fast_16ths / float(len(att_times) - 1)) < 0.09
 
     max_end = max((float(n["offset"]) for n in assigned_notes), default=4.0)
 
@@ -1090,9 +1107,23 @@ def engrave_piano_score(
                 ET.SubElement(dyn_dir, "staff").text = "1"
                 last_dyn = dyn
 
+        # Only apply gentle 8th-grid jitter smoothing on lyrical bars that have NO genuine 16th runs
+        bar_prefer_eighth = False
+        if global_lyrical and divisions == 4 and measure_note_dicts[m_idx]:
+            bar_spq = 60.0 / max(20.0, float(m_bpm))
+            bar_atts: List[float] = []
+            for bn in sorted(measure_note_dicts[m_idx], key=lambda x: float(x["onset"])):
+                bt = float(bn["onset"])
+                if not bar_atts or bt - bar_atts[-1] > 0.035:
+                    bar_atts.append(bt)
+            has_fast_16th_in_bar = any(
+                (bar_atts[k] - bar_atts[k - 1]) < (0.37 * bar_spq) for k in range(1, len(bar_atts))
+            )
+            bar_prefer_eighth = not has_fast_16th_in_bar
+
         # Staff 1 (Treble / Right Hand) with conditional 2-voice polyphony + beat-grouped beaming
         rh_clean = clean_hand_events(
-            buckets[m_idx]["R"], cur_m_ticks, divisions, prefer_eighth_grid=prefer_eighth_grid
+            buckets[m_idx]["R"], cur_m_ticks, divisions, prefer_eighth_grid=bar_prefer_eighth
         )
         rh_v1, rh_v2 = split_polyphonic_voices(rh_clean, cur_m_ticks, divisions)
         emit_voice_measure(
@@ -1132,7 +1163,7 @@ def engrave_piano_score(
                 pedal_down = False
 
         lh_clean = clean_hand_events(
-            buckets[m_idx]["L"], cur_m_ticks, divisions, prefer_eighth_grid=prefer_eighth_grid
+            buckets[m_idx]["L"], cur_m_ticks, divisions, prefer_eighth_grid=bar_prefer_eighth
         )
         lh_v1, lh_v2 = split_polyphonic_voices(lh_clean, cur_m_ticks, divisions)
         emit_voice_measure(

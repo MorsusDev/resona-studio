@@ -374,6 +374,29 @@ export const api = {
   },
   xmlExportUrl: (id: string) => apiUrl(`/api/songs/${id}/export/musicxml`),
 
+  downloadExportFile: async (url: string, fallbackFilename: string): Promise<void> => {
+    const res = await fetch(url);
+    if (!res.ok) {
+      throw new Error(`Export failed (${res.status})`);
+    }
+    const blob = await res.blob();
+    let filename = fallbackFilename;
+    const disp = res.headers.get("Content-Disposition") || "";
+    const match = disp.match(/filename="?([^";\r\n]+)"?/i);
+    if (match && match[1]) {
+      filename = match[1].trim();
+    }
+    const objUrl = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = objUrl;
+    a.download = filename;
+    a.style.display = "none";
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    window.setTimeout(() => URL.revokeObjectURL(objUrl), 10000);
+  },
+
   startTranscribe: async (file: File, opts: TranscribeOptions): Promise<TranscribeJob> => {
     const fd = new FormData();
     fd.append("file", file);

@@ -49,7 +49,19 @@ export const CommandPalette: React.FC = () => {
     { id: "tone-felt", label: "Piano Tone: Soft Felt Piano", run: () => st.setPianoTone("soft_felt") },
     { id: "tone-ep", label: "Piano Tone: Electric Piano", run: () => st.setPianoTone("electric_piano") },
     { id: "tone-harp", label: "Piano Tone: Harpsichord", run: () => st.setPianoTone("harpsichord") },
-    { id: "print", label: "Print / Save Sheet Music PDF", shortcut: "Ctrl+P", run: () => window.print() },
+    {
+      id: "print",
+      label: "Print / Save Sheet Music PDF",
+      shortcut: "Ctrl+P",
+      run: () => {
+        if (st.layout === "waterfall") {
+          st.setLayout("sheet");
+          window.setTimeout(() => window.print(), 350);
+        } else {
+          window.print();
+        }
+      },
+    },
     ...songs.map((s) => ({
       id: `song-${s.id}`,
       label: `Open Piece: ${s.title}`,

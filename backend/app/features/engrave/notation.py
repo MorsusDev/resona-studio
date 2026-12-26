@@ -633,6 +633,20 @@ def split_polyphonic_voices(
 
 def _ticks_to_single_symbol(dur_ticks: int, divisions: int) -> Optional[Tuple[str, bool]]:
     """Return `(musicxml_type, dotted)` if `dur_ticks` is ONE clean standard note/rest value."""
+    if divisions == 8:
+        mapping = {
+            32: ("whole", False),
+            24: ("half", True),
+            16: ("half", False),
+            12: ("quarter", True),
+            8: ("quarter", False),
+            6: ("eighth", True),
+            4: ("eighth", False),
+            3: ("16th", True),
+            2: ("16th", False),
+            1: ("32nd", False),
+        }
+        return mapping.get(dur_ticks)
     if divisions == 4:
         mapping = {
             16: ("whole", False),
@@ -697,6 +711,8 @@ def _split_interval_cleanly(
 
     # Rule 2: Clean single-symbol checks (different strictness for rests vs notes)
     sym = _ticks_to_single_symbol(dur, divisions)
+    half_q = max(1, divisions // 2)
+    quarter_q = max(1, divisions // 4)
     if sym is not None:
         if is_rest:
             # Rests: half rest only on [0, 2d) or [2d, 4d) in 4/4 (never across beats 2-3, never half rest in 3/4)
@@ -706,8 +722,11 @@ def _split_interval_cleanly(
             elif dur == divisions:
                 if start % divisions == 0:
                     return [(start, end, sym[0], sym[1])]
-            elif dur == divisions // 2:
-                if start % (divisions // 2) == 0:
+            elif dur == half_q:
+                if start % half_q == 0:
+                    return [(start, end, sym[0], sym[1])]
+            elif divisions == 8 and dur == quarter_q:
+                if start % quarter_q == 0:
                     return [(start, end, sym[0], sym[1])]
             elif dur == 1:
                 return [(start, end, sym[0], sym[1])]
@@ -728,13 +747,18 @@ def _split_interval_cleanly(
                 # Dotted quarter starting cleanly on a beat (e.g. beat 1 or beat 3 in 4/4, beat 1/2 in 3/4)
                 return [(start, end, sym[0], sym[1])]
             if dur == divisions:
-                # Quarter note on beat OR clean 8th-note syncopation inside a half-bar (e.g. [2, 6) in 4/4)
-                if start % divisions == 0 or (divisions == 4 and start % 2 == 0 and (start // mid_bar) == ((end - 1) // mid_bar)):
+                # Quarter note on beat OR clean 8th-note syncopation inside a half-bar
+                if start % divisions == 0 or (divisions >= 4 and start % half_q == 0 and (start // mid_bar) == ((end - 1) // mid_bar)):
                     return [(start, end, sym[0], sym[1])]
-            if dur == 3 and divisions == 4 and start % 4 == 0:
-                # Dotted 8th starting cleanly on a beat (e.g. [0, 3) + 16th [3, 4))
+            if dur == (divisions * 3) // 4 and divisions >= 4 and start % divisions == 0:
+                # Dotted 8th starting cleanly on a beat
                 return [(start, end, sym[0], sym[1])]
-            if dur == 2 and divisions == 4 and start % 2 == 0:
+            if dur == half_q and divisions >= 4 and start % half_q == 0:
+                return [(start, end, sym[0], sym[1])]
+            if divisions == 8 and dur == 3 and start % half_q == 0:
+                # Dotted 16th starting cleanly on an 8th boundary
+                return [(start, end, sym[0], sym[1])]
+            if divisions == 8 and dur == quarter_q and start % quarter_q == 0:
                 return [(start, end, sym[0], sym[1])]
             if dur == 1:
                 return [(start, end, sym[0], sym[1])]
@@ -748,20 +772,37 @@ def _split_interval_cleanly(
                 _split_interval_cleanly(start, cut, measure_ticks, divisions, beats_num, beat_type, is_rest)
                 + _split_interval_cleanly(cut, end, measure_ticks, divisions, beats_num, beat_type, is_rest)
             )
-        # Inside a single beat (divisions == 4): e.g. [1, 4) -> [1, 2) + [2, 4); [1, 3) -> [1, 2) + [2, 3)
-        half_beat = ((start // 2) + 1) * 2
-        if start < half_beat < end:
-            return (
-                _split_interval_cleanly(start, half_beat, measure_ticks, divisions, beats_num, beat_type, is_rest)
-                + _split_interval_cleanly(half_beat, end, measure_ticks, divisions, beats_num, beat_type, is_rest)
-            )
+        # Inside a single beat: complete partial 8th first, then partial 16th (when divisions == 8)
+        if divisions >= 4:
+            half_beat = ((start // half_q) + 1) * half_q
+            if start < half_beat < end:
+                return (
+                    _split_interval_cleanly(start, half_beat, measure_ticks, divisions, beats_num, beat_type, is_rest)
+                    + _split_interval_cleanly(half_beat, end, measure_ticks, divisions, beats_num, beat_type, is_rest)
+                )
+        if divisions == 8:
+            next_16 = ((start // quarter_q) + 1) * quarter_q
+            if start < next_16 < end:
+                return (
+                    _split_interval_cleanly(start, next_16, measure_ticks, divisions, beats_num, beat_type, is_rest)
+                    + _split_interval_cleanly(next_16, end, measure_ticks, divisions, beats_num, beat_type, is_rest)
+                )
 
     # Rule 4: Start is beat-aligned; peel off the largest legal clean chunk and recurse
-    # Try beat-aligned chunks first
     if is_rest:
-        cand_durs = [2 * divisions, divisions, divisions // 2, 1]
+        cand_durs = [2 * divisions, divisions, half_q, quarter_q if divisions >= 8 else 0, 1]
     else:
-        cand_durs = [3 * divisions, 2 * divisions, int(divisions * 1.5), divisions, 3 if divisions == 4 else 0, divisions // 2, 1]
+        cand_durs = [
+            3 * divisions,
+            2 * divisions,
+            int(divisions * 1.5),
+            divisions,
+            (divisions * 3) // 4 if divisions >= 4 else 0,
+            half_q,
+            3 if divisions == 8 else 0,
+            quarter_q if divisions >= 8 else 0,
+            1,
+        ]
 
     for cd in cand_durs:
         if cd <= 0 or cd >= dur:
@@ -854,12 +895,13 @@ def emit_voice_measure(
         ):
             tokens.append(("rest", rs, re, rtype, rdot, None, False, False))
 
-    # Compute clean beat-grouped beam tags for consecutive beamable notes (8th & 16th)
+    # Compute clean beat-grouped beam tags for consecutive beamable notes (8th, 16th, & 32nd)
     beam1: Dict[int, str] = {}
     beam2: Dict[int, str] = {}
+    beam3: Dict[int, str] = {}
 
     def _is_beamable(tok: Tuple) -> bool:
-        return tok[0] == "note" and tok[3] in ("eighth", "16th")
+        return tok[0] == "note" and tok[3] in ("eighth", "16th", "32nd")
 
     i = 0
     n_tok = len(tokens)
@@ -868,12 +910,12 @@ def emit_voice_measure(
             i += 1
             continue
         grp = _beam_group_index(tokens[i][1], divisions, beats_num, beat_type)
-        # In 4/4, if any 16th appears inside a half-bar, beam at beat level instead of half-bar
+        # In 4/4, if any 16th/32nd appears inside a half-bar, beam at beat level instead of half-bar
         j = i + 1
         while j < n_tok and _is_beamable(tokens[j]) and _beam_group_index(tokens[j][1], divisions, beats_num, beat_type) == grp:
             j += 1
-        run_has_16th = any(tokens[k][3] == "16th" for k in range(i, j))
-        if run_has_16th and beats_num == 4 and beat_type == 4:
+        run_has_sub16 = any(tokens[k][3] in ("16th", "32nd") for k in range(i, j))
+        if run_has_sub16 and beats_num == 4 and beat_type == 4:
             # Narrow run to current single beat
             beat_grp = tokens[i][1] // divisions
             j = i + 1
@@ -886,14 +928,14 @@ def emit_voice_measure(
                 beam1[k] = "continue"
             beam1[j - 1] = "end"
 
-            # Secondary beam (number="2") for consecutive 16th notes
+            # Secondary beam (number="2") for consecutive 16th / 32nd notes
             k = i
             while k < j:
-                if tokens[k][3] != "16th":
+                if tokens[k][3] not in ("16th", "32nd"):
                     k += 1
                     continue
                 k2 = k + 1
-                while k2 < j and tokens[k2][3] == "16th":
+                while k2 < j and tokens[k2][3] in ("16th", "32nd"):
                     k2 += 1
                 if k2 - k >= 2:
                     beam2[k] = "begin"
@@ -904,6 +946,26 @@ def emit_voice_measure(
                     beam2[k] = "backward hook"
                 else:
                     beam2[k] = "forward hook"
+                k = k2
+
+            # Tertiary beam (number="3") for consecutive 32nd notes
+            k = i
+            while k < j:
+                if tokens[k][3] != "32nd":
+                    k += 1
+                    continue
+                k2 = k + 1
+                while k2 < j and tokens[k2][3] == "32nd":
+                    k2 += 1
+                if k2 - k >= 2:
+                    beam3[k] = "begin"
+                    for m in range(k + 1, k2 - 1):
+                        beam3[m] = "continue"
+                    beam3[k2 - 1] = "end"
+                elif k > i:
+                    beam3[k] = "backward hook"
+                else:
+                    beam3[k] = "forward hook"
                 k = k2
         i = j
 
@@ -995,6 +1057,9 @@ def emit_voice_measure(
                 if idx in beam2:
                     b2 = ET.SubElement(n_el, "beam", {"number": "2"})
                     b2.text = beam2[idx]
+                if idx in beam3:
+                    b3 = ET.SubElement(n_el, "beam", {"number": "3"})
+                    b3.text = beam3[idx]
 
             # For chords, show outer fingers (thumb + top/bottom) unless manually locked
             is_outer = (p_idx == 0) or (p_idx == len(ordered_pf) - 1)

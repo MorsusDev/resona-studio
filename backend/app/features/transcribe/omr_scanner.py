@@ -14,9 +14,119 @@ import sys
 import tempfile
 import xml.etree.ElementTree as ET
 from pathlib import Path
-from typing import Callable, List, Optional
+from typing import Callable, Dict, List, Optional, Tuple
 
 SUPPORTED_OMR_EXTS = {".pdf", ".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tif", ".tiff"}
+
+_STEP_TO_PC: Dict[str, int] = {"C": 0, "D": 2, "E": 4, "F": 5, "G": 7, "A": 9, "B": 11}
+
+
+def _clef_signature(clef_el: ET.Element) -> Tuple[str, str, str, str]:
+    staff_num = clef_el.attrib.get("number", "1")
+    sign = (clef_el.findtext("sign") or "G").strip().upper()
+    line = (clef_el.findtext("line") or ("4" if sign == "F" else "2")).strip()
+    oct_chg = (clef_el.findtext("clef-octave-change") or "0").strip()
+    return staff_num, sign, line, oct_chg
+
+
+def _extract_measure_clefs(measure_el: ET.Element) -> Dict[str, Tuple[str, str, str]]:
+    out: Dict[str, Tuple[str, str, str]] = {}
+    for attrs in measure_el.findall("attributes"):
+        for clef in attrs.findall("clef"):
+            s_num, sign, line, oct_chg = _clef_signature(clef)
+            out[s_num] = (sign, line, oct_chg)
+    return out
+
+
+def sanitize_omr_musicxml(xml_text: str) -> str:
+    """Clamp extreme OMR pitch/octave/clef glitches so Verovio never draws infinite ledger lines.
+
+    `homr` occasionally misreads dense bass ledger lines or staff-line offsets into out-of-range
+    octaves (e.g. `<octave>-1</octave>` or `<octave>9</octave>`) or extreme clef-relative offsets.
+    This sanitizer keeps every pitch inside playable 88-key piano bounds (`A0=21..C8=108`) and
+    folds extreme >9-ledger-line single-note outliers back into realistic staff range while leaving
+    normal notes and cross-staff passages untouched.
+    """
+    try:
+        root = ET.fromstring(xml_text)
+    except ET.ParseError:
+        return xml_text
+
+    changed = False
+    for part in root.findall("part"):
+        active_clefs: Dict[str, str] = {"1": "G", "2": "F"}
+        for measure in part.findall("measure"):
+            for attrs in measure.findall("attributes"):
+                for clef in attrs.findall("clef"):
+                    s_num = clef.attrib.get("number", "1")
+                    sign = (clef.findtext("sign") or "G").strip().upper()
+                    active_clefs[s_num] = sign
+                    oct_el = clef.find("clef-octave-change")
+                    if oct_el is not None and oct_el.text:
+                        try:
+                            oc = int(oct_el.text.strip())
+                            if oc < -1 or oc > 1:
+                                oct_el.text = str(max(-1, min(1, oc)))
+                                changed = True
+                        except ValueError:
+                            attrs.remove(clef)
+                            changed = True
+
+            for note in measure.findall("note"):
+                pitch_el = note.find("pitch")
+                if pitch_el is None:
+                    continue
+                step_el = pitch_el.find("step")
+                oct_el = pitch_el.find("octave")
+                if step_el is None or oct_el is None or not step_el.text or not oct_el.text:
+                    continue
+                step = step_el.text.strip().upper()
+                pc = _STEP_TO_PC.get(step)
+                if pc is None:
+                    continue
+                try:
+                    octave = int(oct_el.text.strip())
+                except ValueError:
+                    continue
+                alter = 0
+                alter_el = pitch_el.find("alter")
+                if alter_el is not None and alter_el.text:
+                    try:
+                        alter = int(round(float(alter_el.text.strip())))
+                    except ValueError:
+                        alter = 0
+
+                midi = (octave + 1) * 12 + pc + alter
+                orig_octave = octave
+
+                # Hard-guard playable 88-key piano range (A0=21 .. C8=108)
+                while midi < 21:
+                    midi += 12
+                    octave += 1
+                while midi > 108:
+                    midi -= 12
+                    octave -= 1
+
+                # Guard extreme clef-relative ledger-line hallucinations (>6 ledger lines off staff)
+                staff_num = (note.findtext("staff") or "1").strip()
+                clef_sign = active_clefs.get(staff_num, "F" if staff_num == "2" else "G")
+                if clef_sign == "G":
+                    while midi < 40:  # Below E2 on treble clef (>6 ledger lines)
+                        midi += 12
+                        octave += 1
+                elif clef_sign == "F":
+                    while midi > 79:  # Above G5 on bass clef (>6 ledger lines)
+                        midi -= 12
+                        octave -= 1
+
+                if octave != orig_octave:
+                    oct_el.text = str(octave)
+                    changed = True
+
+    if not changed:
+        return xml_text
+    xml_body = ET.tostring(root, encoding="unicode")
+    return '<?xml version="1.0" encoding="UTF-8"?>\n' + xml_body
 
 
 def resolve_homr_command() -> Optional[List[str]]:
@@ -77,12 +187,16 @@ def rasterize_pdf_to_images(
 
 
 def merge_musicxml_pages(xml_texts: List[str], title: str = "Scanned Sheet Music") -> str:
-    """Stitch multi-page MusicXML documents into one continuous Verovio-ready Grand Staff score."""
+    """Stitch multi-page MusicXML documents into one continuous Verovio-ready Grand Staff score.
+
+    Preserves real cross-page clef changes (only stripping redundant identical clef declarations)
+    and runs `sanitize_omr_musicxml` to guard extreme OMR octave/ledger-line outliers.
+    """
     cleaned = [x.strip() for x in xml_texts if x and x.strip()]
     if not cleaned:
         raise RuntimeError("No MusicXML content was produced by the sheet scanner.")
     if len(cleaned) == 1:
-        return cleaned[0]
+        return sanitize_omr_musicxml(cleaned[0])
 
     base_root = ET.fromstring(cleaned[0])
     # Ensure a readable work-title is present
@@ -98,7 +212,22 @@ def merge_musicxml_pages(xml_texts: List[str], title: str = "Scanned Sheet Music
 
     base_parts = base_root.findall("part")
     if not base_parts:
-        return cleaned[0]
+        return sanitize_omr_musicxml(cleaned[0])
+
+    # Track the latest active clef per (part_idx, staff_num) and staves count across page 1
+    active_clefs_by_part: List[Dict[str, Tuple[str, str, str]]] = []
+    staves_by_part: List[Optional[str]] = []
+    for bp in base_parts:
+        c_map: Dict[str, Tuple[str, str, str]] = {}
+        staves_val: Optional[str] = None
+        for m in bp.findall("measure"):
+            c_map.update(_extract_measure_clefs(m))
+            for attrs in m.findall("attributes"):
+                st = attrs.findtext("staves")
+                if st and st.strip():
+                    staves_val = st.strip()
+        active_clefs_by_part.append(c_map)
+        staves_by_part.append(staves_val)
 
     for extra_xml in cleaned[1:]:
         try:
@@ -110,19 +239,25 @@ def merge_musicxml_pages(xml_texts: List[str], title: str = "Scanned Sheet Music
             if p_idx >= len(extra_parts):
                 continue
             extra_measures = extra_parts[p_idx].findall("measure")
+            cur_clefs = active_clefs_by_part[p_idx]
+            cur_staves = staves_by_part[p_idx]
             for m_idx, measure in enumerate(extra_measures):
-                # On page 2+ measure 1, drop redundant initial clef/staves/key/time attributes if identical
+                # On page 2+ measure 1, drop only REDUNDANT print/staves/clef attributes so real clef changes survive
                 if m_idx == 0:
                     for pr in list(measure.findall("print")):
                         measure.remove(pr)
                     attrs = measure.find("attributes")
                     if attrs is not None:
-                        # Keep divisions/key/time if changed; remove duplicate staves/clef declarations that confuse page joins
-                        for tag in ("staves", "clef"):
-                            for node in list(attrs.findall(tag)):
-                                attrs.remove(node)
+                        for st_node in list(attrs.findall("staves")):
+                            if cur_staves is not None and (st_node.text or "").strip() == cur_staves:
+                                attrs.remove(st_node)
+                        for clef_node in list(attrs.findall("clef")):
+                            s_num, sign, line, oct_chg = _clef_signature(clef_node)
+                            if cur_clefs.get(s_num) == (sign, line, oct_chg):
+                                attrs.remove(clef_node)
                         if len(attrs) == 0:
                             measure.remove(attrs)
+                cur_clefs.update(_extract_measure_clefs(measure))
                 base_part.append(measure)
 
     # Renumber all measures sequentially per part
@@ -131,7 +266,7 @@ def merge_musicxml_pages(xml_texts: List[str], title: str = "Scanned Sheet Music
             measure.set("number", str(num))
 
     xml_body = ET.tostring(base_root, encoding="unicode")
-    return '<?xml version="1.0" encoding="UTF-8"?>\n' + xml_body
+    return sanitize_omr_musicxml('<?xml version="1.0" encoding="UTF-8"?>\n' + xml_body)
 
 
 def scan_sheet_to_musicxml(

@@ -56,6 +56,7 @@ export const RightInspector: React.FC = () => {
   const setScoreFont = useStudioStore((s) => s.setScoreFont);
 
   const crossfade = useStudioStore((s) => s.crossfade);
+  const audioSyncOffsetMs = useStudioStore((s) => s.audioSyncOffsetMs);
   const audioSource = useStudioStore((s) => s.audioSource);
   const pianoTone = useStudioStore((s) => s.pianoTone);
   const customSoundFontName = useStudioStore((s) => s.customSoundFontName);
@@ -87,6 +88,7 @@ export const RightInspector: React.FC = () => {
   const busyMessage = useStudioStore((s) => s.busyMessage);
 
   const setCrossfade = useStudioStore((s) => s.setCrossfade);
+  const setAudioSyncOffsetMs = useStudioStore((s) => s.setAudioSyncOffsetMs);
   const setAudioSource = useStudioStore((s) => s.setAudioSource);
   const setPianoTone = useStudioStore((s) => s.setPianoTone);
   const loadCustomSoundFont = useStudioStore((s) => s.loadCustomSoundFont);
@@ -338,6 +340,32 @@ export const RightInspector: React.FC = () => {
                 title="Click Original or Grand Piano to solo, or drag to blend"
               />
             </div>
+
+            {currentSong?.has_audio && (
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between text-[12.5px]">
+                  <span className="text-[var(--color-text-secondary)]">Audio Sync Trim</span>
+                  <button
+                    type="button"
+                    onClick={() => setAudioSyncOffsetMs(0)}
+                    className="mono-num text-[12px] text-[var(--color-text-secondary)] hover:text-white cursor-pointer"
+                    title="Click to reset audio sync offset to 0 ms"
+                  >
+                    {audioSyncOffsetMs > 0 ? `+${audioSyncOffsetMs}` : audioSyncOffsetMs} ms
+                  </button>
+                </div>
+                <StudioSlider
+                  min={-150}
+                  max={150}
+                  step={5}
+                  defaultValue={0}
+                  value={audioSyncOffsetMs}
+                  onChange={setAudioSyncOffsetMs}
+                  className="w-full"
+                  title="Fine-tune original audio alignment against notes (useful for Bluetooth headphones or delayed recordings)"
+                />
+              </div>
+            )}
 
             {/* Right Hand (click label/dot to mute/unmute) */}
             <div className={`space-y-2 transition-opacity ${rhEnabled ? "opacity-100" : "opacity-45"}`}>
