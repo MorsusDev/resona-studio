@@ -49,6 +49,53 @@ def resolve_ffmpeg_exe() -> Optional[str]:
     return None
 
 
+def ensure_ffmpeg_on_path() -> Optional[str]:
+    """Ensure a literal `ffmpeg` / `ffmpeg.exe` binary is discoverable on `PATH`.
+
+    `imageio-ffmpeg` ships versioned filenames (e.g. `ffmpeg-win-x86_64-v7.1.exe`), so merely
+    putting its parent directory on `PATH` fails for libraries like `audio-separator` and
+    `audioread` that invoke `subprocess.check_output(["ffmpeg", ...])`. When needed, this
+    creates a hardlink/copy shim named `ffmpeg(.exe)` inside `~/.resona-studio/bin/` and
+    prepends that directory to `PATH`.
+    """
+    ffmpeg_exe = resolve_ffmpeg_exe()
+    if not ffmpeg_exe:
+        return None
+
+    src = Path(ffmpeg_exe)
+    bin_name = "ffmpeg.exe" if sys.platform == "win32" else "ffmpeg"
+
+    if src.name.lower() == bin_name:
+        ff_dir = str(src.parent)
+        cur_path = os.environ.get("PATH", "")
+        if ff_dir not in cur_path.split(os.pathsep):
+            os.environ["PATH"] = ff_dir + os.pathsep + cur_path if cur_path else ff_dir
+        return str(src)
+
+    bin_dir = DATA_DIR / "bin"
+    bin_dir.mkdir(parents=True, exist_ok=True)
+    shim = bin_dir / bin_name
+
+    src_size = src.stat().st_size
+    if (not shim.exists()) or shim.stat().st_size != src_size:
+        tmp = bin_dir / f".{bin_name}.tmp"
+        tmp.unlink(missing_ok=True)
+        try:
+            os.link(src, tmp)
+        except OSError:
+            shutil.copy2(src, tmp)
+        if sys.platform != "win32":
+            os.chmod(tmp, 0o755)
+        tmp.replace(shim)
+
+    bin_dir_str = str(bin_dir)
+    cur_path = os.environ.get("PATH", "")
+    parts = [p for p in cur_path.split(os.pathsep) if p]
+    if bin_dir_str not in parts:
+        os.environ["PATH"] = bin_dir_str + (os.pathsep + cur_path if cur_path else "")
+    return str(shim)
+
+
 def ffmpeg_friendly_message() -> str:
     return (
         "FFmpeg is needed to decode web/compressed audio formats. "

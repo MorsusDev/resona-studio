@@ -304,11 +304,13 @@ export const App: React.FC = () => {
   return (
     <div
       onDragOver={(e) => {
+        if (!Array.from(e.dataTransfer.types).includes("Files")) return;
         e.preventDefault();
-        setDragOver(true);
+        e.dataTransfer.dropEffect = "copy";
+        if (!dragOver) setDragOver(true);
       }}
       onDragLeave={(e) => {
-        if (e.currentTarget === e.target) setDragOver(false);
+        if (!e.relatedTarget || e.currentTarget === e.target) setDragOver(false);
       }}
       onDrop={(e) => {
         e.preventDefault();

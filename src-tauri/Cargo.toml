@@ -1,6 +1,6 @@
 [package]
 name = "resona-studio"
-version = "1.0.0"
+version = "1.0.1"
 description = "All-in-one local pianist workstation powered by Resona-AMT V1.0"
 authors = ["MorsusDev"]
 license = "GPL-3.0-or-later"

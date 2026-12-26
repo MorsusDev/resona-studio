@@ -537,3 +537,30 @@ def test_blank_song_and_soundfont_addon(tmp_path, monkeypatch):
         assert r_plug.status_code == 200
         ids = {p["id"] for p in r_plug.json()}
         assert "piano_soundfonts" in ids
+
+
+def test_ensure_ffmpeg_on_path_shims_versioned_binary(tmp_path: Path, monkeypatch) -> None:
+    """Versioned imageio-ffmpeg binaries (e.g. ffmpeg-win-x86_64-v7.1.exe) must be shimmed to `ffmpeg(.exe)` on PATH."""
+    import shutil
+    import sys
+    import app.core.plugins as plug_mod
+
+    fake_versioned = tmp_path / "site-packages" / "imageio_ffmpeg" / "binaries" / (
+        "ffmpeg-win-x86_64-v7.1.exe" if sys.platform == "win32" else "ffmpeg-linux-x86_64-v7.1"
+    )
+    fake_versioned.parent.mkdir(parents=True, exist_ok=True)
+    fake_versioned.write_bytes(b"MZ-fake-ffmpeg-binary-payload")
+
+    monkeypatch.setattr(plug_mod, "DATA_DIR", tmp_path / "data")
+    monkeypatch.setattr(plug_mod, "resolve_ffmpeg_exe", lambda: str(fake_versioned))
+    monkeypatch.setenv("PATH", "")
+
+    resolved = plug_mod.ensure_ffmpeg_on_path()
+    assert resolved is not None
+    expected_name = "ffmpeg.exe" if sys.platform == "win32" else "ffmpeg"
+    assert Path(resolved).name == expected_name
+    assert Path(resolved).exists()
+    assert Path(resolved).read_bytes() == fake_versioned.read_bytes()
+    which_ff = shutil.which("ffmpeg")
+    assert which_ff is not None
+    assert Path(which_ff).resolve() == Path(resolved).resolve()

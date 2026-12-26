@@ -23,7 +23,7 @@ except ImportError:  # pragma: no cover - optional for MIDI/MusicXML-only setups
 
 from app.core.config import MODELS_DIR, ensure_data_dirs
 from app.core.engine import release_gpu_transcriber
-from app.core.plugins import resolve_ffmpeg_exe
+from app.core.plugins import ensure_ffmpeg_on_path, ffmpeg_friendly_message
 
 STEM_MODELS: Dict[str, Dict[str, str]] = {
     "bs_roformer_sw": {
@@ -73,13 +73,11 @@ def isolate_piano_stem(
     model_filename = preset["filename"]
     model_label = preset["label"]
 
-    # Ensure FFmpeg is discoverable if bundled via imageio-ffmpeg
-    ffmpeg_exe = resolve_ffmpeg_exe()
-    if ffmpeg_exe:
-        ff_dir = str(Path(ffmpeg_exe).parent)
-        cur_path = os.environ.get("PATH", "")
-        if ff_dir not in cur_path.split(os.pathsep):
-            os.environ["PATH"] = ff_dir + os.pathsep + cur_path
+    # Ensure literal `ffmpeg` / `ffmpeg.exe` is on PATH (shims versioned imageio-ffmpeg binaries)
+    if not ensure_ffmpeg_on_path():
+        raise RuntimeError(
+            f"FFmpeg is required for Full-Mix Piano Isolation. {ffmpeg_friendly_message()}"
+        )
 
     # Strict 6 GB VRAM sequential rule: unload Resona-AMT from CUDA before loading separator
     release_gpu_transcriber()
