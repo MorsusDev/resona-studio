@@ -118,8 +118,10 @@ export interface PianistHardwareSettings {
   doubleNoteDebounceMs: number;
   invertSustainPedal: boolean;
   halfPedalCurve: HalfPedalCurveId;
+  midiInputPort: string | null; // null = Auto (Hardware keyboards only; skips IAC / virtual loopbacks)
   midiOutputPort: string | null;
   midiOutputMode: MidiOutputMode;
+  muteInternalOnMidiOut: boolean;
   localControlOff: boolean;
   noteNaming: NoteNamingSystem;
   handPaletteId: HandPaletteId;
@@ -152,8 +154,10 @@ export const DEFAULT_HARDWARE_SETTINGS: PianistHardwareSettings = {
   doubleNoteDebounceMs: 18,
   invertSustainPedal: false,
   halfPedalCurve: "linear",
+  midiInputPort: null,
   midiOutputPort: null,
   midiOutputMode: "off",
+  muteInternalOnMidiOut: true,
   localControlOff: false,
   noteNaming: "english",
   handPaletteId: "classic",
@@ -253,6 +257,18 @@ export function foldPitchToKeyboardRange(
   while (p < low && p + 12 <= high) p += 12;
   while (p > high && p - 12 >= low) p -= 12;
   return p;
+}
+
+export function isVirtualLoopbackMidiPort(portName: string | null | undefined): boolean {
+  if (!portName) return false;
+  const lower = portName.toLowerCase();
+  return (
+    lower.includes("iac") ||
+    lower.includes("loop") ||
+    lower.includes("virtual") ||
+    lower.includes("midi through") ||
+    lower.includes("gs wavetable")
+  );
 }
 
 /** Unified MIDI-Out dispatcher (routes through native Rust midir on desktop, WebMIDI in browser). */

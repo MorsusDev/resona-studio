@@ -133,6 +133,7 @@ export const TabletCompanionView: React.FC = () => {
         breaks: "auto",
         adjustPageHeight: true,
         svgViewBox: true,
+        svgAdditionalAttribute: ["measure@n", "staff@n"],
       });
       if (vrv.loadData(song.musicxml)) {
         vrv.redoLayout({});

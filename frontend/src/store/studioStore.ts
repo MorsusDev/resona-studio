@@ -369,6 +369,8 @@ function syncEngineFromState(st: StudioState): void {
     keyboardRangeHigh: st.hardware.keyboardRangeHigh,
     octaveInOutOfRange: st.hardware.octaveInOutOfRange,
     midiOutputMode: st.hardware.midiOutputMode,
+    midiOutputConnected: Boolean(st.hardware.midiOutputPort),
+    muteInternalOnMidiOut: st.hardware.muteInternalOnMidiOut,
     a4TuningCents: st.hardware.a4TuningCents,
     rhythmicVariation: st.rhythmicVariation,
     arrangementMode: st.arrangementMode,
@@ -1959,6 +1961,11 @@ export const useStudioStore = create<StudioState>((set, get) => {
         if (next.localControlOff && next.midiOutputPort) {
           await midiOutputBridge.setLocalControl(false);
         }
+        // Immediately re-bind MIDI inputs so the newly selected output port (e.g. macOS IAC Driver) is excluded
+        window.dispatchEvent(new CustomEvent("resona:midi-rescan"));
+      }
+      if ("midiInputPort" in partial && partial.midiInputPort !== prev.midiInputPort) {
+        window.dispatchEvent(new CustomEvent("resona:midi-rescan"));
       }
       if ("localControlOff" in partial && partial.localControlOff !== prev.localControlOff) {
         await midiOutputBridge.setLocalControl(!next.localControlOff);

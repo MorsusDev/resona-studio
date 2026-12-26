@@ -258,7 +258,7 @@ def re_engrave_song(song_id: str, payload: ReEngraveRequest) -> Dict[str, Any]:
     song["notes"] = engraved.notes
     song["note_count"] = len(engraved.notes)
     song["measures"] = engraved.measures
-    song["beat_grid"] = engraved.beat_grid if payload.rubato_beat_track else song.get("beat_grid")
+    song["beat_grid"] = engraved.beat_grid
     song["settings"] = settings
     song["musicxml"] = engraved.musicxml
     song["musicxml_path"] = str(xml_path)

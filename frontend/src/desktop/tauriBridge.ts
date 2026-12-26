@@ -12,6 +12,32 @@ export function isTauriDesktop(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 }
 
+type TauriInvokeFn = <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
+let cachedInvoke: TauriInvokeFn | null = null;
+let invokeLoader: Promise<TauriInvokeFn> | null = null;
+
+function getInvoke(): Promise<TauriInvokeFn> {
+  if (cachedInvoke) return Promise.resolve(cachedInvoke);
+  if (!invokeLoader) {
+    invokeLoader = import("@tauri-apps/api/core").then((mod) => {
+      cachedInvoke = mod.invoke as TauriInvokeFn;
+      return cachedInvoke;
+    });
+  }
+  return invokeLoader;
+}
+
+function fireAndForgetInvoke(cmd: string, args?: Record<string, unknown>): void {
+  if (!isTauriDesktop()) return;
+  if (cachedInvoke) {
+    void cachedInvoke(cmd, args).catch(() => {});
+    return;
+  }
+  void getInvoke().then((inv) => {
+    void inv(cmd, args).catch(() => {});
+  });
+}
+
 export interface DesktopBackendStatus {
   state: "starting" | "bootstrapping" | "ready" | "error";
   message: string;
@@ -50,11 +76,13 @@ export async function startNativeMidiBridge(
   onNote: MidiNoteCallback,
   onPedal: MidiPedalCallback,
   onDevices: MidiDevicesCallback,
-  onOutputs?: MidiDevicesCallback
+  onOutputs?: MidiDevicesCallback,
+  opts?: { preferredInput?: string | null; excludedOutput?: string | null }
 ): Promise<boolean> {
   if (!isTauriDesktop()) return false;
   try {
     const { Channel, invoke } = await import("@tauri-apps/api/core");
+    cachedInvoke = invoke as TauriInvokeFn;
     const ch = new Channel<NativeMidiEvent>();
     ch.onmessage = (ev) => {
       if (!ev) return;
@@ -65,7 +93,11 @@ export async function startNativeMidiBridge(
       else if (ev.kind === "devices") onDevices(ev.names);
       else if (ev.kind === "output_devices") onOutputs?.(ev.names);
     };
-    const names = await invoke<string[]>("start_native_midi", { channel: ch });
+    const names = await invoke<string[]>("start_native_midi", {
+      channel: ch,
+      preferredInput: opts?.preferredInput ?? null,
+      excludedOutput: opts?.excludedOutput ?? null,
+    });
     onDevices(names ?? []);
     if (onOutputs) {
       const outs = await invoke<string[]>("list_native_midi_outputs").catch(() => []);
@@ -99,10 +131,8 @@ export async function connectNativeMidiOutput(portName: string | null): Promise<
 }
 
 export function sendNativeMidiBytes(bytes: number[]): void {
-  if (!isTauriDesktop() || bytes.length === 0) return;
-  void import("@tauri-apps/api/core").then(({ invoke }) => {
-    void invoke("send_native_midi", { bytes }).catch(() => {});
-  });
+  if (bytes.length === 0) return;
+  fireAndForgetInvoke("send_native_midi", { bytes });
 }
 
 export async function setNativeLocalControl(enabled: boolean): Promise<void> {
@@ -184,31 +214,19 @@ export async function stopNativeAudio(): Promise<void> {
 }
 
 export function nativeAudioNoteOn(channel: number, pitch: number, velocity: number): void {
-  if (!isTauriDesktop()) return;
-  void import("@tauri-apps/api/core").then(({ invoke }) => {
-    void invoke("native_audio_note_on", { channel, pitch, velocity }).catch(() => {});
-  });
+  fireAndForgetInvoke("native_audio_note_on", { channel, pitch, velocity });
 }
 
 export function nativeAudioNoteOff(channel: number, pitch: number): void {
-  if (!isTauriDesktop()) return;
-  void import("@tauri-apps/api/core").then(({ invoke }) => {
-    void invoke("native_audio_note_off", { channel, pitch }).catch(() => {});
-  });
+  fireAndForgetInvoke("native_audio_note_off", { channel, pitch });
 }
 
 export function nativeAudioCc(channel: number, cc: number, value: number): void {
-  if (!isTauriDesktop()) return;
-  void import("@tauri-apps/api/core").then(({ invoke }) => {
-    void invoke("native_audio_cc", { channel, cc, value }).catch(() => {});
-  });
+  fireAndForgetInvoke("native_audio_cc", { channel, cc, value });
 }
 
 export function nativeAudioAllNotesOff(): void {
-  if (!isTauriDesktop()) return;
-  void import("@tauri-apps/api/core").then(({ invoke }) => {
-    void invoke("native_audio_all_notes_off").catch(() => {});
-  });
+  fireAndForgetInvoke("native_audio_all_notes_off");
 }
 
 // --- Native WLED UDP LED Strip Output ---
@@ -241,10 +259,7 @@ export async function configureWled(config: WledConfig): Promise<WledConfig | nu
 }
 
 export function sendWledKeys(keys: WledKeyLight[]): void {
-  if (!isTauriDesktop()) return;
-  void import("@tauri-apps/api/core").then(({ invoke }) => {
-    void invoke("send_wled_keys", { keys }).catch(() => {});
-  });
+  fireAndForgetInvoke("send_wled_keys", { keys });
 }
 
 export async function testWledStrip(): Promise<void> {

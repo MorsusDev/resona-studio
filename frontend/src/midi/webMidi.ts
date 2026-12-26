@@ -4,6 +4,17 @@ export type MidiNoteCallback = (type: "on" | "off", pitch: number, velocity: num
 export type MidiPedalCallback = (cc: number, value: number) => void;
 export type MidiDevicesCallback = (devices: string[]) => void;
 
+function isVirtualLoopbackPort(portName: string): boolean {
+  const lower = portName.toLowerCase();
+  return (
+    lower.includes("iac") ||
+    lower.includes("loop") ||
+    lower.includes("virtual") ||
+    lower.includes("midi through") ||
+    lower.includes("gs wavetable")
+  );
+}
+
 class WebMidiHub {
   private access: MIDIAccess | null = null;
   private onNote: MidiNoteCallback | null = null;
@@ -11,6 +22,8 @@ class WebMidiHub {
   private onDevices: MidiDevicesCallback | null = null;
   private onOutputs: MidiDevicesCallback | null = null;
   private activeOutput: MIDIOutput | null = null;
+  private preferredInput: string | null = null;
+  private excludedOutput: string | null = null;
   private supported = typeof navigator !== "undefined" && "requestMIDIAccess" in navigator;
 
   isSupported(): boolean {
@@ -21,12 +34,15 @@ class WebMidiHub {
     onNote: MidiNoteCallback,
     onPedal: MidiPedalCallback,
     onDevices: MidiDevicesCallback,
-    onOutputs?: MidiDevicesCallback
+    onOutputs?: MidiDevicesCallback,
+    opts?: { preferredInput?: string | null; excludedOutput?: string | null }
   ): Promise<string[]> {
     this.onNote = onNote;
     this.onPedal = onPedal;
     this.onDevices = onDevices;
     this.onOutputs = onOutputs ?? null;
+    this.preferredInput = opts?.preferredInput ?? null;
+    this.excludedOutput = opts?.excludedOutput ?? null;
 
     if (!this.supported) {
       onDevices([]);
@@ -43,6 +59,11 @@ class WebMidiHub {
       onOutputs?.([]);
       return [];
     }
+  }
+
+  listInputs(): string[] {
+    if (!this.access) return [];
+    return Array.from(this.access.inputs.values()).map((i, idx) => i.name || `MIDI Input ${idx + 1}`);
   }
 
   listOutputs(): string[] {
@@ -91,9 +112,28 @@ class WebMidiHub {
 
   private bindPorts(): string[] {
     if (!this.access) return [];
+    const inputs = Array.from(this.access.inputs.values());
+    const activeOutName = this.excludedOutput || this.activeOutput?.name || null;
+    const hasHardware = inputs.some((inp) => {
+      const nm = inp.name || "MIDI Piano";
+      return !isVirtualLoopbackPort(nm) && nm !== activeOutName;
+    });
+
     const names: string[] = [];
-    for (const input of this.access.inputs.values()) {
-      names.push(input.name || "MIDI Piano");
+    for (const input of inputs) {
+      const name = input.name || "MIDI Piano";
+      const shouldSkip =
+        name === activeOutName ||
+        (this.preferredInput
+          ? name !== this.preferredInput
+          : isVirtualLoopbackPort(name) && (hasHardware || Boolean(activeOutName)));
+
+      if (shouldSkip) {
+        input.onmidimessage = null;
+        continue;
+      }
+
+      names.push(name);
       let lastCc88 = 0;
       input.onmidimessage = (ev: MIDIMessageEvent) => {
         const data = ev.data;

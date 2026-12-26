@@ -41,6 +41,11 @@ pub fn classify_midi_transport(port_name: &str) -> &'static str {
     }
 }
 
+pub fn is_loopback_port(port_name: &str) -> bool {
+    let lower = port_name.to_lowercase();
+    classify_midi_transport(port_name) == "virtual" || lower.contains("midi through")
+}
+
 #[derive(Clone, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum NativeMidiEvent {
@@ -208,6 +213,8 @@ impl NativeMidiState {
         &self,
         channel: Channel<NativeMidiEvent>,
         native_audio: Arc<NativeAudioState>,
+        preferred_input: Option<String>,
+        excluded_output: Option<String>,
     ) -> Result<Vec<String>, String> {
         let mut guard = self
             .connections
@@ -215,20 +222,56 @@ impl NativeMidiState {
             .map_err(|_| "MIDI state lock poisoned".to_string())?;
         guard.clear();
 
-        let probe = MidiInput::new("Resona Studio Probe").map_err(|e| e.to_string())?;
-        let port_count = probe.ports().len();
-        let mut device_names: Vec<String> = Vec::new();
+        let active_out_name: Option<String> = excluded_output
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| {
+                self.output
+                    .lock()
+                    .ok()
+                    .and_then(|g| g.as_ref().map(|(name, _)| name.clone()))
+            });
+        let wanted_in = preferred_input.filter(|s| !s.trim().is_empty());
 
-        for idx in 0..port_count {
+        let probe = MidiInput::new("Resona Studio Probe").map_err(|e| e.to_string())?;
+        let probe_ports = probe.ports();
+        let mut all_input_names: Vec<String> = Vec::new();
+        for (idx, p) in probe_ports.iter().enumerate() {
+            let name = probe
+                .port_name(p)
+                .unwrap_or_else(|_| format!("MIDI Piano {}", idx + 1));
+            all_input_names.push(name);
+        }
+
+        // In Auto mode (`wanted_in == None`), prefer physical hardware inputs and skip virtual
+        // loopback buses (macOS IAC Driver, Windows loopMIDI) so MIDI-Out never echoes back in.
+        let has_hardware_input = all_input_names.iter().any(|name| {
+            !is_loopback_port(name) && active_out_name.as_deref() != Some(name.as_str())
+        });
+
+        let mut connected_names: Vec<String> = Vec::new();
+
+        for (idx, port_name) in all_input_names.iter().enumerate() {
+            // Never listen to the exact same port we are transmitting MIDI Out to (prevents IAC loopback storms)
+            if active_out_name.as_deref() == Some(port_name.as_str()) {
+                continue;
+            }
+            if let Some(ref target) = wanted_in {
+                if port_name != target {
+                    continue;
+                }
+            } else if is_loopback_port(port_name) {
+                // Skip virtual loopback buses automatically when hardware inputs exist or any MIDI output is active
+                if has_hardware_input || active_out_name.is_some() {
+                    continue;
+                }
+            }
+
             let mut midi_in = MidiInput::new("Resona Studio").map_err(|e| e.to_string())?;
             midi_in.ignore(Ignore::SysexAndTime);
             let ports = midi_in.ports();
             let Some(port) = ports.get(idx) else {
                 continue;
             };
-            let port_name = midi_in
-                .port_name(port)
-                .unwrap_or_else(|_| format!("MIDI Piano {}", idx + 1));
 
             let tx = channel.clone();
             let audio_ref = Arc::clone(&native_audio);
@@ -291,17 +334,17 @@ impl NativeMidiState {
                 },
                 (),
             ) {
-                device_names.push(port_name);
+                connected_names.push(port_name.clone());
                 guard.push(conn);
             }
         }
 
         let _ = channel.send(NativeMidiEvent::Devices {
-            names: device_names.clone(),
+            names: connected_names.clone(),
         });
         if let Ok(out_names) = self.list_outputs() {
             let _ = channel.send(NativeMidiEvent::OutputDevices { names: out_names });
         }
-        Ok(device_names)
+        Ok(connected_names)
     }
 }

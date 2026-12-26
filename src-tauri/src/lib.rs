@@ -27,8 +27,10 @@ fn start_native_midi(
     midi_state: State<'_, NativeMidiState>,
     audio_state: State<'_, Arc<NativeAudioState>>,
     channel: Channel<NativeMidiEvent>,
+    preferred_input: Option<String>,
+    excluded_output: Option<String>,
 ) -> Result<Vec<String>, String> {
-    midi_state.connect_all(channel, Arc::clone(&audio_state))
+    midi_state.connect_all(channel, Arc::clone(&audio_state), preferred_input, excluded_output)
 }
 
 #[tauri::command]

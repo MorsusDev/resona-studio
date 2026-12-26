@@ -86,6 +86,8 @@ interface PlaybackConfig {
   keyboardRangeHigh: number;
   octaveInOutOfRange: boolean;
   midiOutputMode: MidiOutputMode;
+  midiOutputConnected: boolean;
+  muteInternalOnMidiOut: boolean;
   a4TuningCents: number;
   rhythmicVariation: RhythmicVariationMode;
   arrangementMode: ArrangementMode;
@@ -253,6 +255,7 @@ class PianoAudioEngine {
   private stretchNode: StretchNodeLike | null = null;
   private stretchGain: GainNode | null = null;
   private stretchReady = false;
+  private stretchWasActive = false;
   private stretchLoadingToken = -1;
   private origBufferSource: AudioBufferSourceNode | null = null;
   private origGainNode: GainNode | null = null;
@@ -267,6 +270,8 @@ class PianoAudioEngine {
   private activePreloadPromise: Promise<void> | null = null;
 
   private schedulerTimer: number | null = null;
+  private schedulerWorker: Worker | null = null;
+  private schedulerWorkerUrl: string | null = null;
   private countInTimers: number[] = [];
   private scheduledIds = new Set<string>();
   private activeSongNoteOffs: Array<{ pitch: number; offSongTime: number }> = [];
@@ -330,6 +335,8 @@ class PianoAudioEngine {
     keyboardRangeHigh: 108,
     octaveInOutOfRange: true,
     midiOutputMode: "off",
+    midiOutputConnected: false,
+    muteInternalOnMidiOut: true,
     a4TuningCents: 0,
     rhythmicVariation: "straight",
     arrangementMode: "original",
@@ -613,15 +620,17 @@ class PianoAudioEngine {
     this.pauseTransport();
     this.seekTransport(target.time);
 
-    void this.ensurePianoLoaded().then(() => {
+    void (this.isExternalPlaybackMuted() ? Promise.resolve() : this.ensurePianoLoaded()).then(() => {
       const ctx = masterClock.ensureContext();
       const base = ctx.currentTime + 0.005;
       const guidePitches = new Set<number>();
       for (const n of target.notes) {
         const eff = Math.max(21, Math.min(108, n.pitch + this.cfg.transpose));
         const vel = this.computeScheduledVelocity(n);
-        this.playLiveNote(eff, vel, 0.55, base, 1);
-        if (this.cfg.midiOutputMode === "playback") {
+        if (!this.isExternalPlaybackMuted()) {
+          this.playLiveNote(eff, vel, 0.55, base, 1);
+        }
+        if (this.cfg.midiOutputMode === "playback" && this.cfg.midiOutputConnected) {
           const ch = n.hand === "L" ? 1 : 0;
           midiOutputBridge.sendNoteOn(ch, eff, vel);
           window.setTimeout(() => midiOutputBridge.sendNoteOff(ch, eff), 520);
@@ -960,11 +969,30 @@ class PianoAudioEngine {
     return this.customSoundFontName;
   }
 
+  private isExternalPlaybackMuted(): boolean {
+    return (
+      this.cfg.midiOutputMode === "playback" &&
+      this.cfg.midiOutputConnected &&
+      this.cfg.muteInternalOnMidiOut
+    );
+  }
+
   sendSustainPedal(value01: number, channel: 0 | 1 | "both" = "both"): void {
     const midiVal = Math.max(0, Math.min(127, Math.round(value01 * 127)));
     const crossedGate = (midiVal >= 64) !== (this.lastPedalMidi >= 64);
     const significantChange =
       crossedGate || Math.abs(midiVal - this.lastPedalMidi) >= 4 || midiVal === 0 || midiVal === 127;
+
+    if (this.cfg.midiOutputMode === "playback" && (channel === 0 || channel === "both") && significantChange) {
+      midiOutputBridge.sendCC(0, 64, midiVal);
+      midiOutputBridge.sendCC(1, 64, midiVal);
+    }
+    if (this.isExternalPlaybackMuted()) {
+      if (channel === 0 || channel === "both") {
+        this.lastPedalMidi = midiVal;
+      }
+      return;
+    }
 
     if (this.cfg.nativeAudioActive) {
       if (channel === 0 && significantChange) nativeAudioCc(0, 64, midiVal);
@@ -974,10 +1002,6 @@ class PianoAudioEngine {
       } else if (channel === 1) {
         nativeAudioCc(1, 64, midiVal);
       }
-    }
-    if (this.cfg.midiOutputMode === "playback" && (channel === 0 || channel === "both") && significantChange) {
-      midiOutputBridge.sendCC(0, 64, midiVal);
-      midiOutputBridge.sendCC(1, 64, midiVal);
     }
     if (channel === 0 && !significantChange) return;
     if (channel === 0 || channel === "both") {
@@ -1082,6 +1106,7 @@ class PianoAudioEngine {
     const prevSyncOffset = this.cfg.audioSyncOffsetMs;
     const prevBypass = this.cfg.liveBypassLimiter;
     const prevOutMode = this.cfg.midiOutputMode;
+    const prevExtMuted = this.isExternalPlaybackMuted();
     const prevCents = this.cfg.a4TuningCents;
     const prevNotes = this.cfg.notes;
     const prevRhythm = this.cfg.rhythmicVariation;
@@ -1113,6 +1138,17 @@ class PianoAudioEngine {
     if (prevOutMode !== this.cfg.midiOutputMode) {
       midiOutputBridge.clearGuideLights();
       midiOutputBridge.sendAllNotesOff();
+    }
+    if (!prevExtMuted && this.isExternalPlaybackMuted()) {
+      // Immediately silence internal voices when user switches to external MIDI-Out playback
+      if (this.cfg.nativeAudioActive) nativeAudioAllNotesOff();
+      if (this.spessa && this.spessaReady) {
+        this.spessa.controllerChange(0, 64, 0, { time: 0 });
+        this.spessa.controllerChange(1, 64, 0, { time: 0 });
+        this.spessa.stopAll(false);
+      }
+      if (this.piano && this.pianoReady) this.piano.stop();
+      this.activeSongNoteOffs = [];
     }
     if (prevTranspose !== this.cfg.transpose) {
       this.stopAllPianoVoices();
@@ -1203,6 +1239,7 @@ class PianoAudioEngine {
     const myToken = this.audioLoadToken;
     this.originalAudioUrl = url;
     this.stretchReady = false;
+    this.stretchWasActive = false;
     this.stretchLoadingToken = -1;
     this.origBufferReady = false;
     this.origBufferLoadingToken = -1;
@@ -1298,8 +1335,11 @@ class PianoAudioEngine {
         this.stopOrigBufferSource();
         if (this.audioEl) this.audioEl.pause();
         this.stretchGain.gain.setValueAtTime(0, ctx.currentTime);
+        const origGainNow = Math.max(0, Math.min(1, (1 - this.cfg.crossfade) * this.cfg.masterVolume));
+        const wantActive = origGainNow > 0.005;
+        this.stretchWasActive = wantActive;
         void this.stretchNode.schedule({
-          active: true,
+          active: wantActive,
           input: Math.max(0, masterClock.getTime() + this.cfg.audioSyncOffsetMs / 1000),
           rate: masterClock.getSpeed(),
           semitones: this.cfg.transpose + this.cfg.a4TuningCents / 100,
@@ -1343,11 +1383,22 @@ class PianoAudioEngine {
         this.stretchGain.gain.setTargetAtTime(origGain, ctx.currentTime, 0.015);
       }
       if (masterClock.getIsPlaying()) {
-        void this.stretchNode.schedule({
-          active: origGain > 0.005,
+        const wantActive = origGain > 0.005;
+        const scheduleOpts: {
+          active: boolean;
+          input?: number;
+          rate: number;
+          semitones: number;
+        } = {
+          active: wantActive,
           rate: masterClock.getSpeed(),
           semitones: this.cfg.transpose + this.cfg.a4TuningCents / 100,
-        });
+        };
+        if (wantActive && !this.stretchWasActive) {
+          scheduleOpts.input = Math.max(0, masterClock.getTime() + this.cfg.audioSyncOffsetMs / 1000);
+        }
+        this.stretchWasActive = wantActive;
+        void this.stretchNode.schedule(scheduleOpts);
       }
       if (this.audioEl && !this.audioEl.paused) this.audioEl.pause();
       return;
@@ -1629,6 +1680,7 @@ class PianoAudioEngine {
     if (this.cfg.crossfade >= 0.99) {
       if (this.audioEl && !this.audioEl.paused) this.audioEl.pause();
       if (this.stretchReady && this.stretchNode) {
+        this.stretchWasActive = false;
         void this.stretchNode.schedule({ active: false });
       }
       return;
@@ -1639,6 +1691,7 @@ class PianoAudioEngine {
 
     if (this.stretchReady && this.stretchNode) {
       if (this.audioEl && !this.audioEl.paused) this.audioEl.pause();
+      this.stretchWasActive = true;
       void this.stretchNode.schedule({
         active: true,
         input: Math.max(0, origSec),
@@ -1685,10 +1738,49 @@ class PianoAudioEngine {
 
   private pauseOriginalAudio(): void {
     this.stopOrigBufferSource();
+    this.stretchWasActive = false;
     if (this.stretchReady && this.stretchNode) {
       void this.stretchNode.schedule({ active: false });
     }
     if (this.audioEl) this.audioEl.pause();
+  }
+
+  private startSchedulerLoop(): void {
+    this.stopSchedulerLoop();
+    // Use a lightweight Web Worker ticker so macOS WKWebView never throttles MIDI-Out
+    // playback timers when an external synth window (e.g. Pianoteq) has focus.
+    if (typeof Worker !== "undefined" && typeof Blob !== "undefined" && typeof URL !== "undefined") {
+      try {
+        if (!this.schedulerWorkerUrl) {
+          const code = "let id=null;self.onmessage=(e)=>{if(e.data==='start'){if(id!==null)clearInterval(id);id=setInterval(()=>self.postMessage(0),8);}else if(e.data==='stop'){if(id!==null){clearInterval(id);id=null;}}};";
+          this.schedulerWorkerUrl = URL.createObjectURL(new Blob([code], { type: "application/javascript" }));
+        }
+        const worker = new Worker(this.schedulerWorkerUrl);
+        worker.onmessage = () => this.schedulerTick();
+        worker.postMessage("start");
+        this.schedulerWorker = worker;
+        return;
+      } catch {
+        // Fall through to standard window.setInterval
+      }
+    }
+    this.schedulerTimer = window.setInterval(() => this.schedulerTick(), 8);
+  }
+
+  private stopSchedulerLoop(): void {
+    if (this.schedulerWorker) {
+      try {
+        this.schedulerWorker.postMessage("stop");
+        this.schedulerWorker.terminate();
+      } catch {
+        // ignore
+      }
+      this.schedulerWorker = null;
+    }
+    if (this.schedulerTimer !== null) {
+      window.clearInterval(this.schedulerTimer);
+      this.schedulerTimer = null;
+    }
   }
 
   private beginActivePlayback(): void {
@@ -1702,9 +1794,7 @@ class PianoAudioEngine {
 
     masterClock.play();
     this.resumeOriginalAudioAt(masterClock.getTime());
-
-    if (this.schedulerTimer !== null) window.clearInterval(this.schedulerTimer);
-    this.schedulerTimer = window.setInterval(() => this.schedulerTick(), 8);
+    this.startSchedulerLoop();
   }
 
   /**
@@ -1809,8 +1899,9 @@ class PianoAudioEngine {
       if (ctx.state === "suspended") {
         await ctx.resume().catch(() => {});
       }
-      // Wait for SpessaSynth SF3 (or fallback sampler) before playing note 1
-      if (!this.spessaReady && !this.pianoReady && this.cfg.crossfade > 0.01) {
+      // Wait for SpessaSynth SF3 (or fallback sampler) only when internal synth is actually audible
+      const needInternalAudio = this.cfg.crossfade > 0.01 && !this.isExternalPlaybackMuted();
+      if (!this.spessaReady && !this.pianoReady && needInternalAudio) {
         await Promise.race([
           this.ensurePianoLoaded(),
           new Promise<void>((resolve) => window.setTimeout(resolve, 4000)),
@@ -1819,7 +1910,7 @@ class PianoAudioEngine {
       if (myToken !== this.playSessionToken) return;
 
       // Ensure full song is decoded in RAM (0ms when background preload already finished!)
-      if (this.spessaReady && this.cfg.crossfade > 0.01) {
+      if (this.spessaReady && needInternalAudio) {
         await this.warmUpUpcomingSamples(0, myToken, 99999);
       }
       if (myToken !== this.playSessionToken) return;
@@ -1882,10 +1973,7 @@ class PianoAudioEngine {
     this.waitPausedForTime = null;
     this.expectedWaitPitches.clear();
     this.pauseOriginalAudio();
-    if (this.schedulerTimer !== null) {
-      window.clearInterval(this.schedulerTimer);
-      this.schedulerTimer = null;
-    }
+    this.stopSchedulerLoop();
     this.stopAllPianoVoices();
     // Silently warm the next 45s while paused so resuming is instant and crackle-free
     window.setTimeout(() => this.preloadInBackground(), 120);
@@ -1982,6 +2070,37 @@ class PianoAudioEngine {
           .map((n) => this.mapPlayablePitch(n.pitch))
           .filter((p): p is number => p !== null && !this.userPressedPitches.has(p));
         if (unmet.length > 0) {
+          // When waiting on a single hand (RH or LH), still sound the accompaniment hand at this beat
+          if (this.cfg.waitHand !== "both") {
+            const accomp = this.effectiveNotesCache.filter((n) => {
+              const handEnabled = n.hand === "L" ? this.cfg.lhEnabled : this.cfg.rhEnabled;
+              return (
+                handEnabled &&
+                n.hand !== this.cfg.waitHand &&
+                Math.abs(n.onset - firstOnset) <= 0.035 &&
+                !this.scheduledIds.has(n.id)
+              );
+            });
+            const wantMidiOutNow = this.cfg.midiOutputMode === "playback" && this.cfg.midiOutputConnected;
+            const wantInternalNow = this.cfg.crossfade > 0.01 && !this.isExternalPlaybackMuted();
+            for (const an of accomp) {
+              const vel = this.computeScheduledVelocity(an);
+              const effPitch = Math.max(21, Math.min(108, an.pitch + this.cfg.transpose));
+              const outCh = an.hand === "L" ? 1 : 0;
+              if (wantMidiOutNow) {
+                midiOutputBridge.sendNoteOn(outCh, effPitch, vel);
+                this.activeMidiOutOffs.push({
+                  channel: outCh,
+                  pitch: effPitch,
+                  offSongTime: Math.max(an.onset + 0.05 * speed, an.offset),
+                });
+              }
+              if (wantInternalNow) {
+                this.playLiveNote(effPitch, vel, Math.max(0.08, (an.offset - an.onset) / speed), undefined, 0);
+              }
+              this.scheduledIds.add(an.id);
+            }
+          }
           this.waitPausedForTime = firstOnset;
           this.expectedWaitPitches = new Set(unmet);
           if (this.cfg.midiOutputMode === "guide_lights") {
@@ -2031,11 +2150,13 @@ class PianoAudioEngine {
     const metroWindowEnd = nowSong + 0.14 * speed;
     const spessaWindowEnd = nowSong + 0.006 * speed;
     const synthGain = this.cfg.crossfade;
+    const wantMidiOut = this.cfg.midiOutputMode === "playback" && this.cfg.midiOutputConnected;
+    const wantInternalSynth = synthGain > 0.01 && !this.isExternalPlaybackMuted();
 
     // Sync continuous CC64 sustain pedal curve BEFORE releasing noteOffs so notes never cut prematurely
     if (
-      synthGain > 0.01 &&
-      (this.spessaReady || this.cfg.nativeAudioActive || this.cfg.midiOutputMode === "playback") &&
+      (wantInternalSynth || wantMidiOut) &&
+      (this.spessaReady || this.cfg.nativeAudioActive || wantMidiOut) &&
       this.cfg.pedals.length > 0
     ) {
       let cc64 = 0;
@@ -2068,11 +2189,11 @@ class PianoAudioEngine {
       this.activeSongNoteOffs.length = writeIdx;
     }
 
-    if (synthGain > 0.01) {
+    if (wantInternalSynth || wantMidiOut) {
       const notes = this.effectiveNotesCache;
       const playRefScore = this.cfg.reviewPlaybackMode !== "take";
       const useImmediateSpessa = Boolean(this.spessa && this.spessaReady);
-      const noteWindowEnd = useImmediateSpessa ? spessaWindowEnd : metroWindowEnd;
+      const noteWindowEnd = useImmediateSpessa || wantMidiOut ? spessaWindowEnd : metroWindowEnd;
       // Binary search to first note >= lastScheduledTime - 0.02 (O(log N) per 8ms tick)
       const searchFloor = this.lastScheduledTime - 0.02;
       let startIdx = 0;
@@ -2103,7 +2224,7 @@ class PianoAudioEngine {
 
         const vel = this.computeScheduledVelocity(n);
         const effPitch = Math.max(21, Math.min(108, n.pitch + this.cfg.transpose));
-        if (this.cfg.midiOutputMode === "playback") {
+        if (wantMidiOut) {
           const outCh = isLH ? 1 : 0;
           midiOutputBridge.sendNoteOn(outCh, effPitch, vel);
           this.activeMidiOutOffs.push({
@@ -2112,52 +2233,54 @@ class PianoAudioEngine {
             offSongTime: Math.max(n.onset + 0.05 * speed, n.offset),
           });
         }
-        if (this.cfg.nativeAudioActive) {
-          nativeAudioNoteOn(0, effPitch, vel);
-          this.activeSongNoteOffs.push({
-            pitch: effPitch,
-            offSongTime: Math.max(n.onset + 0.05 * speed, n.offset),
-          });
-        } else if (useImmediateSpessa && this.spessa) {
-          const spessaVel = Math.max(1, Math.min(127, Math.round(vel * feltScale)));
-          // If this pitch is already sounding, cleanly retrigger it
-          for (let j = this.activeSongNoteOffs.length - 1; j >= 0; j--) {
-            if (this.activeSongNoteOffs[j].pitch === effPitch) {
-              this.spessa.noteOff(0, effPitch, { time: 0 });
-              this.activeSongNoteOffs.splice(j, 1);
-            }
-          }
-          this.spessa.noteOn(0, effPitch, spessaVel, { time: 0 });
-          this.activeSongNoteOffs.push({
-            pitch: effPitch,
-            offSongTime: Math.max(n.onset + 0.05 * speed, n.offset),
-          });
-        } else {
-          const deltaAudioSec = Math.max(0, (n.onset - nowSong) / speed);
-          let effOffset = n.offset;
-          if (this.cfg.pedals.length > 0) {
-            // Fallback sampler (SplendidGrandPiano) ignores CC64 -> extend duration until pedal lifts
-            let loP = 0;
-            let hiP = this.cfg.pedals.length - 1;
-            let idxP = -1;
-            while (loP <= hiP) {
-              const midP = (loP + hiP) >> 1;
-              if (this.cfg.pedals[midP].time <= n.offset) {
-                idxP = midP;
-                loP = midP + 1;
-              } else {
-                hiP = midP - 1;
+        if (wantInternalSynth) {
+          if (this.cfg.nativeAudioActive) {
+            nativeAudioNoteOn(0, effPitch, vel);
+            this.activeSongNoteOffs.push({
+              pitch: effPitch,
+              offSongTime: Math.max(n.onset + 0.05 * speed, n.offset),
+            });
+          } else if (useImmediateSpessa && this.spessa) {
+            const spessaVel = Math.max(1, Math.min(127, Math.round(vel * feltScale)));
+            // If this pitch is already sounding, cleanly retrigger it
+            for (let j = this.activeSongNoteOffs.length - 1; j >= 0; j--) {
+              if (this.activeSongNoteOffs[j].pitch === effPitch) {
+                this.spessa.noteOff(0, effPitch, { time: 0 });
+                this.activeSongNoteOffs.splice(j, 1);
               }
             }
-            if (idxP >= 0 && this.cfg.pedals[idxP].cc64 >= 0.5) {
-              for (let k = idxP + 1; k < this.cfg.pedals.length; k++) {
-                effOffset = this.cfg.pedals[k].time;
-                if (this.cfg.pedals[k].cc64 < 0.5 || effOffset - n.onset > 8.0) break;
+            this.spessa.noteOn(0, effPitch, spessaVel, { time: 0 });
+            this.activeSongNoteOffs.push({
+              pitch: effPitch,
+              offSongTime: Math.max(n.onset + 0.05 * speed, n.offset),
+            });
+          } else {
+            const deltaAudioSec = Math.max(0, (n.onset - nowSong) / speed);
+            let effOffset = n.offset;
+            if (this.cfg.pedals.length > 0) {
+              // Fallback sampler (SplendidGrandPiano) ignores CC64 -> extend duration until pedal lifts
+              let loP = 0;
+              let hiP = this.cfg.pedals.length - 1;
+              let idxP = -1;
+              while (loP <= hiP) {
+                const midP = (loP + hiP) >> 1;
+                if (this.cfg.pedals[midP].time <= n.offset) {
+                  idxP = midP;
+                  loP = midP + 1;
+                } else {
+                  hiP = midP - 1;
+                }
+              }
+              if (idxP >= 0 && this.cfg.pedals[idxP].cc64 >= 0.5) {
+                for (let k = idxP + 1; k < this.cfg.pedals.length; k++) {
+                  effOffset = this.cfg.pedals[k].time;
+                  if (this.cfg.pedals[k].cc64 < 0.5 || effOffset - n.onset > 8.0) break;
+                }
               }
             }
+            const durAudioSec = Math.max(0.06, (effOffset - n.onset) / speed);
+            this.playLiveNote(effPitch, vel, durAudioSec, ctx.currentTime + deltaAudioSec, 0);
           }
-          const durAudioSec = Math.max(0.06, (effOffset - n.onset) / speed);
-          this.playLiveNote(effPitch, vel, durAudioSec, ctx.currentTime + deltaAudioSec, 0);
         }
         this.scheduledIds.add(n.id);
       }

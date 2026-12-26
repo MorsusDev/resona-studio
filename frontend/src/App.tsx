@@ -5,7 +5,12 @@ import { api } from "./api/client";
 import { masterClock } from "./audio/masterClock";
 import { pianoEngine } from "./audio/pianoEngine";
 import { isTauriDesktop, startNativeMidiBridge } from "./desktop/tauriBridge";
-import { midiOutputBridge, shapeHardwareVelocity, shapeSustainPedal } from "./midi/midiSettings";
+import {
+  isVirtualLoopbackMidiPort,
+  midiOutputBridge,
+  shapeHardwareVelocity,
+  shapeSustainPedal,
+} from "./midi/midiSettings";
 import { detectChordName } from "./midi/theory";
 import { webMidiHub } from "./midi/webMidi";
 import { CommandPalette } from "./components/CommandPalette";
@@ -35,37 +40,50 @@ export const App: React.FC = () => {
   useEffect(() => {
     void useStudioStore.getState().init();
     const lastNoteOnMs = new Map<number, number>();
+    const activeInputPitches = new Set<number>();
     const droppedNoteOffs = new Set<number>();
 
     const onMidiNote = (type: "on" | "off", pitch: number, vel: number, recvMs?: number) => {
       const st = useStudioStore.getState();
       const hw = st.hardware;
+      const muteInternalLive =
+        hw.midiOutputMode === "playback" && Boolean(hw.midiOutputPort) && hw.muteInternalOnMidiOut;
 
       if (type === "on") {
         // Intercept for 2-key keyboard range wizard if armed
         if (st.consumeLearnedRangeKey(pitch)) {
           return;
         }
-        // Double-note debounce filter (blocks rapid phantom re-triggers on older keybeds)
+        // Double-note debounce filter (blocks rapid phantom re-triggers on older keybeds).
+        // Never mark an already-held pitch in `droppedNoteOffs`, otherwise its real NoteOff
+        // gets swallowed and leaves the key permanently stuck in Wait Mode.
         const nowMs = performance.now();
         if (hw.doubleNoteDebounceMs > 0) {
           const prevMs = lastNoteOnMs.get(pitch) ?? -1e9;
           if (nowMs - prevMs < hw.doubleNoteDebounceMs) {
-            droppedNoteOffs.add(pitch);
+            if (!activeInputPitches.has(pitch)) droppedNoteOffs.add(pitch);
             return;
           }
         }
         const shapedVel = shapeHardwareVelocity(vel, hw.velocityCurve, hw.velocityFloor);
         if (shapedVel === null) {
-          droppedNoteOffs.add(pitch);
+          if (!activeInputPitches.has(pitch)) droppedNoteOffs.add(pitch);
           return;
         }
         lastNoteOnMs.set(pitch, nowMs);
+        activeInputPitches.add(pitch);
+        droppedNoteOffs.delete(pitch);
 
         // Sound first, React store second — zero UI overhead between key press and synth!
-        void pianoEngine.ensurePianoLoaded();
-        pianoEngine.playLiveNote(pitch, shapedVel);
-        if (hw.midiOutputMode === "playback" && hw.localControlOff) {
+        if (!muteInternalLive) {
+          void pianoEngine.ensurePianoLoaded();
+          pianoEngine.playLiveNote(pitch, shapedVel);
+        }
+        if (
+          hw.midiOutputMode === "playback" &&
+          hw.localControlOff &&
+          !isVirtualLoopbackMidiPort(hw.midiOutputPort)
+        ) {
           midiOutputBridge.sendNoteOn(2, pitch, shapedVel);
         }
         if (recvMs !== undefined) {
@@ -74,12 +92,20 @@ export const App: React.FC = () => {
         pianoEngine.notifyUserKey("on", pitch, shapedVel);
         st.setLiveKey("on", pitch);
       } else {
-        if (droppedNoteOffs.has(pitch)) {
+        if (droppedNoteOffs.has(pitch) && !activeInputPitches.has(pitch)) {
           droppedNoteOffs.delete(pitch);
           return;
         }
-        pianoEngine.stopLiveNote(pitch);
-        if (hw.midiOutputMode === "playback" && hw.localControlOff) {
+        activeInputPitches.delete(pitch);
+        droppedNoteOffs.delete(pitch);
+        if (!muteInternalLive) {
+          pianoEngine.stopLiveNote(pitch);
+        }
+        if (
+          hw.midiOutputMode === "playback" &&
+          hw.localControlOff &&
+          !isVirtualLoopbackMidiPort(hw.midiOutputPort)
+        ) {
           midiOutputBridge.sendNoteOff(2, pitch);
         }
         pianoEngine.notifyUserKey("off", pitch);
@@ -90,8 +116,13 @@ export const App: React.FC = () => {
     const onMidiPedal = (cc: number, val: number) => {
       const st = useStudioStore.getState();
       if (cc === 64) {
-        const shaped = shapeSustainPedal(val, st.hardware.invertSustainPedal, st.hardware.halfPedalCurve);
-        pianoEngine.sendSustainPedal(shaped, 1);
+        const hw = st.hardware;
+        const shaped = shapeSustainPedal(val, hw.invertSustainPedal, hw.halfPedalCurve);
+        const muteInternalLive =
+          hw.midiOutputMode === "playback" && Boolean(hw.midiOutputPort) && hw.muteInternalOnMidiOut;
+        if (!muteInternalLive) {
+          pianoEngine.sendSustainPedal(shaped, 1);
+        }
         pianoEngine.recordPracticePedal(shaped);
         st.setLiveSustainValue(shaped);
       }
@@ -100,11 +131,16 @@ export const App: React.FC = () => {
     const onMidiOutputs = (outs: string[]) => useStudioStore.getState().setMidiOutputDevices(outs);
 
     const connectMidi = async () => {
+      const hw = useStudioStore.getState().hardware;
+      const midiOpts = {
+        preferredInput: hw.midiInputPort,
+        excludedOutput: hw.midiOutputPort,
+      };
       if (isTauriDesktop()) {
-        const ok = await startNativeMidiBridge(onMidiNote, onMidiPedal, onMidiDevices, onMidiOutputs);
+        const ok = await startNativeMidiBridge(onMidiNote, onMidiPedal, onMidiDevices, onMidiOutputs, midiOpts);
         if (ok) return;
       }
-      await webMidiHub.connect(onMidiNote, onMidiPedal, onMidiDevices, onMidiOutputs);
+      await webMidiHub.connect(onMidiNote, onMidiPedal, onMidiDevices, onMidiOutputs, midiOpts);
     };
 
     void connectMidi();

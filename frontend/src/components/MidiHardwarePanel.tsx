@@ -14,6 +14,7 @@ import {
 import {
   centsToA4Hz,
   HAND_PALETTES,
+  isVirtualLoopbackMidiPort,
   KEYBOARD_PRESETS,
   type AudioLatencyMode,
   type HalfPedalCurveId,
@@ -22,6 +23,7 @@ import {
   type VelocityCurveId,
 } from "../midi/midiSettings";
 import { midiToName, type NoteNamingSystem } from "../midi/theory";
+import { webMidiHub } from "../midi/webMidi";
 import { useStudioStore } from "../store/studioStore";
 import { StudioSelect, StudioSlider, StudioSwitch } from "./ui/StudioControls";
 
@@ -106,8 +108,16 @@ export const MidiHardwarePanel: React.FC = () => {
     return () => window.clearInterval(id);
   }, [hardware.liveBypassLimiter, hardware.latencyMode]);
 
+  const allInputPorts = inDesktop
+    ? midiDescriptors.filter((d) => d.direction === "in").map((d) => d.name)
+    : webMidiHub.listInputs();
+  const selectableInputPorts = Array.from(new Set([...allInputPorts, ...midiDevices]));
+
   const handleRescan = () => {
     window.dispatchEvent(new CustomEvent("resona:midi-rescan"));
+    if (inDesktop) {
+      void listNativeMidiDescriptors().then(setMidiDescriptors);
+    }
   };
 
   return (
@@ -159,6 +169,22 @@ export const MidiHardwarePanel: React.FC = () => {
               No MIDI input detected. Plug in a USB/BLE piano and click Rescan.
             </p>
           )}
+        </div>
+
+        <div className="space-y-1.5">
+          <span className="block text-[12.5px] text-[var(--color-text-secondary)]">Input Port</span>
+          <StudioSelect<string>
+            value={hardware.midiInputPort ?? ""}
+            className="w-full"
+            options={[
+              { value: "", label: "Auto (Hardware Only — skips IAC / Loopback)" },
+              ...selectableInputPorts.map((d) => ({
+                value: d,
+                label: d === hardware.midiOutputPort ? `${d} (Active Output)` : d,
+              })),
+            ]}
+            onChange={(v) => void updateHardware({ midiInputPort: v || null })}
+          />
         </div>
 
         {/* Live Key -> Speaker Latency Telemetry */}
@@ -255,10 +281,22 @@ export const MidiHardwarePanel: React.FC = () => {
         </div>
 
         <StudioSwitch
+          label="Mute Internal Piano"
+          description="Silences Resona's built-in SoundFont when routing Playback to Pianoteq or an external piano"
+          checked={hardware.muteInternalOnMidiOut}
+          disabled={!hardware.midiOutputPort || hardware.midiOutputMode !== "playback"}
+          onChange={(v) => void updateHardware({ muteInternalOnMidiOut: v })}
+        />
+
+        <StudioSwitch
           label="Local Control Off (CC122)"
-          description="Mutes your piano's built-in speakers while playing Resona's synth (auto-restores on exit)"
+          description={
+            isVirtualLoopbackMidiPort(hardware.midiOutputPort)
+              ? "Disabled on virtual loopback ports (IAC / loopMIDI) to prevent MIDI feedback"
+              : "Mutes your piano's built-in speakers while playing Resona's synth (auto-restores on exit)"
+          }
           checked={hardware.localControlOff}
-          disabled={!hardware.midiOutputPort}
+          disabled={!hardware.midiOutputPort || isVirtualLoopbackMidiPort(hardware.midiOutputPort)}
           onChange={(v) => void updateHardware({ localControlOff: v })}
         />
       </div>
