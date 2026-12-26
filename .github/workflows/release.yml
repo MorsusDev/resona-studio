@@ -11,12 +11,22 @@ permissions:
 
 jobs:
   build-tauri:
-    name: Build (${{ matrix.platform }})
+    name: Build (${{ matrix.label }})
     runs-on: ${{ matrix.platform }}
     strategy:
       fail-fast: false
       matrix:
-        platform: [windows-latest, macos-latest]
+        include:
+          - label: windows-x64
+            platform: windows-latest
+            rust_targets: ""
+            tauri_args: ""
+          # Use macos-15-intel (x86_64 pool, near-zero queue vs congested macOS arm64 pool)
+          # to cross-compile the native Apple Silicon (aarch64-apple-darwin) .dmg & .app bundle.
+          - label: macos-arm64
+            platform: macos-15-intel
+            rust_targets: aarch64-apple-darwin
+            tauri_args: --target aarch64-apple-darwin
 
     steps:
       - uses: actions/checkout@v4
@@ -32,6 +42,8 @@ jobs:
           cache-dependency-path: frontend/pnpm-lock.yaml
 
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.rust_targets }}
 
       - uses: swatinem/rust-cache@v2
         with:
@@ -50,17 +62,19 @@ jobs:
         with:
           projectPath: .
           tauriScript: ${{ runner.os == 'Windows' && '.\frontend\node_modules\.bin\tauri.cmd' || './frontend/node_modules/.bin/tauri' }}
+          args: ${{ matrix.tauri_args }}
           tagName: ${{ github.ref_name }}
           releaseName: "Resona Studio ${{ github.ref_name }}"
           releaseBody: "Native desktop builds for Windows and macOS.\n\nmacOS note: because this open-source build uses an ad-hoc signature without Apple notarization, run `xattr -dr com.apple.quarantine \"/Applications/Resona Studio.app\"` (or open via System Settings > Privacy & Security > Open Anyway) after dragging the app into Applications."
           releaseDraft: true
           prerelease: false
 
-      - name: Verify macOS bundle signature
+      - name: Verify macOS bundle architecture & signature
         if: runner.os == 'macOS'
         run: |
-          APP_PATH="src-tauri/target/release/bundle/macos/Resona Studio.app"
+          APP_PATH="src-tauri/target/aarch64-apple-darwin/release/bundle/macos/Resona Studio.app"
           test -d "$APP_PATH/Contents/_CodeSignature"
+          lipo -archs "$APP_PATH/Contents/MacOS/resona-studio" | grep -q "arm64"
           codesign --verify --deep --strict --verbose=2 "$APP_PATH"
           if codesign -dv --verbose=4 "$APP_PATH" 2>&1 | grep -q "Info.plist=not bound"; then
             echo "ERROR: Info.plist is not bound in macOS app signature"

@@ -50,10 +50,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, macos-latest]
+        os: [windows-latest, macos-15-intel]
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ runner.os == 'macOS' && 'aarch64-apple-darwin' || '' }}
       - uses: swatinem/rust-cache@v2
         with:
           workspaces: src-tauri -> target
@@ -62,4 +64,4 @@ jobs:
         run: mkdir -p frontend/dist && touch frontend/dist/index.html
       - name: Run cargo check
         working-directory: src-tauri
-        run: cargo check --all-targets
+        run: cargo check --all-targets ${{ runner.os == 'macOS' && '--target aarch64-apple-darwin' || '' }}
