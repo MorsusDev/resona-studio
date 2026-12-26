@@ -101,9 +101,10 @@ class MasterAudioClock {
       this.anchorAudioTime = this.ctx.currentTime;
       this.onLoopWrap?.();
     } else if (this.duration > 0 && t >= this.duration + 0.25) {
-      t = this.duration;
-      this.pause();
+      this.anchorSongTime = this.duration;
+      this.isPlaying = false;
       this.onEnded?.();
+      return this.duration;
     }
     return Math.max(0, t);
   }
@@ -119,7 +120,11 @@ class MasterAudioClock {
 
   pause(): void {
     if (!this.isPlaying) return;
-    this.anchorSongTime = this.getTime();
+    if (this.ctx) {
+      const elapsed = (this.ctx.currentTime - this.anchorAudioTime) * this.speed;
+      const raw = this.anchorSongTime + elapsed;
+      this.anchorSongTime = Math.max(0, this.duration > 0 ? Math.min(this.duration, raw) : raw);
+    }
     this.isPlaying = false;
   }
 
