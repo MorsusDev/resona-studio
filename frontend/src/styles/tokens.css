@@ -161,8 +161,8 @@ input[type="range"].studio-slider::-webkit-slider-thumb:hover {
 
 .verovio-stage svg g.fing text {
   font-family: var(--font-sans) !important;
-  font-style: italic;
-  font-weight: 500;
+  font-style: normal !important;
+  font-weight: 600;
   fill: #4f4d47;
 }
 
@@ -325,6 +325,9 @@ input[type="range"].studio-slider::-webkit-slider-thumb:hover {
   }
   .print-only-sheet svg g.fing text,
   .vrv-dark-paper svg g.fing text {
+    font-family: var(--font-sans) !important;
+    font-style: normal !important;
+    font-weight: 600;
     fill: #444444 !important;
   }
 }

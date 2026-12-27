@@ -1096,3 +1096,263 @@ def test_meter_aware_easy_beginner_arranger_and_exports(tmp_path: Path, monkeypa
         assert r_xml_easy.status_code == 200
         assert "_easy.musicxml" in r_xml_easy.headers["content-disposition"]
         assert b"<score-partwise" in r_xml_easy.content
+
+
+def test_engraver_multi_genre_regression_suite() -> None:
+    """Guard all major piano genres against cross-song engraving regressions.
+
+    Covers:
+    1. All 5 quantized starter pieces (Bach 16ths + true 2-voice LH, Satie lyrical 3/4,
+       Beethoven Für Elise, Chopin chords, Joplin ragtime 16th syncopations).
+    2. Fast rubato 165 BPM 3/4 waltz with leading audio silence, rolled chords, RH stagger,
+       and sustain-pedal-extended offsets (no silent Bar 1, no fake 2-voice rest soup, pinky 5 bass).
+    3. Mixed human-rubato 4/4 pop/anime ballad containing lyrical bars, dotted-8th+16th bars,
+       and fast 16th arpeggio bars under active sustain pedal (preserves real 16ths & dotted rhythms
+       while cleaning isolated rubato jitter).
+    """
+    import random
+    from collections import Counter
+    from app.features.engrave.beat_tracker import build_rubato_beat_grid
+    from app.features.engrave.notation import _ALTER_TO_ACCIDENTAL, key_signature_alters
+    from app.features.library.starter_pack import (
+        _bach_prelude_c,
+        _beethoven_fur_elise,
+        _chopin_prelude_em,
+        _joplin_entertainer,
+        _satie_gymnopedie_1,
+    )
+
+    acc_to_alt = {v: k for k, v in _ALTER_TO_ACCIDENTAL.items()}
+
+    def _audit_xml(xml_str: str) -> dict[str, object]:
+        root = ET.fromstring(xml_str)
+        measures = root.findall(".//part/measure")
+        divs = int(root.findtext(".//attributes/divisions") or "4")
+        bnum = int(root.findtext(".//attributes/time/beats") or "4")
+        btype = int(root.findtext(".//attributes/time/beat-type") or "4")
+        fifths = int(root.findtext(".//attributes/key/fifths") or "0")
+        ka = key_signature_alters(fifths)
+        expected_ticks = int(round(bnum * divs * (4.0 / btype)))
+
+        rests: Counter[str] = Counter()
+        notes_c: Counter[str] = Counter()
+        fingers: Counter[str] = Counter()
+        ties = two_rh = two_lh = empty_lead = 0
+        started = False
+
+        for m in measures:
+            vd: Counter[str] = Counter()
+            events_by_staff: dict[int, list] = {1: [], 2: []}
+            cur_tick = 0
+            last_dur = 0
+            has_note = False
+            for child in list(m):
+                if child.tag == "backup":
+                    cur_tick -= int(child.findtext("duration") or "0")
+                elif child.tag == "forward":
+                    cur_tick += int(child.findtext("duration") or "0")
+                elif child.tag == "note":
+                    v = child.findtext("voice") or "1"
+                    d = int(child.findtext("duration") or "0")
+                    is_ch = child.find("chord") is not None
+                    t_pos = cur_tick - last_dur if is_ch else cur_tick
+                    if not is_ch:
+                        vd[v] += d
+                        cur_tick += d
+                        last_dur = d
+                    ntype = child.findtext("type") or "whole-rest"
+                    if child.find("rest") is not None:
+                        rests[ntype] += 1
+                    else:
+                        has_note = True
+                        notes_c[ntype] += 1
+                        if any(ti.attrib.get("type") == "start" for ti in child.findall("tie")):
+                            ties += 1
+                        f = child.findtext(".//fingering")
+                        if f:
+                            fingers[f] += 1
+                        p_el = child.find("pitch")
+                        if p_el is not None:
+                            st = int(child.findtext("staff") or "1")
+                            step = p_el.findtext("step") or "C"
+                            alter = int(p_el.findtext("alter") or "0")
+                            octv = int(p_el.findtext("octave") or "4")
+                            acc_txt = child.findtext("accidental")
+                            tie_stop = any(ti.attrib.get("type") == "stop" for ti in child.findall("tie"))
+                            events_by_staff[st].append((t_pos, v, step, octv, alter, acc_txt, tie_stop))
+
+            if m.attrib.get("implicit") != "yes":
+                for val in vd.values():
+                    assert val == expected_ticks, f"Voice duration {val} != {expected_ticks}"
+
+            for st, evs in events_by_staff.items():
+                evs.sort(key=lambda x: (x[0], x[1]))
+                state: dict[tuple[str, int], int] = {}
+                for _t, _v, step, octv, alter, acc_txt, tie_stop in evs:
+                    if acc_txt is not None:
+                        vis = acc_to_alt[acc_txt]
+                        state[(step, octv)] = vis
+                    elif not tie_stop:
+                        vis = state.get((step, octv), ka[step])
+                    else:
+                        vis = alter
+                    assert vis == alter, f"Visual accidental mismatch on {step}{octv}: {vis} != {alter}"
+
+            if not started:
+                if not has_note:
+                    empty_lead += 1
+                else:
+                    started = True
+            if "2" in vd:
+                two_rh += 1
+            if "6" in vd:
+                two_lh += 1
+
+        return {
+            "bars": len(measures),
+            "empty_lead": empty_lead,
+            "two_rh": two_rh,
+            "two_lh": two_lh,
+            "ties": ties,
+            "rests": rests,
+            "notes": notes_c,
+            "fingers": fingers,
+        }
+
+    # 1. Starter repertoire invariants (must NEVER regress)
+    t, bpm, ks, ts, ns = _bach_prelude_c()
+    bach = _audit_xml(engrave_piano_score(ns, title=t, bpm=bpm, key_signature=ks, time_signature=ts, skip_hand_split=True).musicxml)
+    assert bach["notes"]["16th"] == 112
+    assert bach["two_lh"] == 8  # True non-pedal 2-voice bass polyphony preserved
+
+    t, bpm, ks, ts, ns = _satie_gymnopedie_1()
+    satie = _audit_xml(engrave_piano_score(ns, title=t, bpm=bpm, key_signature=ks, time_signature=ts, skip_hand_split=True).musicxml)
+    assert satie["ties"] == 0 and satie["rests"]["16th"] == 0
+    assert satie["fingers"]["5"] >= 10 and satie["fingers"]["3"] <= 2  # Low bass gets pinky 5, not 3
+
+    t, bpm, ks, ts, ns = _beethoven_fur_elise()
+    elise = _audit_xml(engrave_piano_score(ns, title=t, bpm=bpm, key_signature=ks, time_signature=ts, skip_hand_split=True).musicxml)
+    assert elise["ties"] == 0 and elise["notes"]["eighth"] == 44
+
+    t, bpm, ks, ts, ns = _chopin_prelude_em()
+    chopin = _audit_xml(engrave_piano_score(ns, title=t, bpm=bpm, key_signature=ks, time_signature=ts, skip_hand_split=True).musicxml)
+    assert chopin["ties"] == 0 and chopin["notes"]["eighth"] == 192
+
+    t, bpm, ks, ts, ns = _joplin_entertainer()
+    joplin = _audit_xml(engrave_piano_score(ns, title=t, bpm=bpm, key_signature=ks, time_signature=ts, skip_hand_split=True).musicxml)
+    assert joplin["notes"]["16th"] == 76  # Ragtime syncopations preserved verbatim
+
+    # 2. Fast rubato 165 BPM 3/4 waltz with 0.65s leading silence + sustain-pedal-stretched notes + 48ms RH stagger
+    beat = 60.0 / 165.0
+    lead_silence = 0.65
+    downbeats = [lead_silence + i * 3 * beat for i in range(9)]
+    beats_list = [lead_silence + i * beat for i in range(25)]
+    grid = build_rubato_beat_grid(
+        beats_list, downbeats, downbeats[-1], requested_time_sig="3/4", source="dp_rubato", first_note_sec=lead_silence
+    )
+    assert grid is not None
+    assert grid["measures"][0]["start_sec"] >= 0.55  # No bogus empty 240 BPM Bar 1!
+
+    w_notes = []
+    w_pedals = []
+    idx = 0
+    for bar in range(8):
+        t0 = downbeats[bar]
+        for k in range(12):
+            w_pedals.append({"time": round(t0 + k * (beat / 4), 3), "cc64": 0.9 if k < 11 else 0.0})
+        # Beat 1 low bass (pedal stretched across entire bar!) + beats 2 & 3 chords
+        w_notes.append({"id": f"wb{idx}", "pitch": 33 if bar % 2 == 0 else 38, "onset": t0, "offset": t0 + 2.9 * beat, "velocity": 76, "hand": "L"}); idx += 1
+        for b in (1, 2):
+            for cp in (57, 60, 64):
+                w_notes.append({"id": f"wc{idx}", "pitch": cp, "onset": t0 + b * beat + 0.012, "offset": t0 + 2.9 * beat, "velocity": 66, "hand": "L"}); idx += 1
+        # Expressive RH melody delayed +48ms behind LH (rubato stagger!) and pedal-stretched across beats
+        w_notes.append({"id": f"wm{idx}", "pitch": 76, "onset": t0 + 0.048, "offset": t0 + 2.9 * beat, "velocity": 86, "hand": "R"}); idx += 1
+        w_notes.append({"id": f"wm{idx}", "pitch": 72, "onset": t0 + 2 * beat + 0.045, "offset": t0 + 2.9 * beat, "velocity": 84, "hand": "R"}); idx += 1
+
+    eng_waltz = engrave_piano_score(
+        w_notes, title="Fast Rubato Waltz", time_signature="3/4", pedals=w_pedals, beat_grid=grid, skip_hand_split=True
+    )
+    waltz_stats = _audit_xml(eng_waltz.musicxml)
+    assert waltz_stats["empty_lead"] == 0
+    assert waltz_stats["two_rh"] == 0  # Pedal-stretched RH melody must NOT shatter into fake 2-voice rest soup
+    assert waltz_stats["rests"]["16th"] == 0  # 48ms RH stagger must NOT spawn 16th-rest soup
+    assert all(n["finger"] == 5 for n in eng_waltz.notes if n["pitch"] in (33, 38))  # Low LH waltz bass gets pinky 5
+
+    # 3. Mixed human-rubato 4/4 pop/anime ballad (lyrical + dotted-8th+16th + fast 16th runs + sustain pedal)
+    random.seed(42)
+    p_notes, p_pedals = [], []
+    p_beat = 60.0 / 130.0
+    p_s16 = p_beat / 4.0
+    idx = 0
+    for bar in range(8):
+        t0 = bar * 4 * p_beat
+        for k in range(16):
+            p_pedals.append({"time": round(t0 + k * p_s16, 3), "cc64": 0.9 if k < 15 else 0.0})
+        for b in (0, 2):
+            p_notes.append({"id": f"p{idx}", "pitch": 48 if bar % 2 == 0 else 45, "onset": max(0.0, t0 + b * p_beat + random.uniform(-0.022, 0.022)), "offset": t0 + (b + 2) * p_beat, "velocity": 76, "hand": "L"}); idx += 1
+            for cp in (55, 60):
+                p_notes.append({"id": f"p{idx}", "pitch": cp, "onset": max(0.0, t0 + (b + 1) * p_beat + random.uniform(-0.018, 0.022)), "offset": t0 + (b + 2) * p_beat, "velocity": 66, "hand": "L"}); idx += 1
+        if bar in (0, 1, 4, 5):
+            for b, mp in ((0, 72), (1, 74), (2, 76), (3, 72)):
+                p_notes.append({"id": f"p{idx}", "pitch": mp, "onset": t0 + b * p_beat + 0.042, "offset": t0 + (b + 1.8) * p_beat, "velocity": 86, "hand": "R"}); idx += 1
+        elif bar in (2, 6):
+            for b in (0, 2):
+                p_notes.append({"id": f"p{idx}", "pitch": 76, "onset": t0 + b * p_beat + 0.008, "offset": t0 + b * p_beat + 3 * p_s16, "velocity": 88, "hand": "R"}); idx += 1
+                p_notes.append({"id": f"p{idx}", "pitch": 74, "onset": t0 + b * p_beat + 3 * p_s16 + 0.005, "offset": t0 + (b + 1) * p_beat, "velocity": 84, "hand": "R"}); idx += 1
+                p_notes.append({"id": f"p{idx}", "pitch": 72, "onset": t0 + (b + 1) * p_beat + 0.006, "offset": t0 + (b + 2) * p_beat, "velocity": 86, "hand": "R"}); idx += 1
+        else:
+            arp = [64, 67, 72, 74, 76, 74, 72, 67, 64, 67, 72, 76, 79, 76, 72, 67]
+            for k, mp in enumerate(arp):
+                p_notes.append({"id": f"p{idx}", "pitch": mp, "onset": t0 + k * p_s16 + random.uniform(-0.012, 0.012), "offset": t0 + (k + 1.5) * p_s16, "velocity": 90, "hand": "R"}); idx += 1
+
+    eng_pop = engrave_piano_score(
+        p_notes, title="Mixed Anime Pop Ballad", bpm=130.0, time_signature="4/4", pedals=p_pedals, skip_hand_split=True
+    )
+    pop_stats = _audit_xml(eng_pop.musicxml)
+    assert pop_stats["two_rh"] == 0
+    assert pop_stats["notes"]["16th"] >= 32  # Genuine fast 16th arpeggio bars + dotted-8th+16th preserved!
+    assert pop_stats["rests"]["16th"] <= 2  # Lyrical bars stayed clean without 16th-rest soup
+
+
+def test_engraver_v4_halftime_doubling_lh_clef_and_fingering_cooldown() -> None:
+    """Verify v4 invariants: half-time tempo doubling, Staff 2 treble clef switch, and octave fingering cooldown."""
+    from app.features.engrave.beat_tracker import build_rubato_beat_grid
+
+    # 1. Half-time 69 BPM beat grid on a real 138 BPM 16th-note piece must auto-double to ~138 BPM (divisions=4)
+    #    AND high-register LH intro (G5/A5) must open in Treble Clef then switch to Bass Clef cleanly.
+    ht_beat = 60.0 / 69.0
+    ht_beats = [i * ht_beat for i in range(17)]
+    ht_dbs = [0.0, 4 * ht_beat, 8 * ht_beat, 12 * ht_beat, 16 * ht_beat]
+    ht_grid = build_rubato_beat_grid(ht_beats, ht_dbs, ht_dbs[-1], requested_time_sig="4/4", source="dp_rubato")
+    assert ht_grid is not None
+
+    s16_true = (60.0 / 138.0) / 4.0  # ~108.7ms
+    ht_notes = []
+    idx = 0
+    for k in range(64):
+        t = k * s16_true
+        # First half: high music-box intro (LH at G5=79, RH at D6=86); second half: low bass LH (G2=43)
+        lh_p = 79 if k < 32 else (43 if k % 2 == 0 else 55)
+        rh_p = 86 - (k % 4) if k < 32 else 74 + (k % 5)
+        ht_notes.append({"id": f"ht{idx}", "pitch": lh_p, "onset": t, "offset": t + s16_true * 0.9, "velocity": 76, "hand": "L"}); idx += 1
+        ht_notes.append({"id": f"ht{idx}", "pitch": rh_p, "onset": t, "offset": t + s16_true * 0.9, "velocity": 86, "hand": "R"}); idx += 1
+
+    eng_ht = engrave_piano_score(ht_notes, title="Half-Time Anime Test", time_signature="4/4", beat_grid=ht_grid, skip_hand_split=True)
+    assert eng_ht.bpm >= 130.0  # Doubled from 69 -> ~138 BPM!
+    root_ht = ET.fromstring(eng_ht.musicxml)
+    assert root_ht.findtext(".//attributes/divisions") == "4"  # Crisp 16th grid, not 32nd soup!
+    assert root_ht.findtext(".//measure[@number='1']//clef[@number='2']/sign") == "G"  # High intro uses Treble Clef
+    later_clefs = [c.findtext("sign") for c in root_ht.findall(".//measure//clef[@number='2']") if c.findtext("sign")]
+    assert "F" in later_clefs  # Switched cleanly back to Bass Clef when low bass entered!
+
+    # 2. Oscillating octave ostinato (Moonlight 3rd style) must NOT spam fingerings on every note
+    ost_notes = []
+    step = (60.0 / 160.0) / 2.0  # 8th notes
+    for k in range(32):
+        t = k * step
+        ost_notes.append({"id": f"o{k}", "pitch": 37 if k % 2 == 0 else 49, "onset": t, "offset": t + step * 0.85, "velocity": 80, "hand": "L"})
+        ost_notes.append({"id": f"or{k}", "pitch": 61 + (k % 4) * 3, "onset": t, "offset": t + step * 0.85, "velocity": 84, "hand": "R"})
+    eng_ost = engrave_piano_score(ost_notes, title="Octave Ostinato", bpm=160.0, time_signature="4/4", skip_hand_split=True)
+    root_ost = ET.fromstring(eng_ost.musicxml)
+    lh_fings = [n.findtext(".//fingering") for n in root_ost.findall(".//note") if n.findtext("staff") == "2" and n.findtext(".//fingering")]
+    assert len(lh_fings) <= 4  # Sparse editorial anchor instead of 32 repeated `5 1 5 1...` numbers!

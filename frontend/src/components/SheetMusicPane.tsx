@@ -683,111 +683,118 @@ export const SheetMusicPane: React.FC = () => {
         darkSheetPaper ? "bg-[#151518]" : "bg-[var(--color-paper-ivory)]"
       }`}
     >
-      {/* Live Subtle Follow Mode Indicator Pill (top-left) */}
-      {currentSong && followMode !== "off" && (
-        <div
-          className={`no-print absolute top-3 left-4 z-20 inline-flex items-center gap-2 h-[30px] pl-2.5 pr-1.5 rounded-md text-[12.5px] font-medium ${pillCls}`}
-        >
-          <span
-            className={`w-2 h-2 rounded-full ${
-              followConfidence > 0.25 ? "bg-[var(--color-midi-hit)]" : "bg-[var(--color-midi-hit)]/70 animate-pulse"
-            }`}
-          />
-          <span>{followMode === "midi" ? "MIDI Follow" : "Mic Follow"}</span>
-          <span className="mono-num opacity-75">· Bar {activeMeasure}</span>
-          <button
-            onClick={() => void setFollowMode("off")}
-            className="ml-0.5 p-0.5 rounded opacity-60 hover:opacity-100 cursor-pointer"
-            title="Stop Follow Mode"
-          >
-            <X className="w-3.5 h-3.5" />
-          </button>
-        </div>
-      )}
-
-      {/* Floating Minimal Paper Control Cluster (top-right, zero extra chrome bar) */}
+      {/* Slim Non-Overlapping Score Header Strip (keeps toolbar clear of chords when scrolled) */}
       {currentSong && (
-        <div className="no-print absolute top-3 right-4 z-20 flex items-center gap-2">
-          {measureOptions.length > 1 && (
-            <StudioSelect
-              value={String(activeMeasure)}
-              options={measureOptions}
-              mono
-              variant={darkSheetPaper ? "dark" : "paper"}
-              className="h-[30px] text-[13px] w-[92px]"
-              onChange={(v) => {
-                const m = currentSong.measures.find((x) => x.number === Number(v));
-                if (m) seek(m.start_sec);
-              }}
-            />
-          )}
-
-          <div className={`inline-flex items-center h-[30px] rounded-md px-1.5 gap-1 ${pillCls}`}>
-            <button
-              onClick={() => setZoom((z) => Math.max(0.65, Math.round((z - 0.1) * 100) / 100))}
-              className="p-0.5 opacity-65 hover:opacity-100 cursor-pointer"
-              title="Zoom out"
-            >
-              <ZoomOut className="w-3.5 h-3.5" />
-            </button>
-            <span className="mono-num text-[12.5px] w-9 text-center">{Math.round(zoom * 100)}%</span>
-            <button
-              onClick={() => setZoom((z) => Math.min(1.35, Math.round((z + 0.1) * 100) / 100))}
-              className="p-0.5 opacity-65 hover:opacity-100 cursor-pointer"
-              title="Zoom in"
-            >
-              <ZoomIn className="w-3.5 h-3.5" />
-            </button>
+        <div
+          className={`no-print shrink-0 flex items-center justify-between gap-2 h-[42px] px-4 border-b transition-colors ${
+            darkSheetPaper ? "border-white/8 bg-[#151518]" : "border-black/8 bg-[var(--color-paper-ivory)]"
+          }`}
+        >
+          <div className="flex items-center gap-2 min-w-0">
+            {followMode !== "off" && (
+              <div
+                className={`inline-flex items-center gap-2 h-[30px] pl-2.5 pr-1.5 rounded-md text-[12.5px] font-medium ${pillCls}`}
+              >
+                <span
+                  className={`w-2 h-2 rounded-full ${
+                    followConfidence > 0.25 ? "bg-[var(--color-midi-hit)]" : "bg-[var(--color-midi-hit)]/70 animate-pulse"
+                  }`}
+                />
+                <span>{followMode === "midi" ? "MIDI Follow" : "Mic Follow"}</span>
+                <span className="mono-num opacity-75">· Bar {activeMeasure}</span>
+                <button
+                  onClick={() => void setFollowMode("off")}
+                  className="ml-0.5 p-0.5 rounded opacity-60 hover:opacity-100 cursor-pointer"
+                  title="Stop Follow Mode"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            )}
           </div>
 
-          <button
-            onClick={() => setHalfPageMode((v) => !v)}
-            className={`inline-flex items-center justify-center w-[30px] h-[30px] rounded-md cursor-pointer transition-colors ${
-              halfPageMode
-                ? "bg-[var(--color-rh)] text-[#141416] border border-[var(--color-rh)]"
-                : pillCls
-            }`}
-            title={
-              halfPageMode
-                ? "Exit Half-Page Turn Mode"
-                : "Half-Page Turn Mode (forScore-style split horizon for foot pedals & reading ahead)"
-            }
-          >
-            <SplitSquareVertical className="w-3.5 h-3.5" />
-          </button>
+          <div className="flex items-center gap-2">
+            {measureOptions.length > 1 && (
+              <StudioSelect
+                value={String(activeMeasure)}
+                options={measureOptions}
+                mono
+                variant={darkSheetPaper ? "dark" : "paper"}
+                className="h-[30px] text-[13px] w-[92px]"
+                onChange={(v) => {
+                  const m = currentSong.measures.find((x) => x.number === Number(v));
+                  if (m) seek(m.start_sec);
+                }}
+              />
+            )}
 
-          <button
-            onClick={toggleDarkSheetPaper}
-            className={`inline-flex items-center justify-center w-[30px] h-[30px] rounded-md cursor-pointer transition-colors ${pillCls}`}
-            title={darkSheetPaper ? "Archival Ivory paper" : "Night Dark paper"}
-          >
-            {darkSheetPaper ? <Sun className="w-3.5 h-3.5 text-[#d8964e]" /> : <Moon className="w-3.5 h-3.5" />}
-          </button>
+            <div className={`inline-flex items-center h-[30px] rounded-md px-1.5 gap-1 ${pillCls}`}>
+              <button
+                onClick={() => setZoom((z) => Math.max(0.65, Math.round((z - 0.1) * 100) / 100))}
+                className="p-0.5 opacity-65 hover:opacity-100 cursor-pointer"
+                title="Zoom out"
+              >
+                <ZoomOut className="w-3.5 h-3.5" />
+              </button>
+              <span className="mono-num text-[12.5px] w-9 text-center">{Math.round(zoom * 100)}%</span>
+              <button
+                onClick={() => setZoom((z) => Math.min(1.35, Math.round((z + 0.1) * 100) / 100))}
+                className="p-0.5 opacity-65 hover:opacity-100 cursor-pointer"
+                title="Zoom in"
+              >
+                <ZoomIn className="w-3.5 h-3.5" />
+              </button>
+            </div>
 
-          <button
-            onClick={() => {
-              const next = !annotateMode;
-              setAnnotateMode(next);
-              if (!next) setEditingMeasure(null);
-            }}
-            className={`inline-flex items-center justify-center w-[30px] h-[30px] rounded-md cursor-pointer transition-colors ${
-              annotateMode
-                ? "bg-[var(--color-lh)] text-[#141416] border border-[var(--color-lh)]"
-                : pillCls
-            }`}
-            title={annotateMode ? "Exit Score Annotate Mode" : "Annotate measures (click any bar to add cues or highlight)"}
-          >
-            <Pencil className="w-3.5 h-3.5" />
-          </button>
+            <button
+              onClick={() => setHalfPageMode((v) => !v)}
+              className={`inline-flex items-center justify-center w-[30px] h-[30px] rounded-md cursor-pointer transition-colors ${
+                halfPageMode
+                  ? "bg-[var(--color-rh)] text-[#141416] border border-[var(--color-rh)]"
+                  : pillCls
+              }`}
+              title={
+                halfPageMode
+                  ? "Exit Half-Page Turn Mode"
+                  : "Half-Page Turn Mode (forScore-style split horizon for foot pedals & reading ahead)"
+              }
+            >
+              <SplitSquareVertical className="w-3.5 h-3.5" />
+            </button>
 
-          <button
-            onClick={() => void triggerPortraitPrint()}
-            className={`inline-flex items-center gap-1.5 h-[30px] px-2.5 rounded-md text-[13px] font-medium cursor-pointer transition-colors ${pillCls}`}
-            title="Print or Save Sheet PDF (Portrait A4/Letter)"
-          >
-            <Printer className="w-3.5 h-3.5" />
-            PDF
-          </button>
+            <button
+              onClick={toggleDarkSheetPaper}
+              className={`inline-flex items-center justify-center w-[30px] h-[30px] rounded-md cursor-pointer transition-colors ${pillCls}`}
+              title={darkSheetPaper ? "Archival Ivory paper" : "Night Dark paper"}
+            >
+              {darkSheetPaper ? <Sun className="w-3.5 h-3.5 text-[#d8964e]" /> : <Moon className="w-3.5 h-3.5" />}
+            </button>
+
+            <button
+              onClick={() => {
+                const next = !annotateMode;
+                setAnnotateMode(next);
+                if (!next) setEditingMeasure(null);
+              }}
+              className={`inline-flex items-center justify-center w-[30px] h-[30px] rounded-md cursor-pointer transition-colors ${
+                annotateMode
+                  ? "bg-[var(--color-lh)] text-[#141416] border border-[var(--color-lh)]"
+                  : pillCls
+              }`}
+              title={annotateMode ? "Exit Score Annotate Mode" : "Annotate measures (click any bar to add cues or highlight)"}
+            >
+              <Pencil className="w-3.5 h-3.5" />
+            </button>
+
+            <button
+              onClick={() => void triggerPortraitPrint()}
+              className={`inline-flex items-center gap-1.5 h-[30px] px-2.5 rounded-md text-[13px] font-medium cursor-pointer transition-colors ${pillCls}`}
+              title="Print or Save Sheet PDF (Portrait A4/Letter)"
+            >
+              <Printer className="w-3.5 h-3.5" />
+              PDF
+            </button>
+          </div>
         </div>
       )}
 
@@ -843,7 +850,7 @@ export const SheetMusicPane: React.FC = () => {
             Score engraving error: {renderError}
           </div>
         ) : (
-          <div className="print-sheet-inner relative max-w-[1340px] mx-auto pt-9">
+          <div className="print-sheet-inner relative max-w-[1340px] mx-auto pt-1">
             {loadingWasm && (
               <div className="text-[13.5px] text-[#7a7872] py-8 text-center mono-num">
                 Preparing Grand Staff...

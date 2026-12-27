@@ -510,6 +510,7 @@ def track_midi_beats_dp(
         requested_time_sig=f"{beats_num}/{beat_type}",
         fallback_bpm=target_bpm,
         source="dp_rubato",
+        first_note_sec=t_start,
     )
 
 
@@ -582,33 +583,81 @@ def clean_hand_events(
     measure_ticks: int,
     divisions: int,
     prefer_eighth_grid: bool = False,
+    *,
+    is_human_timing: bool = False,
+    frac_ticks: Optional[Dict[int, float]] = None,
 ) -> List[Tuple[int, int, int, List[Tuple[int, Optional[int], bool]]]]:
     """Convert quantized tick attacks into clean musical events `(start, clipped_end, raw_end, pf_list)`.
 
-    - Absorbs tiny 1-tick articulation release gaps before the next note (no ugly 16th rests).
-    - Uses upper chord duration so one quick finger release doesn't chop a full chord.
-    - Preserves `raw_end` so 2-voice polyphony can keep sustained bass/melody notes ringing.
+    - On human rubato performances (`is_human_timing=True`), snaps isolated odd-16th jitter
+      attacks (attacks with NO adjacent 16th neighbor in that hand) to the closest clean 8th/beat
+      using fractional tick position while preserving 100% of genuine 16th runs, arpeggios, and
+      dotted-8th+16th rhythms.
+    - Absorbs tiny 1-tick articulation release gaps and rounds spurious odd-16th release tails
+      followed by silence (`dur=3,5,7,9,11` -> clean beat/8th) to eliminate rest/tie soup.
+    - Preserves `raw_end` so 2-voice polyphony can keep genuinely sustained bass/melody ringing.
     """
     if not attack_map:
         return []
 
-    # Optional gentle 8th-note snap on slow lyrical pieces without genuine 16th passages
+    def _pick_even_target(
+        st: int,
+        occupied: set,
+        raw_t: float,
+    ) -> int:
+        cand_lo = st - 1
+        cand_hi = st + 1
+        if cand_hi >= measure_ticks:
+            return cand_lo
+        if cand_lo < 0:
+            return cand_hi
+        strong_mod = 4 if divisions == 4 else 4  # beat in divs=4; 8th/beat in divs=8
+        # Distance from continuous fractional tick to each even neighbor, with mild strong-grid prior
+        d_lo = abs(raw_t - float(cand_lo)) - (0.18 if cand_lo % strong_mod == 0 else 0.0)
+        d_hi = abs(float(cand_hi) - raw_t) - (0.18 if cand_hi % strong_mod == 0 else 0.0)
+        # Avoid colliding into an already-occupied neighbor when the other even neighbor is free
+        if cand_lo in occupied and cand_hi not in occupied:
+            d_lo += 0.45
+        elif cand_hi in occupied and cand_lo not in occupied:
+            d_hi += 0.45
+        return cand_lo if d_lo <= d_hi else cand_hi
+
     working: Dict[int, List[Tuple[int, int, Optional[int], bool]]] = {}
-    if prefer_eighth_grid and divisions == 4:
-        for st, items in attack_map.items():
+    if divisions in (4, 8) and (prefer_eighth_grid or is_human_timing):
+        orig_keys = set(attack_map.keys())
+        for st in sorted(orig_keys):
+            items = attack_map[st]
             snapped = st
             if st % 2 == 1:
-                # Snap off-16th toward the closer beat/8th boundary (preferring earlier beat)
-                cand_lo = st - 1
-                cand_hi = st + 1
-                if cand_lo % 4 == 0:
-                    snapped = cand_lo
-                elif cand_hi < measure_ticks and cand_hi % 4 == 0:
-                    snapped = cand_hi
-                else:
-                    snapped = cand_lo
+                raw_t = float(frac_ticks.get(st, float(st))) if frac_ticks is not None else float(st)
+                if prefer_eighth_grid:
+                    snapped = _pick_even_target(st, orig_keys, raw_t)
+                elif is_human_timing:
+                    # Only snap ISOLATED odd-grid attacks (neither st-1 nor st+1 exists in this hand).
+                    # Preserves all consecutive 16th/32nd runs & dotted-8th+16th / dotted-16th+32nd intact!
+                    has_left = (st - 1) in orig_keys
+                    has_right = (st + 1) in orig_keys
+                    if not has_left and not has_right:
+                        is_tight_pickup = (
+                            divisions == 4
+                            and st == measure_ticks - 1
+                            and (st - 3) in orig_keys
+                            and raw_t >= (float(st) - 0.25)
+                            and any(d >= 2 for _, d, _, _ in attack_map[st - 3])
+                        )
+                        if not is_tight_pickup:
+                            snapped = _pick_even_target(st, orig_keys, raw_t)
             snapped = max(0, min(measure_ticks - 1, snapped))
-            working.setdefault(snapped, []).extend(items)
+            # Adjust note duration by the tiny snap shift so end time stays musically consistent
+            shift = snapped - st
+            if shift != 0:
+                adj_items = [
+                    (p, max(1, min(measure_ticks - snapped, d - shift)), f, fl)
+                    for p, d, f, fl in items
+                ]
+                working.setdefault(snapped, []).extend(adj_items)
+            else:
+                working.setdefault(snapped, []).extend(items)
     else:
         working = attack_map
 
@@ -621,7 +670,7 @@ def clean_hand_events(
         durs = sorted(d for _, d, _, _ in items)
         # Upper-quartile duration represents the true chord hold (not the earliest finger lift)
         rep_dur = durs[min(len(durs) - 1, int(len(durs) * 0.75))]
-        if prefer_eighth_grid and divisions == 4 and rep_dur == 1:
+        if prefer_eighth_grid and divisions in (4, 8) and rep_dur == 1:
             rep_dur = 2
 
         next_st = starts[idx + 1] if idx + 1 < len(starts) else measure_ticks
@@ -631,27 +680,53 @@ def clean_hand_events(
         # Absorb tiny articulation gaps before the next attack or barline ("anti-rest-soup")
         gap = next_st - end_t
         dur_so_far = end_t - st
-        if divisions == 4 and dur_so_far == 1 and st % 2 == 0 and next_st >= st + 2:
-            # Crisp staccato chord/note on an 8th-note grid -> write as clean 8th note, not 16th + 16th rest
+        if divisions in (4, 8) and dur_so_far == 1 and st % 2 == 0 and next_st >= st + 2:
+            # Crisp staccato chord/note on an even grid -> clean 8th (divs=4) or 16th (divs=8), not 1-tick + 1-tick rest
             end_t = st + 2
             dur_so_far = 2
             gap = next_st - end_t
         if gap == 1 and dur_so_far >= 2:
             end_t = next_st
+            dur_so_far = end_t - st
+            gap = 0
         elif gap == 1 and next_st == measure_ticks and dur_so_far >= 1:
             end_t = measure_ticks
+            dur_so_far = end_t - st
+            gap = 0
         elif divisions == 4:
-            # Round ugly odd durations (3, 7, 11, 15) cleanly to beat boundaries when space allows
+            # Round ugly odd durations cleanly to beat/8th boundaries when followed by silence (never into an active odd-16th)
             if st % 4 == 0 and dur_so_far in (3, 7, 11, 15) and st + dur_so_far + 1 <= next_st:
                 end_t = st + dur_so_far + 1
+            elif st % 2 == 0 and end_t < next_st and (end_t % 2 == 1):
+                if dur_so_far in (5, 9, 13):
+                    # 1 tick past a clean quarter/half/dotted-half followed by rest -> trim to clean beat
+                    end_t -= 1
+                elif dur_so_far in (3, 7, 11) and end_t + 1 <= next_st:
+                    end_t += 1
             elif prefer_eighth_grid and gap == 2 and dur_so_far >= 4 and (next_st % 4 == 0):
                 end_t = next_st
+        elif divisions == 8:
+            # Same clean even-grid (16th/8th) duration rounding on 32nd-note grids when followed by silence
+            if st % 2 == 0 and end_t < next_st and (end_t % 2 == 1):
+                if (end_t + 1) % 4 == 0 and end_t + 1 <= next_st:
+                    end_t += 1
+                elif dur_so_far >= 3:
+                    end_t -= 1
 
         # Also clean raw_end similarly so sustained voice-2 notes land on clean beats
         if raw_end < measure_ticks and (measure_ticks - raw_end) == 1 and (raw_end - st) >= 2:
             raw_end = measure_ticks
-        elif divisions == 4 and st % 4 == 0 and (raw_end - st) in (3, 7, 11, 15) and raw_end + 1 <= measure_ticks:
-            raw_end += 1
+        elif divisions == 4 and st % 2 == 0 and (raw_end % 2 == 1) and raw_end < measure_ticks:
+            r_dur = raw_end - st
+            if r_dur in (3, 7, 11, 15) and raw_end + 1 <= measure_ticks:
+                raw_end += 1
+            elif r_dur in (5, 9, 13):
+                raw_end -= 1
+        elif divisions == 8 and st % 2 == 0 and (raw_end % 2 == 1) and raw_end < measure_ticks:
+            if (raw_end + 1) % 4 == 0 and raw_end + 1 <= measure_ticks:
+                raw_end += 1
+            elif (raw_end - st) >= 3:
+                raw_end -= 1
 
         events.append((st, max(st + 1, end_t), max(st + 1, raw_end), pf_list))
 
@@ -662,16 +737,67 @@ def split_polyphonic_voices(
     events: List[Tuple[int, int, int, List[Tuple[int, Optional[int], bool]]]],
     measure_ticks: int,
     divisions: int,
+    *,
+    pedal_active: bool = False,
+    staff: int = 1,
 ) -> Tuple[
     List[Tuple[int, int, List[Tuple[int, Optional[int], bool]]]],
     List[Tuple[int, int, List[Tuple[int, Optional[int], bool]]]],
 ]:
     """Optionally split a staff's events into `(voice_upper, voice_lower)` when a sustained
-    bass/melody note genuinely rings >= 1 beat past an inner accompaniment chord (e.g. waltz bass).
+    bass/melody note genuinely rings >= 1 beat past an inner accompaniment chord.
+
+    When `pedal_active=True` (sustain pedal `CC64` is held and already printed underneath the
+    measure), enforces strict genuine-polyphony criteria so pedal-extended melody/chord tails
+    never shatter single-voice writing into colliding 2-voice rests and tie soup.
     Returns `(single_voice, [])` when the measure is cleanly homophonic.
     """
     if len(events) < 2:
         return ([(s, e, pf) for s, e, _, pf in events], [])
+
+    if pedal_active:
+        # Under active sustain pedal (`extend_pedal=True`), only allow clean, textbook 2-voice splits:
+        # - Staff 2 (LH): a beat-1 low bass anchor (<= 52, 1-2 notes) sustaining >= 2 beats under
+        #   distinctly higher accompaniment chord(s) (gap >= 5 semitones).
+        # - Staff 1 (RH): a high sustained melody note (>= 2 beats) spanning >= 2 distinct lower
+        #   accompaniment attacks underneath it (gap >= 5 semitones).
+        if staff == 2:
+            st0, _, raw0, pf0 = events[0]
+            p0 = [p for p, _, _ in pf0]
+            if not (st0 == 0 and len(p0) <= 2 and max(p0) <= 52 and raw0 >= 2 * divisions):
+                return ([(s, e, pf) for s, e, _, pf in events], [])
+            upper_evs = []
+            for s, ce, re, pf in events[1:]:
+                ps = [p for p, _, _ in pf]
+                if min(ps) < max(p0) + 5:
+                    return ([(es, ee, epf) for es, ee, _, epf in events], [])
+                upper_evs.append((s, ce, pf))
+            if not upper_evs:
+                return ([(s, e, pf) for s, e, _, pf in events], [])
+            lower_evs = [(0, min(measure_ticks, raw0), pf0)]
+            return upper_evs, lower_evs
+
+        # Staff 1 (RH) under sustain pedal: require a sustained melody over >= 2 lower attacks
+        has_genuine_rh_poly = False
+        for i, (st, _, raw_end, pf) in enumerate(events):
+            if raw_end - st < 2 * divisions:
+                continue
+            p_cur = [p for p, _, _ in pf]
+            if len(p_cur) > 2:
+                continue
+            under_count = 0
+            for j in range(i + 1, len(events)):
+                nj_st, _, _, nj_pf = events[j]
+                if nj_st >= raw_end:
+                    break
+                p_nxt = [p for p, _, _ in nj_pf]
+                if max(p_nxt) <= min(p_cur) - 5:
+                    under_count += 1
+            if under_count >= 2:
+                has_genuine_rh_poly = True
+                break
+        if not has_genuine_rh_poly:
+            return ([(s, e, pf) for s, e, _, pf in events], [])
 
     # Check if any sustained note genuinely overlaps the next attack by >= 1 beat with clear pitch separation
     has_sustained_overlap = False
@@ -713,17 +839,17 @@ def split_polyphonic_voices(
             # Upper voice is currently sustaining -> place this accompaniment in lower voice
             go_lower = True
 
-        target_end = raw_end
+        target_end = raw_end if not pedal_active else clipped_end
         if go_lower:
             if lower and lower[-1][1] > st:
                 lower[-1] = (lower[-1][0], max(lower[-1][0] + 1, st), lower[-1][2])
-            lower.append((st, min(measure_ticks, target_end), pf))
-            lower_end = min(measure_ticks, target_end)
+            lower.append((st, min(measure_ticks, raw_end if (not pedal_active or i == 0) else target_end), pf))
+            lower_end = lower[-1][1]
         else:
             if upper and upper[-1][1] > st:
                 upper[-1] = (upper[-1][0], max(upper[-1][0] + 1, st), upper[-1][2])
-            upper.append((st, min(measure_ticks, target_end), pf))
-            upper_end = min(measure_ticks, target_end)
+            upper.append((st, min(measure_ticks, raw_end if (not pedal_active or (raw_end - st >= 2 * divisions)) else target_end), pf))
+            upper_end = upper[-1][1]
 
     if not upper or not lower:
         return ([(s, e, pf) for s, e, _, pf in events], [])
@@ -1028,7 +1154,7 @@ def _sanitize_chord_fingerings(
     k = len(ordered_pf)
     span = ordered_pf[-1][0] - ordered_pf[0][0]
     presets = {
-        2: [1, 5] if span >= 8 else [1, 3],
+        2: [1, 5] if span >= 6 else [1, 3],
         3: [1, 3, 5],
         4: [1, 2, 4, 5],
     }
@@ -1065,6 +1191,7 @@ def emit_voice_measure(
     tokens_override: Optional[List[Tuple]] = None,
     accidental_map: Optional[Dict[Tuple[int, int, int], str]] = None,
     voice_slot: int = 0,
+    bar_start_tick: int = 0,
 ) -> None:
     """Emit one complete voice across `[0, measure_ticks)` with beat-grouped ties, rests, beams, and accidentals."""
     eff_spelling = (
@@ -1182,7 +1309,7 @@ def emit_voice_measure(
             if dotted:
                 ET.SubElement(n_el, "dot")
             ET.SubElement(n_el, "staff").text = str(staff)
-            if ticks >= divisions:
+            if ticks >= 2 * divisions:
                 f_state["after_rest"] = True
             continue
 
@@ -1194,38 +1321,56 @@ def emit_voice_measure(
         ordered_pf = _sanitize_chord_fingerings(sorted(dedup.items(), key=lambda x: x[0]), staff=staff)
         pitches_tuple = tuple(p for p, _ in ordered_pf)
 
-        # Sparse, human-like fingering display: avoid spamming numbers on every beat/chord
+        # Sparse, editorial fingering display: prevents digit collisions (e.g. `32`) on rapid
+        # 16th/32nd runs and suppresses spam on repeated octave ostinatos (`5 1 5 1...`) & arpeggios.
         show_here = False
         if show_fingerings and not tie_stop:
+            global_tick = bar_start_tick + s
             any_locked = any(fl for _, (_, fl) in ordered_pf)
             prev_pitches = f_state.get("prev_pitches")
+            prev_prev_p = f_state.get("prev_prev_p")
             prev_finger = f_state.get("prev_finger")
             after_rest = bool(f_state.get("after_rest", True))
             since_last = int(f_state.get("since_last", 99))
-            if any_locked or after_rest:
+            last_printed_tick = int(f_state.get("last_printed_tick", -9999))
+            ticks_since_print = global_tick - last_printed_tick
+
+            if any_locked:
+                show_here = True
+            elif ticks_since_print < divisions:
+                # Never stack two printed fingerings within 1 quarter beat on rapid runs
+                show_here = False
+            elif after_rest:
                 show_here = True
             elif len(ordered_pf) > 1:
                 # Only show chord fingerings on new chord shapes after cooldown (prevents visual clutter)
-                show_here = (pitches_tuple != prev_pitches) and (since_last >= 4)
+                show_here = (pitches_tuple != prev_pitches) and (since_last >= 5) and (ticks_since_print >= 2 * divisions)
             else:
                 cur_p, (cur_f, _) = ordered_pf[0]
                 prev_p = prev_pitches[0] if isinstance(prev_pitches, tuple) and len(prev_pitches) == 1 else None
+                is_oscillation = (prev_prev_p is not None) and (cur_p == prev_prev_p) and (prev_p is not None) and (cur_p != prev_p)
                 if prev_p is None:
                     show_here = True
-                elif abs(cur_p - prev_p) >= 7:
-                    # Leap of a fifth or larger -> show helpful anchor finger
+                elif not is_oscillation and abs(cur_p - prev_p) >= 7 and ticks_since_print >= 2 * divisions:
+                    # Leap of a fifth or larger after >= 2 beats cooldown (stops octave/arpeggio spam)
                     show_here = True
-                elif since_last >= 3 and cur_f == 1 and isinstance(prev_finger, int) and prev_finger in (3, 4) and cur_p != prev_p:
+                elif since_last >= 3 and ticks_since_print >= 2 * divisions and cur_f == 1 and isinstance(prev_finger, int) and prev_finger in (3, 4) and cur_p != prev_p:
                     # Thumb-under crossing
                     show_here = True
-                elif since_last >= 3 and isinstance(prev_finger, int) and prev_finger == 1 and cur_f in (3, 4) and cur_p != prev_p:
+                elif since_last >= 3 and ticks_since_print >= 2 * divisions and isinstance(prev_finger, int) and prev_finger == 1 and cur_f in (3, 4) and cur_p != prev_p:
                     # Finger-over crossing
                     show_here = True
 
+            if isinstance(prev_pitches, tuple) and len(prev_pitches) == 1:
+                f_state["prev_prev_p"] = prev_pitches[0]
+            else:
+                f_state["prev_prev_p"] = None
             f_state["prev_pitches"] = pitches_tuple
             f_state["prev_finger"] = ordered_pf[0][1][0] if len(ordered_pf) == 1 else None
             f_state["after_rest"] = False
             f_state["since_last"] = 0 if show_here else (since_last + 1)
+            if show_here:
+                f_state["last_printed_tick"] = global_tick
 
         for p_idx, (midi_p, (finger, finger_locked)) in enumerate(ordered_pf):
             n_el = ET.SubElement(measure_el, "note")
@@ -1297,6 +1442,7 @@ def emit_staff_measure_voices(
     is_minor: bool = False,
     show_fingerings: bool = True,
     fingering_state: Optional[Dict[str, object]] = None,
+    bar_start_tick: int = 0,
 ) -> None:
     """Emit 1 or 2 voices for one staff with shared chronological accidental resolution."""
     spelling = build_key_spelling(key_fifths, is_minor=is_minor)
@@ -1317,6 +1463,7 @@ def emit_staff_measure_voices(
             key_fifths=key_fifths,
             is_minor=is_minor,
             spelling=spelling,
+            bar_start_tick=bar_start_tick,
         )
         return
 
@@ -1343,6 +1490,7 @@ def emit_staff_measure_voices(
         tokens_override=toks_v1,
         accidental_map=acc_map,
         voice_slot=0,
+        bar_start_tick=bar_start_tick,
     )
     backup_el = ET.SubElement(measure_el, "backup")
     ET.SubElement(backup_el, "duration").text = str(measure_ticks)
@@ -1364,4 +1512,5 @@ def emit_staff_measure_voices(
         tokens_override=toks_v2,
         accidental_map=acc_map,
         voice_slot=1,
+        bar_start_tick=bar_start_tick,
     )

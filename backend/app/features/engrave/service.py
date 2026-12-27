@@ -32,7 +32,7 @@ from app.features.engrave.notation import (
 )
 
 # Bumped whenever MusicXML engraving output improves (triggers auto-upgrade of cached scores)
-ENGRAVER_VERSION = 2
+ENGRAVER_VERSION = 4
 
 
 # Krumhansl-Schmuckler tonal hierarchy profiles
@@ -675,11 +675,13 @@ def assign_piano_fingerings_dp(
             else:
                 slices[-1].append(idx)
 
-        # Assign chords deterministically by anatomical order and anchor melody/single notes with Viterbi
+        # Assign chords deterministically by anatomical order and anchor melody/single notes with Viterbi,
+        # carrying chord context across single notes so waltz bass anchors get pinky (5) instead of 3.
         prev_pitch: Optional[int] = None
         prev_dp = [0.0] * 5  # finger 1..5
         backptr: List[List[int]] = []
         single_chain: List[int] = []
+        prev_chord_ctx: Optional[Tuple[int, int, float]] = None  # (min_p, max_p, onset)
 
         def _flush_chain() -> None:
             nonlocal single_chain, backptr, prev_dp, prev_pitch
@@ -699,19 +701,62 @@ def assign_piano_fingerings_dp(
             prev_dp = [0.0] * 5
             prev_pitch = None
 
-        for sl in slices:
+        n_sl = len(slices)
+        for sl_idx, sl in enumerate(slices):
             if len(sl) == 1:
                 idx = sl[0]
                 p = int(out[idx]["pitch"])
+                t_on = float(out[idx]["onset"])
                 locked = out[idx].get("finger") if (preserve_manual and out[idx].get("finger_locked")) else None
                 if not single_chain:
+                    # Look at adjacent chord context (before & after) to pick natural anatomical starting finger
+                    pref_finger: Optional[int] = None
+                    next_ctx: Optional[Tuple[int, int, float]] = None
+                    if sl_idx + 1 < n_sl:
+                        nxt = slices[sl_idx + 1]
+                        nxt_t = float(out[nxt[0]]["onset"])
+                        if nxt_t - t_on <= 1.8:
+                            nxt_ps = [int(out[i]["pitch"]) for i in nxt]
+                            next_ctx = (min(nxt_ps), max(nxt_ps), nxt_t)
+
+                    if hand == "L":
+                        # Low bass anchor jumping below chord/next note -> pinky (5); high above -> thumb (1)
+                        below_next = next_ctx is not None and (next_ctx[0] - p) >= 4
+                        below_prev = prev_chord_ctx is not None and (t_on - prev_chord_ctx[2] <= 1.8) and (prev_chord_ctx[0] - p) >= 4
+                        above_next = next_ctx is not None and (p - next_ctx[1]) >= 4
+                        if below_next or below_prev or p < 50:
+                            pref_finger = 5
+                        elif above_next:
+                            pref_finger = 1
+                    else:
+                        # RH single note leaping above chord -> pinky (5); below chord -> thumb (1)
+                        above_next = next_ctx is not None and (p - next_ctx[1]) >= 4
+                        above_prev = prev_chord_ctx is not None and (t_on - prev_chord_ctx[2] <= 1.8) and (p - prev_chord_ctx[1]) >= 4
+                        below_next = next_ctx is not None and (next_ctx[0] - p) >= 4
+                        if above_next or above_prev:
+                            pref_finger = 4 if (p % 12 in _BLACK_PCS) else 5
+                        elif below_next:
+                            pref_finger = 2 if (p % 12 in _BLACK_PCS) else 1
+
                     cur = [0.0] * 5
                     for f in range(5):
                         fnum = f + 1
                         if locked and locked != fnum:
                             cur[f] = 1e6
                         else:
-                            cur[f] = (2.0 if (p % 12 in _BLACK_PCS and fnum == 1) else 0.0) + abs(fnum - 3) * 0.15
+                            blk_pen = 2.0 if (p % 12 in _BLACK_PCS and fnum == 1) else 0.0
+                            if pref_finger is not None:
+                                cur[f] = blk_pen + abs(fnum - pref_finger) * 0.45
+                            elif prev_chord_ctx is not None and (t_on - prev_chord_ctx[2] <= 1.5):
+                                # Transition smoothly from the previous chord's nearest outer finger
+                                anchor_p = prev_chord_ctx[1] if hand == "R" else prev_chord_ctx[0]
+                                anchor_f = 5
+                                cur[f] = min(
+                                    _step_cost(anchor_p, anchor_f, p, fnum, hand),
+                                    _step_cost(prev_chord_ctx[0] if hand == "R" else prev_chord_ctx[1], 1, p, fnum, hand),
+                                )
+                            else:
+                                cur[f] = blk_pen + abs(fnum - (5 if (hand == "L" and p < 54) else 3)) * 0.15
                     prev_dp = cur
                     backptr = [[0] * 5]
                 else:
@@ -738,7 +783,7 @@ def assign_piano_fingerings_dp(
                 ordered = sorted(sl, key=lambda i: int(out[i]["pitch"]), reverse=(hand == "L"))
                 k = len(ordered)
                 presets = {
-                    2: [1, 5] if abs(int(out[ordered[-1]]["pitch"]) - int(out[ordered[0]]["pitch"])) >= 8 else [1, 3],
+                    2: [1, 5] if abs(int(out[ordered[-1]]["pitch"]) - int(out[ordered[0]]["pitch"])) >= 6 else [1, 3],
                     3: [1, 3, 5],
                     4: [1, 2, 4, 5],
                 }
@@ -746,6 +791,8 @@ def assign_piano_fingerings_dp(
                 for note_idx, f_val in zip(ordered, fingers):
                     if not (preserve_manual and out[note_idx].get("finger_locked") and out[note_idx].get("finger")):
                         out[note_idx]["finger"] = int(f_val)
+                ch_ps = [int(out[i]["pitch"]) for i in ordered]
+                prev_chord_ctx = (min(ch_ps), max(ch_ps), float(out[ordered[0]]["onset"]))
         _flush_chain()
 
     return out
@@ -756,14 +803,19 @@ def _align_cluster_onsets_for_quantization(
     downbeats: Sequence[float],
     cluster_window_sec: float = 0.028,
     barline_snap_sec: float = 0.026,
+    *,
+    is_human_timing: bool = False,
+    sec_per_tick: float = 0.125,
 ) -> List[float]:
     """Return per-note aligned onset times for MusicXML tick bucketing without mutating playback notes.
 
     1. Collapses simultaneous chord strikes (within `cluster_window_sec`) to their median onset so
        human micro-asynchrony never rips a single chord across two beats or across a barline.
-    2. Snaps an early downbeat anticipation (`<= barline_snap_sec` before a barline whose sustain
-       extends past the barline) cleanly onto beat 1 of that bar instead of chopping it into a
-       1-tick 16th note at the tail of the previous measure.
+    2. On human performances (`is_human_timing=True`), also unifies rolled chords and expressive
+       LH/RH hand stagger whose pitches are distinct and harmonically overlapping within a short
+       roll window (strictly excluding melodic runs & repeated notes).
+    3. Snaps an early downbeat anticipation cleanly onto beat 1 of that bar instead of chopping it
+       into an orphan 16th note at the tail of the previous measure.
     """
     n = len(notes)
     if n == 0:
@@ -778,9 +830,47 @@ def _align_cluster_onsets_for_quantization(
         else:
             clusters.append([idx])
 
+    # On human rubato recordings, merge rolled chords / slight LH-RH expressive stagger when notes
+    # are distinct pitches ringing together harmonically (never merges scales, trills, or repeated notes)
+    if is_human_timing and len(clusters) >= 2:
+        max_step = min(0.056, 0.56 * sec_per_tick)
+        max_span = min(0.105, 0.95 * sec_per_tick)
+        merged: List[List[int]] = [clusters[0]]
+        for nxt in clusters[1:]:
+            prev = merged[-1]
+            prev_first = min(float(notes[i]["onset"]) for i in prev)
+            prev_last = max(float(notes[i]["onset"]) for i in prev)
+            nxt_first = min(float(notes[i]["onset"]) for i in nxt)
+            nxt_last = max(float(notes[i]["onset"]) for i in nxt)
+            gap = nxt_first - prev_last
+            span = nxt_last - prev_first
+            if gap <= max_step and span <= max_span:
+                p_prev = {int(notes[i]["pitch"]) for i in prev}
+                p_nxt = {int(notes[i]["pitch"]) for i in nxt}
+                if p_prev.isdisjoint(p_nxt):
+                    # Require genuine harmonic overlap (prev still ringing when nxt strikes)
+                    prev_max_end = max(float(notes[i]["offset"]) for i in prev)
+                    prev_med_end = sorted(float(notes[i]["offset"]) for i in prev)[len(prev) // 2]
+                    hands_prev = {notes[i].get("hand") for i in prev}
+                    hands_nxt = {notes[i].get("hand") for i in nxt}
+                    cross_hand = hands_prev.isdisjoint(hands_nxt)
+                    same_hand_roll = (
+                        not cross_hand
+                        and (len(p_prev) + len(p_nxt) <= 5)
+                        and prev_med_end >= nxt_first + 0.045
+                    )
+                    if (cross_hand and prev_max_end >= nxt_first + 0.025) or same_hand_roll:
+                        prev.extend(nxt)
+                        continue
+            merged.append(nxt)
+        clusters = merged
+
+    eff_bar_snap = max(barline_snap_sec, min(0.055, 0.55 * sec_per_tick)) if is_human_timing else barline_snap_sec
+
     for cl in clusters:
         onsets = sorted(float(notes[i]["onset"]) for i in cl)
-        rep_t = onsets[len(onsets) // 2]
+        # Anchor rolled chords slightly toward their initiating bass/beat strike (lower-median)
+        rep_t = onsets[len(onsets) // 3] if (is_human_timing and len(onsets) >= 3) else onsets[len(onsets) // 2]
         offsets = sorted(float(notes[i]["offset"]) for i in cl)
         rep_end = offsets[min(len(offsets) - 1, int(len(offsets) * 0.75))]
 
@@ -788,7 +878,7 @@ def _align_cluster_onsets_for_quantization(
             pos = bisect.bisect_left(downbeats, rep_t)
             if pos < len(downbeats):
                 next_db = float(downbeats[pos])
-                if 0.0 < (next_db - rep_t) <= barline_snap_sec and (rep_end - next_db) >= 0.07:
+                if 0.0 < (next_db - rep_t) <= eff_bar_snap and (rep_end - next_db) >= 0.07:
                     rep_t = next_db
 
         for i in cl:
@@ -929,6 +1019,51 @@ def _velocity_to_dynamic(avg_vel: float) -> str:
     return "ff"
 
 
+def _double_rubato_beat_grid(
+    beat_grid: Dict[str, Any],
+    beats_num: int,
+    beat_type: int,
+) -> Dict[str, Any]:
+    """Subdivide a half-time rubato beat grid cleanly to double-time (each old bar -> 2 bars)."""
+    old_beats = [float(x) for x in beat_grid["beats"]]
+    bar_beats = max(1, int(beat_grid.get("bar_beats") or beats_num))
+    quarters_per_bar = beats_num * (4.0 / beat_type)
+
+    new_beats: List[float] = []
+    for i in range(len(old_beats) - 1):
+        b0, b1 = old_beats[i], old_beats[i + 1]
+        new_beats.append(round(b0, 4))
+        new_beats.append(round(0.5 * (b0 + b1), 4))
+    new_beats.append(round(old_beats[-1], 4))
+
+    n_new_measures = (len(new_beats) - 1) // bar_beats
+    new_beats = new_beats[: n_new_measures * bar_beats + 1]
+    new_measures: List[Dict[str, Any]] = []
+    bpms: List[float] = []
+    for m_i in range(n_new_measures):
+        m_start = new_beats[m_i * bar_beats]
+        m_end = new_beats[(m_i + 1) * bar_beats]
+        m_dur = max(0.25, m_end - m_start)
+        m_bpm = max(30.0, min(240.0, (quarters_per_bar * 60.0) / m_dur))
+        bpms.append(m_bpm)
+        new_measures.append(
+            {
+                "number": m_i + 1,
+                "start_sec": round(m_start, 4),
+                "end_sec": round(m_end, 4),
+                "bpm": round(m_bpm, 2),
+            }
+        )
+
+    med_bpm = round(sorted(bpms)[len(bpms) // 2], 1) if bpms else round(float(beat_grid.get("median_bpm", 120.0)) * 2.0, 1)
+    out = dict(beat_grid)
+    out["beats"] = new_beats
+    out["measures"] = new_measures
+    out["downbeats"] = [round(m["start_sec"], 4) for m in new_measures] + [round(new_measures[-1]["end_sec"], 4)]
+    out["median_bpm"] = med_bpm
+    return out
+
+
 def engrave_piano_score(
     notes: List[Dict],
     title: str = "Untitled Piece",
@@ -961,12 +1096,12 @@ def engrave_piano_score(
         and len(beat_grid["measures"]) >= 1
     )
 
+    bpm_locked = bool(bpm and bpm > 20)
     if use_rubato and beat_grid is not None:
-        eff_bpm = float(bpm) if bpm and bpm > 20 else float(beat_grid.get("median_bpm") or estimate_bpm(notes))
+        eff_bpm = float(bpm) if bpm_locked else float(beat_grid.get("median_bpm") or estimate_bpm(notes))
         eff_ts = str(beat_grid.get("time_signature") or time_signature or "4/4")
         first_downbeat_sec = 0.0
     else:
-        bpm_locked = bool(bpm and bpm > 20)
         raw_bpm = float(bpm) if bpm_locked else estimate_bpm(notes)
         eff_ts, det_num, det_den, first_downbeat_sec, eff_bpm = detect_meter_and_tempo(
             notes, raw_bpm, requested_time_sig=time_signature, bpm_locked=bpm_locked
@@ -998,16 +1133,38 @@ def engrave_piano_score(
         beats_num, beat_type = [int(x) for x in eff_ts.split("/")]
     except Exception:
         beats_num, beat_type = 4, 4
-    sec_per_quarter = 60.0 / eff_bpm
 
-    # Auto-upgrade to 32nd-note grid (divisions=8) when slow/half-time tempo (<= 78 BPM)
-    # contains rapid arpeggio runs (< 0.36 quarter = < 180ms at 60 BPM) that would collapse on a 16th grid
+    # Collect unique rhythmic attack timestamps for half-time & 32nd-note detection
     att_times: List[float] = []
     for n in sorted(assigned_notes, key=lambda x: float(x["onset"])):
         t_on = float(n["onset"])
         if not att_times or t_on - att_times[-1] > 0.035:
             att_times.append(t_on)
 
+    # Half-time doubling guard: when an unlocked tempo <= 96 BPM has >= 48% of consecutive
+    # attacks strictly faster than 0.72 of a 16th note (e.g. Unravel @ 69->138 BPM or Moonlight
+    # 3rd @ 85->170 BPM), double the tempo cleanly so 16th notes stay 16ths instead of collapsing
+    # into 2-note dyads or 32nd-note tie soup. True slow pieces (River Flows in You, Bach, Chopin)
+    # have <15% sub-16th attacks and remain untouched.
+    if not bpm_locked and eff_bpm <= 96.0 and len(att_times) >= 25:
+        s16_cur = (60.0 / eff_bpm) / 4.0
+        iois_ht = [
+            att_times[i] - att_times[i - 1]
+            for i in range(1, len(att_times))
+            if 0.04 <= (att_times[i] - att_times[i - 1]) <= 1.5
+        ]
+        if len(iois_ht) >= 24:
+            sub16_frac = sum(1 for dt in iois_ht if dt < 0.72 * s16_cur) / float(len(iois_ht))
+            if sub16_frac >= 0.48:
+                eff_bpm = round(min(200.0, eff_bpm * 2.0), 1)
+                if use_rubato and beat_grid is not None:
+                    beat_grid = _double_rubato_beat_grid(beat_grid, beats_num, beat_type)
+                    eff_bpm = float(beat_grid.get("median_bpm") or eff_bpm)
+
+    sec_per_quarter = 60.0 / eff_bpm
+
+    # Auto-upgrade to 32nd-note grid (divisions=8) when slow tempo (<= 78 BPM) contains
+    # rapid ornament/arpeggio runs (< 0.34 quarter) that would collapse on a 16th grid
     rapid_32nd_count = 0
     if len(att_times) >= 6:
         rapid_thresh = min(0.165, 0.34 * sec_per_quarter)
@@ -1027,16 +1184,21 @@ def engrave_piano_score(
     sec_per_tick = sec_per_quarter / float(divisions)
     measure_dur_sec = measure_ticks * sec_per_tick
 
-    # Detect whether overall piece is lyrical; applied PER-MEASURE below so a sparse intro
-    # never forces a fast solo bar onto a coarse 8th-note grid
-    global_lyrical = False
-    if divisions == 4 and len(att_times) >= 6:
-        fast_16ths = sum(
-            1 for i in range(1, len(att_times)) if (att_times[i] - att_times[i - 1]) < (0.37 * sec_per_quarter)
+    # Detect human expressive timing vs strictly quantized digital MIDI so rubato cleanup never
+    # alters exact quantized scores (Bach, Joplin, DAW exports, starter repertoire).
+    is_human_timing = use_rubato
+    if not is_human_timing and len(att_times) >= 8:
+        sub_step = sec_per_quarter / 4.0
+        t_ref = att_times[0]
+        resids = sorted(
+            min((t - t_ref) % sub_step, sub_step - ((t - t_ref) % sub_step))
+            for t in att_times[:200]
         )
-        global_lyrical = (fast_16ths / float(len(att_times) - 1)) < 0.09
+        if resids and resids[len(resids) // 2] >= 0.015:
+            is_human_timing = True
 
     max_end = max((float(n["offset"]) for n in assigned_notes), default=4.0)
+    first_note_onset = min((float(n["onset"]) for n in assigned_notes), default=0.0) if assigned_notes else 0.0
 
     # Pickup / lead-in alignment when constant-tempo audio starts with silence or anacrusis
     pickup_ticks = 0
@@ -1048,8 +1210,28 @@ def engrave_piano_score(
 
     if use_rubato and beat_grid is not None:
         bg_beats = [float(x) for x in beat_grid["beats"]]
-        bg_measures = list(beat_grid["measures"])
+        bg_measures = [dict(m) for m in beat_grid["measures"]]
         bar_beats = max(1, int(beat_grid.get("bar_beats") or beats_num))
+        # Trim pure dead-air leading silent measure(s) when no notes exist before their end_sec
+        if assigned_notes and len(bg_measures) >= 2:
+            trimmed = 0
+            while (
+                len(bg_measures) > 1
+                and float(bg_measures[0]["end_sec"]) <= first_note_onset + 0.04
+                and len(bg_beats) > bar_beats + 1
+            ):
+                bg_measures.pop(0)
+                bg_beats = bg_beats[bar_beats:]
+                trimmed += 1
+            if trimmed > 0:
+                for new_i, bm in enumerate(bg_measures):
+                    bm["number"] = new_i + 1
+                beat_grid = dict(beat_grid)
+                beat_grid["beats"] = bg_beats
+                beat_grid["measures"] = bg_measures
+                beat_grid["downbeats"] = [round(float(m["start_sec"]), 4) for m in bg_measures] + [
+                    round(float(bg_measures[-1]["end_sec"]), 4)
+                ]
         ticks_per_beat = measure_ticks / float(bar_beats)
         n_measures = len(bg_measures)
         downbeats = [float(m["start_sec"]) for m in bg_measures] + [float(bg_measures[-1]["end_sec"])]
@@ -1071,16 +1253,24 @@ def engrave_piano_score(
         downbeats = [i * measure_dur_sec for i in range(n_measures + 1)]
         measure_tick_lengths = [measure_ticks] * n_measures
 
-    # Bucket quantized notes into per-measure, per-hand attack maps
+    # Bucket quantized notes into per-measure, per-hand attack maps (tracking fractional ticks for clean rubato snap)
     buckets: List[Dict[str, Dict[int, List[Tuple[int, int, Optional[int], bool]]]]] = [
+        {"R": {}, "L": {}} for _ in range(n_measures)
+    ]
+    frac_sums: List[Dict[str, Dict[int, List[float]]]] = [
         {"R": {}, "L": {}} for _ in range(n_measures)
     ]
     measure_note_dicts: List[List[Dict]] = [[] for _ in range(n_measures)]
     measure_vels: List[List[float]] = [[] for _ in range(n_measures)]
 
-    # Align simultaneous chord strikes & early barline anticipations for clean tick bucketing
+    # Align simultaneous chord strikes, rolled chords (human only), & early barline anticipations
     # (never alters actual playback onset/offset timestamps in `assigned_notes`)
-    quant_onsets = _align_cluster_onsets_for_quantization(assigned_notes, downbeats)
+    quant_onsets = _align_cluster_onsets_for_quantization(
+        assigned_notes,
+        downbeats,
+        is_human_timing=is_human_timing,
+        sec_per_tick=sec_per_tick,
+    )
 
     for note_idx, n in enumerate(assigned_notes):
         hand = "L" if n.get("hand") == "L" else "R"
@@ -1093,23 +1283,29 @@ def engrave_piano_score(
             dur_ticks = max(1, int(round(e_tick_f - s_tick_f)))
             m_idx = s_tick_global // measure_ticks
             local_s = s_tick_global % measure_ticks
+            local_s_f = s_tick_f - (m_idx * measure_ticks)
         elif pickup_ticks > 0:
             if onset_s < pickup_sec - (0.35 * sec_per_tick):
                 m_idx = 0
                 p_tick_sec = pickup_sec / float(pickup_ticks)
-                local_s = max(0, min(pickup_ticks - 1, int(round(onset_s / max(1e-4, p_tick_sec)))))
+                local_s_f = onset_s / max(1e-4, p_tick_sec)
+                local_s = max(0, min(pickup_ticks - 1, int(round(local_s_f))))
                 dur_ticks = max(1, int(round((offset_s - onset_s) / max(1e-4, p_tick_sec))))
             else:
                 rel_on = max(0.0, onset_s - pickup_sec)
-                s_tick_rel = max(0, int(round(rel_on / sec_per_tick)))
+                s_tick_f = rel_on / sec_per_tick
+                s_tick_rel = max(0, int(round(s_tick_f)))
                 dur_ticks = max(1, int(round((offset_s - onset_s) / sec_per_tick)))
                 m_idx = 1 + (s_tick_rel // measure_ticks)
                 local_s = s_tick_rel % measure_ticks
+                local_s_f = s_tick_f - ((m_idx - 1) * measure_ticks)
         else:
-            s_tick_global = max(0, int(round(onset_s / sec_per_tick)))
+            s_tick_f = onset_s / sec_per_tick
+            s_tick_global = max(0, int(round(s_tick_f)))
             dur_ticks = max(1, int(round((offset_s - onset_s) / sec_per_tick)))
             m_idx = s_tick_global // measure_ticks
             local_s = s_tick_global % measure_ticks
+            local_s_f = s_tick_f - (m_idx * measure_ticks)
 
         if m_idx >= n_measures:
             continue
@@ -1118,15 +1314,20 @@ def engrave_piano_score(
         finger = int(n["finger"]) if n.get("finger") in (1, 2, 3, 4, 5) else None
         finger_locked = bool(n.get("finger_locked"))
         buckets[m_idx][hand].setdefault(local_s, []).append((int(n["pitch"]), local_dur, finger, finger_locked))
+        frac_sums[m_idx][hand].setdefault(local_s, []).append(local_s_f)
         measure_note_dicts[m_idx].append(n)
         measure_vels[m_idx].append(float(n.get("velocity", 80)))
 
-    # Summarize per-measure sustain pedal (CC64) state + re-pedal dips for clean Ped. / * engraving
+    # Summarize per-measure sustain pedal (CC64) state + re-pedal dips for clean Ped. / * engraving,
+    # plus `measure_pedal_touched` (any pedal depression >= 0.50 during the bar) so 2-voice splitting
+    # never leaks on bars where the pedal lifted mid-bar.
     measure_pedal_active: List[bool] = [False] * n_measures
+    measure_pedal_touched: List[bool] = [False] * n_measures
     measure_pedal_rechange: List[bool] = [False] * n_measures
-    if show_dynamics and pedals:
+    if pedals:
         ped_sums = [0.0] * n_measures
         ped_mins = [1.0] * n_measures
+        ped_maxs = [0.0] * n_measures
         ped_cnts = [0] * n_measures
         for ps in pedals:
             t_p = float(ps.get("time", 0.0))
@@ -1139,12 +1340,49 @@ def engrave_piano_score(
                 ped_sums[m_i] += val
                 if val < ped_mins[m_i]:
                     ped_mins[m_i] = val
+                if val > ped_maxs[m_i]:
+                    ped_maxs[m_i] = val
                 ped_cnts[m_i] += 1
         for m_i in range(n_measures):
-            if ped_cnts[m_i] > 0 and (ped_sums[m_i] / ped_cnts[m_i]) >= 0.45:
-                measure_pedal_active[m_i] = True
-                if ped_mins[m_i] < 0.25:
-                    measure_pedal_rechange[m_i] = True
+            if ped_cnts[m_i] > 0:
+                if ped_maxs[m_i] >= 0.50:
+                    measure_pedal_touched[m_i] = True
+                if show_dynamics and (ped_sums[m_i] / ped_cnts[m_i]) >= 0.45:
+                    measure_pedal_active[m_i] = True
+                    if ped_mins[m_i] < 0.25:
+                        measure_pedal_rechange[m_i] = True
+
+    # Precompute Staff 2 (LH) automatic Bass/Treble clef state with strong hysteresis and 1-bar
+    # anti-flicker so genuinely high passages (e.g. Unravel Bars 1-4, Moonlight 3rd Bar 10+) use
+    # Treble Clef without flickering back and forth on isolated E4/F#4 bars (e.g. River Flows).
+    lh_clefs: List[str] = ["F"] * n_measures
+    cur_lh_clef = "F"
+    lh_ranges: List[Optional[Tuple[int, int]]] = []
+    for m_i in range(n_measures):
+        lh_ps = [p for items in buckets[m_i]["L"].values() for p, _, _, _ in items]
+        lh_ranges.append((min(lh_ps), max(lh_ps)) if lh_ps else None)
+
+    for m_i in range(n_measures):
+        rng = lh_ranges[m_i]
+        if rng is not None:
+            lo_p, hi_p = rng
+            if cur_lh_clef == "F":
+                wants_treble = (lo_p >= 60 and hi_p >= 71) or lo_p >= 67
+                if wants_treble:
+                    # Only switch for a single bar if extreme (>= C5, 4+ ledger lines); otherwise require
+                    # next non-empty bar to also stay above bass range (prevents 1-bar flicker).
+                    extreme_high = hi_p >= 72
+                    next_stays_high = False
+                    for nxt_i in range(m_i + 1, min(n_measures, m_i + 3)):
+                        nr = lh_ranges[nxt_i]
+                        if nr is not None:
+                            next_stays_high = nr[0] >= 57
+                            break
+                    if extreme_high or next_stays_high:
+                        cur_lh_clef = "G"
+            elif cur_lh_clef == "G" and lo_p < 55:
+                cur_lh_clef = "F"
+        lh_clefs[m_i] = cur_lh_clef
 
     # Build clean MusicXML 3.1 Document
     root = ET.Element("score-partwise", {"version": "3.1"})
@@ -1165,10 +1403,13 @@ def engrave_piano_score(
     pedal_down = False
     rh_finger_state: Dict[str, Any] = {"after_rest": True}
     lh_finger_state: Dict[str, Any] = {"after_rest": True}
+    cum_tick = 0
 
     for m_idx in range(n_measures):
         m_num = m_idx + 1
         cur_m_ticks = measure_tick_lengths[m_idx]
+        bar_start_tick = cum_tick
+        cum_tick += cur_m_ticks
         m_attrs: Dict[str, str] = {"number": str(m_num)}
         if pickup_ticks > 0 and m_idx == 0 and pickup_ticks < measure_ticks:
             m_attrs["implicit"] = "yes"
@@ -1214,8 +1455,8 @@ def engrave_piano_score(
             ET.SubElement(clef1, "line").text = "2"
 
             clef2 = ET.SubElement(attrs, "clef", {"number": "2"})
-            ET.SubElement(clef2, "sign").text = "F"
-            ET.SubElement(clef2, "line").text = "4"
+            ET.SubElement(clef2, "sign").text = lh_clefs[0]
+            ET.SubElement(clef2, "line").text = "2" if lh_clefs[0] == "G" else "4"
 
             direction = ET.SubElement(m_el, "direction", {"placement": "above"})
             dtype = ET.SubElement(direction, "direction-type")
@@ -1223,9 +1464,15 @@ def engrave_piano_score(
             ET.SubElement(metro, "beat-unit").text = "quarter"
             ET.SubElement(metro, "per-minute").text = str(int(round(eff_bpm)))
             ET.SubElement(direction, "sound", {"tempo": str(m_bpm)})
-        elif use_rubato or (pickup_ticks > 0 and m_idx == 1):
-            # Exact per-measure tempo sync so Verovio's timemap tracks rubato / pickup alignment
-            ET.SubElement(m_el, "sound", {"tempo": str(m_bpm)})
+        else:
+            if use_rubato or (pickup_ticks > 0 and m_idx == 1):
+                # Exact per-measure tempo sync so Verovio's timemap tracks rubato / pickup alignment
+                ET.SubElement(m_el, "sound", {"tempo": str(m_bpm)})
+            if lh_clefs[m_idx] != lh_clefs[m_idx - 1]:
+                clef_attrs = ET.SubElement(m_el, "attributes")
+                clef2 = ET.SubElement(clef_attrs, "clef", {"number": "2"})
+                ET.SubElement(clef2, "sign").text = lh_clefs[m_idx]
+                ET.SubElement(clef2, "line").text = "2" if lh_clefs[m_idx] == "G" else "4"
 
         if show_chords and measure_note_dicts[m_idx]:
             chord = detect_weighted_chord_label(
@@ -1254,25 +1501,47 @@ def engrave_piano_score(
                 ET.SubElement(dyn_dir, "staff").text = "1"
                 last_dyn = dyn
 
-        # Only apply gentle 8th-grid jitter smoothing on lyrical bars that have NO genuine 16th runs
-        bar_prefer_eighth = False
-        if global_lyrical and divisions == 4 and measure_note_dicts[m_idx]:
+        # Per-measure fractional tick averages for exact rubato odd-grid cleanup
+        rh_fracs = {st: sum(vs) / len(vs) for st, vs in frac_sums[m_idx]["R"].items()}
+        lh_fracs = {st: sum(vs) / len(vs) for st, vs in frac_sums[m_idx]["L"].items()}
+        bar_pedal_lh = measure_pedal_touched[m_idx]
+        bar_pedal_rh = measure_pedal_touched[m_idx] or is_human_timing
+
+        # Per-bar lyrical coarse-grid smoothing ONLY on human bars with zero consecutive fine-grid runs
+        bar_prefer_even = False
+        if is_human_timing and divisions in (4, 8) and measure_note_dicts[m_idx]:
             bar_spq = 60.0 / max(20.0, float(m_bpm))
-            bar_atts: List[float] = []
-            for bn in sorted(measure_note_dicts[m_idx], key=lambda x: float(x["onset"])):
-                bt = float(bn["onset"])
-                if not bar_atts or bt - bar_atts[-1] > 0.035:
-                    bar_atts.append(bt)
-            has_fast_16th_in_bar = any(
-                (bar_atts[k] - bar_atts[k - 1]) < (0.37 * bar_spq) for k in range(1, len(bar_atts))
-            )
-            bar_prefer_eighth = not has_fast_16th_in_bar
+            has_real_fine = False
+            for h_key in ("R", "L"):
+                h_st = sorted(buckets[m_idx][h_key].keys())
+                if any((h_st[k] - h_st[k - 1]) == 1 for k in range(1, len(h_st))):
+                    has_real_fine = True
+                    break
+            if not has_real_fine:
+                bar_atts: List[float] = []
+                min_gap = 0.045 if divisions == 4 else 0.032
+                for bn in sorted(measure_note_dicts[m_idx], key=lambda x: float(x["onset"])):
+                    bt = float(bn["onset"])
+                    if not bar_atts or bt - bar_atts[-1] > min_gap:
+                        bar_atts.append(bt)
+                fine_thresh = (0.35 if divisions == 4 else 0.19) * bar_spq
+                has_fast_in_bar = any(
+                    (bar_atts[k] - bar_atts[k - 1]) < fine_thresh for k in range(1, len(bar_atts))
+                )
+                bar_prefer_even = not has_fast_in_bar
 
         # Staff 1 (Treble / Right Hand) with conditional 2-voice polyphony, beams & chronological accidentals
         rh_clean = clean_hand_events(
-            buckets[m_idx]["R"], cur_m_ticks, divisions, prefer_eighth_grid=bar_prefer_eighth
+            buckets[m_idx]["R"],
+            cur_m_ticks,
+            divisions,
+            prefer_eighth_grid=bar_prefer_even,
+            is_human_timing=is_human_timing,
+            frac_ticks=rh_fracs,
         )
-        rh_v1, rh_v2 = split_polyphonic_voices(rh_clean, cur_m_ticks, divisions)
+        rh_v1, rh_v2 = split_polyphonic_voices(
+            rh_clean, cur_m_ticks, divisions, pedal_active=bar_pedal_rh, staff=1
+        )
         emit_staff_measure_voices(
             m_el,
             rh_v1,
@@ -1289,6 +1558,7 @@ def engrave_piano_score(
             is_minor=is_minor,
             show_fingerings=show_fingerings,
             fingering_state=rh_finger_state,
+            bar_start_tick=bar_start_tick,
         )
 
         # Backup full measure before emitting Staff 2 (Bass / Left Hand)
@@ -1316,9 +1586,16 @@ def engrave_piano_score(
                 pedal_down = False
 
         lh_clean = clean_hand_events(
-            buckets[m_idx]["L"], cur_m_ticks, divisions, prefer_eighth_grid=bar_prefer_eighth
+            buckets[m_idx]["L"],
+            cur_m_ticks,
+            divisions,
+            prefer_eighth_grid=bar_prefer_even,
+            is_human_timing=is_human_timing,
+            frac_ticks=lh_fracs,
         )
-        lh_v1, lh_v2 = split_polyphonic_voices(lh_clean, cur_m_ticks, divisions)
+        lh_v1, lh_v2 = split_polyphonic_voices(
+            lh_clean, cur_m_ticks, divisions, pedal_active=bar_pedal_lh, staff=2
+        )
         emit_staff_measure_voices(
             m_el,
             lh_v1,
@@ -1335,6 +1612,7 @@ def engrave_piano_score(
             is_minor=is_minor,
             show_fingerings=show_fingerings,
             fingering_state=lh_finger_state,
+            bar_start_tick=bar_start_tick,
         )
 
     xml_str = '<?xml version="1.0" encoding="UTF-8"?>\n' + ET.tostring(root, encoding="unicode")

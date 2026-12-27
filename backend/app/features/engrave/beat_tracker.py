@@ -257,6 +257,7 @@ def build_rubato_beat_grid(
     fallback_bpm: float = 110.0,
     source: str = "beat_this",
     pm2s_hint: Optional[str] = None,
+    first_note_sec: Optional[float] = None,
 ) -> Optional[Dict[str, Any]]:
     """Sanitize raw beats/downbeats into a strictly monotonic, MusicXML-safe rubato `beat_grid`.
 
@@ -310,11 +311,15 @@ def build_rubato_beat_grid(
                 anchors.append(anchors[-1] + (gap / n_sub))
         anchors.append(d)
 
-    # Anchor cleanly to 0.0s so Verovio timemap starts at exact 0.000s
+    # Anchor Bar 1 cleanly: never prepend a bogus empty 240-BPM bar for leading recording silence
     if anchors[0] <= 0.38:
-        anchors[0] = 0.0
+        if first_note_sec is None or first_note_sec <= 0.20:
+            anchors[0] = 0.0
+    elif first_note_sec is not None and first_note_sec >= anchors[0] - 0.14:
+        # Pure leading silence before the first real downbeat -> start Bar 1 at the actual downbeat
+        pass
     else:
-        # Prepend 1..k intro measures back to 0.0s so pickup/lead-in notes land in Bar 1 cleanly
+        # Genuine pickup/anacrusis notes exist before anchors[0]
         lead = anchors[0]
         n_lead = max(1, min(4, int(round(lead / median_bar_dur))))
         lead_anchors = [lead * (k / n_lead) for k in range(n_lead)]
@@ -403,6 +408,7 @@ def detect_rubato_beat_grid(
 ) -> Optional[Dict[str, Any]]:
     """High-level entry point: tracks rubato beats via Beat This! (audio) or PM2S ONNX (MIDI)."""
     duration_sec = max((float(n["offset"]) for n in notes), default=4.0)
+    first_note_sec = min((float(n["onset"]) for n in notes), default=0.0) if notes else None
 
     # Gather PM2S meter hint quickly on CPU (<25ms) if meter is auto
     pm2s_res = None
@@ -421,6 +427,7 @@ def detect_rubato_beat_grid(
                 fallback_bpm=fallback_bpm,
                 source="beat_this",
                 pm2s_hint=pm2s_res[2] if pm2s_res else None,
+                first_note_sec=first_note_sec,
             )
             if grid is not None:
                 return grid
@@ -454,6 +461,7 @@ def detect_rubato_beat_grid(
             fallback_bpm=fallback_bpm,
             source="pm2s_midi",
             pm2s_hint=ts_hint,
+            first_note_sec=first_note_sec,
         )
     return None
 

@@ -162,6 +162,7 @@ def _upgrade_song_engraving_if_needed(song: Dict[str, Any]) -> Dict[str, Any]:
     song["notes"] = engraved.notes
     song["note_count"] = len(engraved.notes)
     song["measures"] = engraved.measures
+    song["beat_grid"] = engraved.beat_grid
     song["settings"] = settings
     song["musicxml"] = engraved.musicxml
     song["musicxml_path"] = str(xml_path)
@@ -705,6 +706,7 @@ def apply_pedal_sustain(song_id: str, threshold: float = Query(0.5, ge=0.2, le=0
     song["notes"] = engraved.notes
     song["note_count"] = len(engraved.notes)
     song["measures"] = engraved.measures
+    song["beat_grid"] = engraved.beat_grid
     song["settings"] = settings
     song["musicxml_path"] = str(xml_path)
     db.save_song(song)
