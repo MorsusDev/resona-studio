@@ -12,7 +12,7 @@ from pydantic import BaseModel
 from app.core import db
 from app.core.config import SCORES_DIR
 from app.features.engrave.beat_tracker import build_tapped_beat_grid, detect_rubato_beat_grid
-from app.features.engrave.service import engrave_piano_score
+from app.features.engrave.service import ENGRAVER_VERSION, engrave_piano_score
 from app.features.library.starter_pack import install_starter_repertoire
 from app.features.practice.dtw_review import compare_take_against_reference
 
@@ -118,6 +118,57 @@ class CreateBlankSongRequest(BaseModel):
     bars: int = 16
 
 
+def _upgrade_song_engraving_if_needed(song: Dict[str, Any]) -> Dict[str, Any]:
+    """Auto-upgrade cached Resona-engraved MusicXML from older engraver versions (e.g. missing accidentals).
+
+    Never touches lossless external imports (`musicxml_import`, `omr_scan`) or blank sheets.
+    """
+    settings = dict(song.get("settings") or {})
+    source = str(settings.get("source") or "")
+    if source in ("musicxml_import", "omr_scan", "blank"):
+        return song
+    if int(settings.get("engraver_version", 1)) >= ENGRAVER_VERSION:
+        return song
+    notes = song.get("notes") or []
+    if not notes:
+        return song
+
+    key_locked = bool(settings.get("key_locked")) or source == "starter-pack"
+    use_bg = song.get("beat_grid") if settings.get("rubato_beat_track") else None
+    engraved = engrave_piano_score(
+        notes,
+        title=song["title"],
+        bpm=None if use_bg else song.get("bpm"),
+        key_signature=song.get("key_signature") if key_locked else None,
+        time_signature=song.get("time_signature") or "auto",
+        quantize_grid=int(settings.get("quantize_grid", 4)),
+        split_point=int(settings.get("split_point", 60)),
+        show_chords=bool(settings.get("show_chords", True)),
+        show_fingerings=bool(settings.get("show_fingerings", True)),
+        show_dynamics=bool(settings.get("show_dynamics", True)),
+        hand_size=str(settings.get("hand_size", "M")),
+        pedals=song.get("pedals", []),
+        preserve_manual_hands=True,
+        beat_grid=use_bg,
+        skip_hand_split=True,
+    )
+    xml_path = Path(song["musicxml_path"]) if song.get("musicxml_path") else (SCORES_DIR / f"{song['id']}.musicxml")
+    xml_path.write_text(engraved.musicxml, encoding="utf-8")
+
+    settings["engraver_version"] = ENGRAVER_VERSION
+    song["bpm"] = engraved.bpm
+    song["key_signature"] = engraved.key_signature
+    song["time_signature"] = engraved.time_signature
+    song["notes"] = engraved.notes
+    song["note_count"] = len(engraved.notes)
+    song["measures"] = engraved.measures
+    song["settings"] = settings
+    song["musicxml"] = engraved.musicxml
+    song["musicxml_path"] = str(xml_path)
+    db.save_song(song)
+    return song
+
+
 @router.get("")
 def get_songs() -> List[Dict[str, Any]]:
     return db.list_songs()
@@ -128,6 +179,7 @@ def get_song_detail(song_id: str) -> Dict[str, Any]:
     song = db.get_song(song_id)
     if song is None:
         raise HTTPException(status_code=404, detail="Song not found")
+    song = _upgrade_song_engraving_if_needed(song)
     # Strip internal filesystem paths from client response
     song.pop("audio_path", None)
     song.pop("piano_stem_path", None)
@@ -183,8 +235,11 @@ def update_song_notes(song_id: str, payload: UpdateNotesRequest) -> Dict[str, An
         )
         xml_path = Path(song["musicxml_path"]) if song.get("musicxml_path") else (SCORES_DIR / f"{song_id}.musicxml")
         xml_path.write_text(engraved.musicxml, encoding="utf-8")
+        settings = dict(settings)
+        settings["engraver_version"] = ENGRAVER_VERSION
         song["notes"] = engraved.notes
         song["measures"] = engraved.measures
+        song["settings"] = settings
         song["musicxml"] = engraved.musicxml
         song["musicxml_path"] = str(xml_path)
     else:
@@ -249,6 +304,8 @@ def re_engrave_song(song_id: str, payload: ReEngraveRequest) -> Dict[str, Any]:
             "hand_size": payload.hand_size,
             "rubato_beat_track": bool(engraved.beat_grid is not None),
             "beat_source": engraved.beat_grid["source"] if engraved.beat_grid else "constant",
+            "key_locked": bool(payload.key_signature and payload.key_signature.lower() != "auto"),
+            "engraver_version": ENGRAVER_VERSION,
         }
     )
     song["title"] = new_title
@@ -410,6 +467,7 @@ def apply_tapped_beat_grid(song_id: str, payload: TapBeatGridRequest) -> Dict[st
 
     settings["rubato_beat_track"] = True
     settings["beat_source"] = "user_tap"
+    settings["engraver_version"] = ENGRAVER_VERSION
     song["bpm"] = engraved.bpm
     song["time_signature"] = engraved.time_signature
     song["notes"] = engraved.notes
@@ -487,6 +545,7 @@ def create_midi_take(payload: CreateMidiTakeRequest) -> Dict[str, Any]:
             "show_dynamics": True,
             "hand_size": "M",
             "source": "midi-take",
+            "engraver_version": ENGRAVER_VERSION,
         },
         "notes": engraved.notes,
         "pedals": [],
@@ -622,6 +681,7 @@ def apply_pedal_sustain(song_id: str, threshold: float = Query(0.5, ge=0.2, le=0
 
     settings = dict(song.get("settings") or {})
     settings["extend_pedal"] = True
+    settings["engraver_version"] = ENGRAVER_VERSION
 
     engraved = engrave_piano_score(
         extended,

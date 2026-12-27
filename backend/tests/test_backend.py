@@ -784,3 +784,315 @@ def test_ensure_decodable_audio_normalizes_mp3_via_ffmpeg(tmp_path: Path, monkey
     assert out.suffix == ".flac"
     assert out.exists()
     assert not fake_mp3.exists()
+
+
+def test_engraver_accidentals_24_keys_and_polyphony_accuracy() -> None:
+    """Every printed note across all 24 keys must visually read to its exact MIDI pitch."""
+    from app.features.engrave.notation import (
+        _ALTER_TO_ACCIDENTAL,
+        build_key_spelling,
+        key_signature_alters,
+        midi_to_step_alter_octave,
+    )
+    from app.features.engrave.service import _MAJOR_KEYS, _MINOR_KEYS
+
+    nat_pc = {"C": 0, "D": 2, "E": 4, "F": 5, "G": 7, "A": 9, "B": 11}
+    acc_to_alt = {v: k for k, v in _ALTER_TO_ACCIDENTAL.items()}
+
+    # 1. All 24 keys round-trip MIDI pitches 21..108 identically (including E#, B#, Cb wraps)
+    for key_name, fifths, _ in _MAJOR_KEYS + _MINOR_KEYS:
+        is_min = "Minor" in key_name
+        sp = build_key_spelling(fifths, is_minor=is_min)
+        ka = key_signature_alters(fifths)
+        for mp in range(21, 109):
+            step, alter, octv = midi_to_step_alter_octave(mp, sp)
+            assert (octv + 1) * 12 + nat_pc[step] + alter == mp
+        for step, alter in ka.items():
+            assert sp[(nat_pc[step] + alter) % 12] == (step, alter)
+
+    # 2. A Major key signature (F#, C#, G#) with F natural + C natural + F# sharp + F natural cancellation
+    notes = [
+        {"id": "n0", "pitch": 65, "onset": 0.0, "offset": 0.5, "velocity": 80, "hand": "R"},  # F4 natural
+        {"id": "n1", "pitch": 66, "onset": 0.5, "offset": 1.0, "velocity": 80, "hand": "R"},  # F#4 sharp
+        {"id": "n2", "pitch": 65, "onset": 1.0, "offset": 1.5, "velocity": 80, "hand": "R"},  # F4 natural again
+        {"id": "n3", "pitch": 60, "onset": 1.5, "offset": 2.0, "velocity": 80, "hand": "R"},  # C4 natural
+        {"id": "n4", "pitch": 41, "onset": 0.0, "offset": 1.0, "velocity": 75, "hand": "L"},  # F2 natural (bass)
+        {"id": "n5", "pitch": 48, "onset": 0.0, "offset": 1.0, "velocity": 75, "hand": "L"},  # C3 natural (bass)
+    ]
+    eng = engrave_piano_score(
+        notes, title="Accidental Test", bpm=120.0, key_signature="A Major", time_signature="4/4", skip_hand_split=True
+    )
+    root = ET.fromstring(eng.musicxml)
+    fifths = int(root.findtext(".//key/fifths") or "0")
+    assert fifths == 3
+    key_alters = key_signature_alters(fifths)
+
+    # Verify visual reading matches sounding <alter> on every single note and <accidental> precedes <staff>
+    m_el = root.find(".//measure")
+    assert m_el is not None
+    staff_state: dict[int, dict[tuple[str, int], int]] = {1: {}, 2: {}}
+    printed_accs: list[tuple[int, str, str]] = []
+    for n_el in m_el.findall("note"):
+        p_el = n_el.find("pitch")
+        if p_el is None:
+            continue
+        tags = [c.tag for c in list(n_el)]
+        if "accidental" in tags:
+            assert tags.index("type") < tags.index("accidental") < tags.index("staff")
+        st = int(n_el.findtext("staff") or "1")
+        step = p_el.findtext("step") or "C"
+        alter = int(p_el.findtext("alter") or "0")
+        octv = int(p_el.findtext("octave") or "4")
+        acc_txt = n_el.findtext("accidental")
+        if acc_txt is not None:
+            vis_alt = acc_to_alt[acc_txt]
+            staff_state[st][(step, octv)] = vis_alt
+            printed_accs.append((st, f"{step}{octv}", acc_txt))
+        else:
+            vis_alt = staff_state[st].get((step, octv), key_alters[step])
+        assert vis_alt == alter
+
+    assert (1, "F4", "natural") in printed_accs
+    assert (1, "F4", "sharp") in printed_accs
+    assert (1, "C4", "natural") in printed_accs
+    assert (2, "F2", "natural") in printed_accs
+    assert (2, "C3", "natural") in printed_accs
+
+
+def test_opening_aware_key_detection_and_cluster_barline_alignment() -> None:
+    """Modulating A Minor -> A Major piece must detect A Minor; chord straddling barline stays unified."""
+    from app.features.engrave.service import detect_key_signature
+
+    notes = []
+    idx = 0
+    # First 40s: clear A minor (A-C-E, D-F-A, E-G#-B)
+    am_chords = [(45, 60, 64, 69), (50, 62, 65, 69), (52, 64, 68, 71), (45, 60, 64, 69)]
+    for bar in range(40):
+        t = bar * 1.0
+        for p in am_chords[bar % 4]:
+            notes.append({"id": f"a_{idx}", "pitch": p, "onset": t, "offset": t + 0.9, "velocity": 80})
+            idx += 1
+    # Next 80s: loud A major Trio + Coda (A-C#-E, D-F#-A, E-G#-B)
+    amaj_chords = [(45, 61, 64, 69), (50, 62, 66, 69), (52, 64, 68, 71), (45, 61, 64, 69)]
+    for bar in range(80):
+        t = 40.0 + bar * 1.0
+        for p in amaj_chords[bar % 4]:
+            notes.append({"id": f"m_{idx}", "pitch": p, "onset": t, "offset": t + 0.9, "velocity": 96})
+            idx += 1
+
+    key_name, fifths, _ = detect_key_signature(notes)
+    assert key_name == "A Minor"
+    assert fifths == 0
+
+    # Downbeat chord struck over 16ms straddling barline at t=2.000s (120 BPM, 4/4) must not split across bars
+    bar_notes = [
+        {"id": "b0", "pitch": 45, "onset": 0.0, "offset": 1.8, "velocity": 78, "hand": "L"},
+        {"id": "b1", "pitch": 69, "onset": 0.0, "offset": 1.8, "velocity": 82, "hand": "R"},
+        {"id": "c0", "pitch": 38, "onset": 1.988, "offset": 2.95, "velocity": 80, "hand": "L"},
+        {"id": "c1", "pitch": 45, "onset": 1.994, "offset": 2.95, "velocity": 80, "hand": "L"},
+        {"id": "c2", "pitch": 65, "onset": 2.004, "offset": 2.95, "velocity": 85, "hand": "R"},
+    ]
+    eng = engrave_piano_score(
+        bar_notes, title="Cluster Snap", bpm=120.0, key_signature="A Minor", time_signature="4/4", skip_hand_split=True
+    )
+    root = ET.fromstring(eng.musicxml)
+    measures = root.findall(".//measure")
+    assert len(measures) >= 2
+    m2_steps = [n.findtext("pitch/step") for n in measures[1].findall("note") if n.find("pitch") is not None]
+    assert "D" in m2_steps and "A" in m2_steps and "F" in m2_steps
+
+
+def test_legacy_song_auto_upgrade_preserves_musicxml_imports(tmp_path: Path, monkeypatch) -> None:
+    """Opening an older v1 Resona-engraved song auto-upgrades accidentals; MusicXML imports remain verbatim."""
+    monkeypatch.setenv("RESONA_STUDIO_DATA_DIR", str(tmp_path))
+    import importlib
+    import time
+    import app.core.config as cfg_mod
+    import app.core.db as db_mod
+    import app.features.transcribe.router as tr_mod
+    import app.features.library.router as lib_mod
+    import app.main as main_mod
+
+    importlib.reload(cfg_mod)
+    importlib.reload(db_mod)
+    importlib.reload(tr_mod)
+    importlib.reload(lib_mod)
+    importlib.reload(main_mod)
+
+    with TestClient(main_mod.app) as client:
+        # Save a simulated legacy v1 song with stale accidental-less XML
+        legacy_xml = "<score-partwise version=\"3.1\"><part-list><score-part id=\"P1\"><part-name>Piano</part-name></score-part></part-list><part id=\"P1\"><measure number=\"1\"/></part></score-partwise>"
+        legacy_path = cfg_mod.SCORES_DIR / "legacy01.musicxml"
+        legacy_path.write_text(legacy_xml, encoding="utf-8")
+        db_mod.save_song(
+            {
+                "id": "legacy01",
+                "title": "Legacy Song",
+                "created_at": time.time(),
+                "duration_sec": 2.0,
+                "bpm": 120.0,
+                "key_signature": "A Major",
+                "time_signature": "4/4",
+                "note_count": 3,
+                "has_audio": False,
+                "settings": {"quantize_grid": 4, "show_chords": True},
+                "notes": [
+                    {"id": "n0", "pitch": 45, "onset": 0.0, "offset": 1.0, "velocity": 80, "hand": "L"},
+                    {"id": "n1", "pitch": 60, "onset": 0.0, "offset": 1.0, "velocity": 84, "hand": "R"},
+                    {"id": "n2", "pitch": 68, "onset": 1.0, "offset": 2.0, "velocity": 84, "hand": "R"},
+                ],
+                "pedals": [],
+                "measures": [{"number": 1, "start_sec": 0.0, "end_sec": 2.0, "bpm": 120.0}],
+                "waveform": [0.5] * 10,
+                "musicxml_path": str(legacy_path),
+            }
+        )
+
+        # Fetching detail upgrades it to ENGRAVER_VERSION with proper <accidental> tags
+        r_leg = client.get("/api/songs/legacy01")
+        assert r_leg.status_code == 200
+        upgraded = r_leg.json()
+        assert upgraded["settings"]["engraver_version"] >= 2
+        assert "<accidental>" in upgraded["musicxml"]
+
+        # Save a verbatim MusicXML import without engraver_version and ensure it is NEVER rewritten
+        verbatim_xml = legacy_xml.replace("Piano", "Verbatim Publisher")
+        verb_path = cfg_mod.SCORES_DIR / "import01.musicxml"
+        verb_path.write_text(verbatim_xml, encoding="utf-8")
+        db_mod.save_song(
+            {
+                "id": "import01",
+                "title": "Publisher Score",
+                "created_at": time.time(),
+                "duration_sec": 2.0,
+                "bpm": 120.0,
+                "key_signature": "C Major",
+                "time_signature": "4/4",
+                "note_count": 1,
+                "has_audio": False,
+                "settings": {"source": "musicxml_import"},
+                "notes": [{"id": "n0", "pitch": 60, "onset": 0.0, "offset": 1.0, "velocity": 80, "hand": "R"}],
+                "pedals": [],
+                "measures": [{"number": 1, "start_sec": 0.0, "end_sec": 2.0, "bpm": 120.0}],
+                "waveform": [0.5] * 10,
+                "musicxml_path": str(verb_path),
+            }
+        )
+        r_imp = client.get("/api/songs/import01")
+        assert r_imp.status_code == 200
+        assert "Verbatim Publisher" in r_imp.json()["musicxml"]
+
+
+def test_meter_aware_easy_beginner_arranger_and_exports(tmp_path: Path, monkeypatch) -> None:
+    """Verify 3/4 waltz & 4/4 meter-aware Easy/Beginner arrangements and MIDI/MusicXML export endpoints."""
+    from app.features.engrave.arranger import simplify_song_arrangement
+
+    # Build a 4-bar 3/4 waltz (120 BPM -> 0.5s/beat, 1.5s/bar) with wide bass (A1=33) + upper chord
+    waltz_measures = [
+        {"number": i + 1, "start_sec": i * 1.5, "end_sec": (i + 1) * 1.5, "bpm": 120.0} for i in range(4)
+    ]
+    waltz_notes = []
+    chords = [
+        (33, (57, 60, 64), 76),  # Am (A1 bass + A3-C4-E4 + E5 melody)
+        (38, (57, 62, 65), 77),  # Dm
+        (43, (59, 62, 67), 74),  # G
+        (48, (55, 60, 64), 72),  # C
+    ]
+    idx = 0
+    for b, (bass, mid, mel) in enumerate(chords):
+        t0 = b * 1.5
+        waltz_notes.append({"id": f"w{idx}", "pitch": bass, "onset": t0, "offset": t0 + 0.45, "velocity": 78, "hand": "L"})
+        idx += 1
+        for beat in (1, 2):
+            for p in mid:
+                waltz_notes.append({"id": f"w{idx}", "pitch": p, "onset": t0 + beat * 0.5, "offset": t0 + beat * 0.5 + 0.4, "velocity": 68, "hand": "L"})
+                idx += 1
+        # Dense RH ornament cluster + melody
+        for sub in range(6):
+            waltz_notes.append({"id": f"w{idx}", "pitch": mel + (sub % 2), "onset": t0 + sub * 0.25, "offset": t0 + sub * 0.25 + 0.2, "velocity": 86, "hand": "R"})
+            idx += 1
+
+    easy_notes, eff_k = simplify_song_arrangement(
+        waltz_notes, waltz_measures, mode="block_chords", time_signature="3/4", key_signature="A Minor"
+    )
+    assert eff_k == "A Minor"
+    easy_lh = [n for n in easy_notes if n["hand"] == "L"]
+    assert len(easy_lh) > 0
+    # In 3/4 waltz, LH beats must fall cleanly on beats 1, 2, 3 (0.0, 0.5, 1.0 mod 1.5) — NEVER beat 2.5 (0.75)!
+    for n in easy_lh:
+        rel = n["onset"] % 1.5
+        assert min(abs(rel - 0.0), abs(rel - 0.5), abs(rel - 1.0), abs(rel - 1.5)) < 0.03, f"Off-beat 3/4 LH onset: {n}"
+    # Chord tones on beat 2 must NEVER be muddy below C3 (48) and must stay below RH melody (<= 70)
+    beat2_lh = [n["pitch"] for n in easy_lh if abs((n["onset"] % 1.5) - 0.5) < 0.03]
+    assert len(beat2_lh) >= 8  # Voice-led triads preserved even when bar bass was A1 (33)!
+    assert min(beat2_lh) >= 48
+    assert max(beat2_lh) <= 70
+
+    beg_notes, _ = simplify_song_arrangement(
+        waltz_notes, waltz_measures, mode="simple_bass", time_signature="3/4", key_signature="A Minor"
+    )
+    beg_lh = [n for n in beg_notes if n["hand"] == "L"]
+    assert len(beg_lh) == 4  # Exactly 1 smooth sustained root bass note per bar in 3/4 Beginner mode
+    assert len(beg_notes) < len(easy_notes) < len(waltz_notes)
+
+    # End-to-end API export check for Easy & Beginner MIDI + MusicXML
+    monkeypatch.setenv("RESONA_STUDIO_DATA_DIR", str(tmp_path))
+    import importlib
+    import time
+    import app.core.config as cfg_mod
+    import app.core.db as db_mod
+    import app.features.export.router as exp_mod
+    import app.main as main_mod
+
+    importlib.reload(cfg_mod)
+    importlib.reload(db_mod)
+    importlib.reload(exp_mod)
+    importlib.reload(main_mod)
+
+    with TestClient(main_mod.app) as client:
+        eng = engrave_piano_score(
+            waltz_notes, title="Waltz Export", bpm=120.0, key_signature="A Minor", time_signature="3/4", skip_hand_split=True
+        )
+        xml_p = cfg_mod.SCORES_DIR / "waltz01.musicxml"
+        xml_p.write_text(eng.musicxml, encoding="utf-8")
+        db_mod.save_song(
+            {
+                "id": "waltz01",
+                "title": "Waltz Export",
+                "created_at": time.time(),
+                "duration_sec": 6.0,
+                "bpm": 120.0,
+                "key_signature": "A Minor",
+                "time_signature": "3/4",
+                "note_count": len(waltz_notes),
+                "has_audio": False,
+                "settings": {"quantize_grid": 4, "show_chords": True, "engraver_version": 2},
+                "notes": waltz_notes,
+                "pedals": [],
+                "measures": waltz_measures,
+                "waveform": [0.5] * 20,
+                "musicxml_path": str(xml_p),
+            }
+        )
+
+        r_orig = client.get("/api/songs/waltz01/export/midi?arrangement=original")
+        r_easy = client.get("/api/songs/waltz01/export/midi?arrangement=block_chords")
+        r_beg = client.get("/api/songs/waltz01/export/midi?arrangement=simple_bass")
+        assert r_orig.status_code == 200 and r_orig.content[:4] == b"MThd"
+        assert r_easy.status_code == 200 and r_easy.content[:4] == b"MThd"
+        assert r_beg.status_code == 200 and r_beg.content[:4] == b"MThd"
+        assert "_easy.mid" in r_easy.headers["content-disposition"]
+        assert "_beginner.mid" in r_beg.headers["content-disposition"]
+
+        pm_orig = pretty_midi.PrettyMIDI(io.BytesIO(r_orig.content))
+        pm_easy = pretty_midi.PrettyMIDI(io.BytesIO(r_easy.content))
+        pm_beg = pretty_midi.PrettyMIDI(io.BytesIO(r_beg.content))
+        n_orig = sum(len(inst.notes) for inst in pm_orig.instruments)
+        n_easy = sum(len(inst.notes) for inst in pm_easy.instruments)
+        n_beg = sum(len(inst.notes) for inst in pm_beg.instruments)
+        assert n_beg < n_easy < n_orig
+
+        r_xml_easy = client.get("/api/songs/waltz01/export/musicxml?arrangement=block_chords")
+        assert r_xml_easy.status_code == 200
+        assert "_easy.musicxml" in r_xml_easy.headers["content-disposition"]
+        assert b"<score-partwise" in r_xml_easy.content

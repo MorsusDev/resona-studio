@@ -200,9 +200,15 @@ input[type="range"].studio-slider::-webkit-slider-thumb:hover {
   stroke: #48b884 !important;
 }
 
-/* Print-clean multi-page sheet music PDF export */
+.print-only-sheet {
+  display: none;
+}
+
+/* Print-clean multi-page portrait sheet music PDF export (zero margin suppresses browser URL/date stamps;
+   Verovio's own 10–14mm SVG page margins provide clean printable margins on both A4 and US Letter) */
 @page {
-  margin: 10mm;
+  size: portrait;
+  margin: 0;
 }
 
 @media print {
@@ -232,31 +238,92 @@ input[type="range"].studio-slider::-webkit-slider-thumb:hover {
   .no-print {
     display: none !important;
   }
-  .verovio-stage .vrv-page {
+  /* Hide widescreen screen-layout stage whenever the portrait print stage is populated */
+  .verovio-stage:has(+ .print-only-sheet:not(:empty)) {
+    display: none !important;
+  }
+  .print-only-sheet:not(:empty) {
+    display: block !important;
+    width: 100% !important;
+    background: #ffffff !important;
+  }
+  .print-only-sheet .vrv-page {
     content-visibility: visible !important;
     contain: none !important;
     contain-intrinsic-size: none !important;
-    margin: 0 !important;
+    display: flex !important;
+    flex-direction: column !important;
+    align-items: center !important;
+    justify-content: space-between !important;
+    width: 100% !important;
+    height: 100vh !important;
+    max-height: 100vh !important;
+    overflow: hidden !important;
+    margin: 0 auto !important;
     break-inside: avoid !important;
     page-break-inside: avoid !important;
     break-after: page !important;
     page-break-after: always !important;
   }
+  .verovio-stage .vrv-page {
+    content-visibility: visible !important;
+    contain: none !important;
+    contain-intrinsic-size: none !important;
+    width: 100% !important;
+    margin: 0 auto !important;
+    break-inside: avoid !important;
+    page-break-inside: avoid !important;
+    break-after: page !important;
+    page-break-after: always !important;
+  }
+  .print-only-sheet .vrv-page:last-child,
   .verovio-stage .vrv-page:last-child {
     break-after: auto !important;
     page-break-after: auto !important;
   }
-  .verovio-stage svg {
-    width: 100% !important;
-    height: auto !important;
-    max-height: 265mm !important;
+  .print-only-sheet .print-title-banner {
+    flex: none !important;
+    text-align: center;
+    font-family: Georgia, "Times New Roman", serif;
+    font-size: 13pt;
+    font-weight: 600;
+    line-height: 1.25;
+    color: #111111 !important;
+    padding: 7mm 14mm 0 14mm;
+    overflow-wrap: break-word;
   }
-  /* Always print Night Dark paper as crisp black archival ink on white paper */
-  .vrv-dark-paper svg {
+  .print-only-sheet .print-page-num {
+    flex: none !important;
+    text-align: center;
+    font-family: Georgia, "Times New Roman", serif;
+    font-size: 9pt;
+    color: #555555 !important;
+    padding: 0 0 5mm 0;
+  }
+  .print-only-sheet svg {
+    display: block !important;
+    flex: 1 1 0% !important;
+    min-height: 0 !important;
+    width: 100% !important;
+    height: 100% !important;
     color: #111111 !important;
     fill: #111111 !important;
     stroke: #111111 !important;
+    shape-rendering: geometricPrecision;
+    text-rendering: geometricPrecision;
   }
+  .verovio-stage svg {
+    display: block !important;
+    width: 100% !important;
+    height: auto !important;
+    max-height: 94vh !important;
+    color: #111111 !important;
+    fill: #111111 !important;
+    stroke: #111111 !important;
+    shape-rendering: geometricPrecision;
+    text-rendering: geometricPrecision;
+  }
+  .print-only-sheet svg g.fing text,
   .vrv-dark-paper svg g.fing text {
     fill: #444444 !important;
   }

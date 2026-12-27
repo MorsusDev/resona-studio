@@ -12,7 +12,7 @@ from typing import Any, Dict, List, Tuple
 
 from app.core import db
 from app.core.config import SCORES_DIR
-from app.features.engrave.service import engrave_piano_score
+from app.features.engrave.service import ENGRAVER_VERSION, engrave_piano_score
 
 
 def _mk_note(idx: int, pitch: int, onset: float, dur: float, vel: int, hand: str) -> Dict[str, Any]:
@@ -257,6 +257,8 @@ def install_starter_repertoire() -> List[Dict[str, Any]]:
                 "show_dynamics": True,
                 "hand_size": "M",
                 "source": "starter-pack",
+                "key_locked": True,
+                "engraver_version": ENGRAVER_VERSION,
             },
             "notes": engraved.notes,
             "pedals": [],

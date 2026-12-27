@@ -33,6 +33,16 @@ export const TransportBar: React.FC = () => {
   const timeRef = useRef<HTMLSpanElement>(null);
   const inDesktop = isTauriDesktop();
   const [isMaximized, setIsMaximized] = useState(false);
+  const [exportNotice, setExportNotice] = useState<{ text: string; isError?: boolean } | null>(null);
+  const exportNoticeTimer = useRef<number | null>(null);
+
+  const showExportNotice = (text: string, isError = false) => {
+    if (exportNoticeTimer.current !== null) window.clearTimeout(exportNoticeTimer.current);
+    setExportNotice({ text, isError });
+    exportNoticeTimer.current = window.setTimeout(() => setExportNotice(null), isError ? 5000 : 3200);
+  };
+
+  const arrangementMode = useStudioStore((s) => s.arrangementMode);
 
   const currentSong = useStudioStore((s) => s.currentSong);
   const isPlaying = useStudioStore((s) => s.isPlaying);
@@ -295,6 +305,19 @@ export const TransportBar: React.FC = () => {
           ))}
         </div>
 
+        {exportNotice && (
+          <div
+            className={`hidden xl:flex items-center h-[30px] px-2.5 rounded-md text-[12px] border max-w-[240px] truncate ${
+              exportNotice.isError
+                ? "bg-rose-500/15 border-rose-500/35 text-rose-300"
+                : "bg-[#48b884]/12 border-[#48b884]/35 text-[#68c99a]"
+            }`}
+            title={exportNotice.text}
+          >
+            {exportNotice.text}
+          </div>
+        )}
+
         <StudioMenu
           disabled={!currentSong}
           trigger={
@@ -308,52 +331,110 @@ export const TransportBar: React.FC = () => {
           }
           items={
             currentSong
-              ? [
-                  {
-                    label: "Falling-Notes Video (1080p60)",
-                    shortcut: ".mp4",
-                    onClick: () => setExportModal("mp4"),
-                  },
-                  {
-                    label: "Studio Piano Audio",
-                    shortcut: ".wav",
-                    onClick: () => setExportModal("wav"),
-                  },
-                  {
-                    label: "MIDI File (RH + LH + Pedals)",
-                    shortcut: ".mid",
-                    onClick: () => {
-                      const slug =
-                        (currentSong.title || "resona_piano")
-                          .replace(/[^A-Za-z0-9._-]+/g, "_")
-                          .replace(/^_+|_+$/g, "") || "resona_piano";
-                      void api.downloadExportFile(api.midiExportUrl(currentSong.id), `${slug}.mid`);
+              ? (() => {
+                  const slug =
+                    (currentSong.title || "resona_piano")
+                      .replace(/[^A-Za-z0-9._-]+/g, "_")
+                      .replace(/^_+|_+$/g, "") || "resona_piano";
+                  const runExport = (
+                    url: string,
+                    fallbackName: string,
+                    filterName: string,
+                    ext: string
+                  ) => {
+                    void api
+                      .downloadExportFile(url, fallbackName, filterName, ext)
+                      .then((res) => {
+                        if (res.saved) {
+                          const base = (res.path || fallbackName).split(/[\\/]/).pop() || fallbackName;
+                          showExportNotice(`Saved ${base}`);
+                        }
+                      })
+                      .catch((err) => {
+                        showExportNotice(err instanceof Error ? err.message : "Export failed", true);
+                      });
+                  };
+                  const xmlLabel =
+                    arrangementMode === "block_chords"
+                      ? "MusicXML — Easy (Chords)"
+                      : arrangementMode === "simple_bass"
+                        ? "MusicXML — Beginner (Bass)"
+                        : "MusicXML (MuseScore / Dorico)";
+                  const xmlSuffix =
+                    arrangementMode === "block_chords"
+                      ? "_easy"
+                      : arrangementMode === "simple_bass"
+                        ? "_beginner"
+                        : "";
+                  return [
+                    {
+                      label: "Falling-Notes Video (1080p60)",
+                      shortcut: ".mp4",
+                      onClick: () => setExportModal("mp4"),
                     },
-                  },
-                  {
-                    label: "MusicXML (MuseScore / Dorico)",
-                    shortcut: ".musicxml",
-                    onClick: () => {
-                      const slug =
-                        (currentSong.title || "resona_piano")
-                          .replace(/[^A-Za-z0-9._-]+/g, "_")
-                          .replace(/^_+|_+$/g, "") || "resona_piano";
-                      void api.downloadExportFile(api.xmlExportUrl(currentSong.id), `${slug}.musicxml`);
+                    {
+                      label: "Studio Piano Audio",
+                      shortcut: ".wav",
+                      onClick: () => setExportModal("wav"),
                     },
-                  },
-                  {
-                    label: "Print / Save Sheet PDF",
-                    shortcut: "Ctrl+P",
-                    onClick: () => {
-                      if (layout === "waterfall") {
-                        setLayout("sheet");
-                        window.setTimeout(() => window.print(), 350);
-                      } else {
-                        window.print();
-                      }
+                    {
+                      label: "MIDI — Original (RH + LH + Pedals)",
+                      shortcut: ".mid",
+                      onClick: () =>
+                        runExport(
+                          api.midiExportUrl(currentSong.id, { arrangement: "original" }),
+                          `${slug}.mid`,
+                          "MIDI File",
+                          "mid"
+                        ),
                     },
-                  },
-                ]
+                    {
+                      label: "MIDI — Easy (Chords)",
+                      shortcut: ".mid",
+                      onClick: () =>
+                        runExport(
+                          api.midiExportUrl(currentSong.id, { arrangement: "block_chords" }),
+                          `${slug}_easy.mid`,
+                          "MIDI File",
+                          "mid"
+                        ),
+                    },
+                    {
+                      label: "MIDI — Beginner (Bass)",
+                      shortcut: ".mid",
+                      onClick: () =>
+                        runExport(
+                          api.midiExportUrl(currentSong.id, { arrangement: "simple_bass" }),
+                          `${slug}_beginner.mid`,
+                          "MIDI File",
+                          "mid"
+                        ),
+                    },
+                    {
+                      label: xmlLabel,
+                      shortcut: ".musicxml",
+                      onClick: () =>
+                        runExport(
+                          api.xmlExportUrl(currentSong.id, { arrangement: arrangementMode }),
+                          `${slug}${xmlSuffix}.musicxml`,
+                          "MusicXML Score",
+                          "musicxml"
+                        ),
+                    },
+                    {
+                      label: "Print / Save Sheet PDF",
+                      shortcut: "Ctrl+P",
+                      onClick: () => {
+                        if (layout === "waterfall") {
+                          setLayout("sheet");
+                          window.setTimeout(() => window.dispatchEvent(new Event("resona:print-sheet")), 350);
+                        } else {
+                          window.dispatchEvent(new Event("resona:print-sheet"));
+                        }
+                      },
+                    },
+                  ];
+                })()
               : []
           }
         />

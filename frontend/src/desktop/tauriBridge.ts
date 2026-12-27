@@ -268,6 +268,33 @@ export async function testWledStrip(): Promise<void> {
   await invoke("test_wled_strip");
 }
 
+export interface SaveExportResult {
+  saved: boolean;
+  cancelled: boolean;
+  path: string | null;
+}
+
+/**
+ * Open the native OS Save As dialog in Tauri v2 (macOS WKWebView & Windows WebView2)
+ * and stream raw binary bytes directly to disk with zero JSON/base64 overhead.
+ */
+export async function saveExportBytesNative(
+  bytes: Uint8Array,
+  filename: string,
+  filterName = "Export File",
+  extension = ""
+): Promise<SaveExportResult | null> {
+  if (!isTauriDesktop()) return null;
+  const { invoke } = await import("@tauri-apps/api/core");
+  return await invoke<SaveExportResult>("save_export_file", bytes, {
+    headers: {
+      "x-export-filename": encodeURIComponent(filename),
+      "x-export-filter-name": encodeURIComponent(filterName),
+      "x-export-ext": extension.replace(/^\.+/, ""),
+    },
+  });
+}
+
 export async function desktopMinimize(): Promise<void> {
   if (!isTauriDesktop()) return;
   const { getCurrentWindow } = await import("@tauri-apps/api/window");

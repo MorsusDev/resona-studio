@@ -56,9 +56,9 @@ export const CommandPalette: React.FC = () => {
       run: () => {
         if (st.layout === "waterfall") {
           st.setLayout("sheet");
-          window.setTimeout(() => window.print(), 350);
+          window.setTimeout(() => window.dispatchEvent(new Event("resona:print-sheet")), 350);
         } else {
-          window.print();
+          window.dispatchEvent(new Event("resona:print-sheet"));
         }
       },
     },

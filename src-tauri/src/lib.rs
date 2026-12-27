@@ -160,10 +160,115 @@ fn test_wled_strip(wled_state: State<'_, WledState>) -> Result<(), String> {
     wled_state.test_strip()
 }
 
+#[derive(serde::Serialize)]
+struct SaveExportResult {
+    saved: bool,
+    cancelled: bool,
+    path: Option<String>,
+}
+
+fn decode_header_component(raw: &str) -> String {
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let Ok(hex_str) = std::str::from_utf8(&bytes[i + 1..i + 3]) {
+                if let Ok(val) = u8::from_str_radix(hex_str, 16) {
+                    out.push(val);
+                    i += 3;
+                    continue;
+                }
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+#[tauri::command]
+async fn save_export_file(
+    app: tauri::AppHandle,
+    request: tauri::ipc::Request<'_>,
+) -> Result<SaveExportResult, String> {
+    use tauri_plugin_dialog::DialogExt;
+
+    let filename = request
+        .headers()
+        .get("x-export-filename")
+        .and_then(|v| v.to_str().ok())
+        .map(decode_header_component)
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "resona_export.bin".to_string());
+
+    let filter_name = request
+        .headers()
+        .get("x-export-filter-name")
+        .and_then(|v| v.to_str().ok())
+        .map(decode_header_component)
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "Export File".to_string());
+
+    let filter_ext = request
+        .headers()
+        .get("x-export-ext")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .trim_start_matches('.')
+        .to_string();
+
+    let bytes: Vec<u8> = match request.body() {
+        tauri::ipc::InvokeBody::Raw(raw) => raw.clone(),
+        tauri::ipc::InvokeBody::Json(_) => {
+            return Err("Expected raw binary payload for save_export_file".to_string());
+        }
+    };
+
+    let (tx, rx) = std::sync::mpsc::channel();
+    let mut builder = app.dialog().file().set_file_name(&filename);
+    if !filter_ext.is_empty() {
+        builder = builder.add_filter(&filter_name, &[filter_ext.as_str()]);
+    }
+    builder.save_file(move |picked| {
+        let _ = tx.send(picked);
+    });
+
+    let picked = tauri::async_runtime::spawn_blocking(move || rx.recv())
+        .await
+        .map_err(|e| format!("Save dialog task failed: {e}"))?
+        .map_err(|e| format!("Save dialog closed unexpectedly: {e}"))?;
+
+    let Some(file_path) = picked else {
+        return Ok(SaveExportResult {
+            saved: false,
+            cancelled: true,
+            path: None,
+        });
+    };
+
+    let dest = file_path
+        .into_path()
+        .map_err(|e| format!("Unsupported destination path: {e}"))?;
+    let dest_str = dest.to_string_lossy().into_owned();
+
+    tauri::async_runtime::spawn_blocking(move || std::fs::write(&dest, &bytes))
+        .await
+        .map_err(|e| format!("File write task failed: {e}"))?
+        .map_err(|e| format!("Could not write exported file: {e}"))?;
+
+    Ok(SaveExportResult {
+        saved: true,
+        cancelled: false,
+        path: Some(dest_str),
+    })
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let native_audio = Arc::new(NativeAudioState::default());
     let app = tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
         .manage(NativeMidiState::default())
         .manage(native_audio)
         .manage(WledState::default())
@@ -208,7 +313,8 @@ pub fn run() {
             native_audio_all_notes_off,
             configure_wled,
             send_wled_keys,
-            test_wled_strip
+            test_wled_strip,
+            save_export_file
         ])
         .build(tauri::generate_context!())
         .expect("Failed to build Resona Studio desktop application");

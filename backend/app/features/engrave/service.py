@@ -18,14 +18,21 @@ import xml.etree.ElementTree as ET
 
 from app.features.engrave.hand_model import predict_left_hand_probs
 from app.features.engrave.notation import (
+    build_key_spelling,
     clean_hand_events,
     detect_meter_and_downbeat,
     detect_meter_and_tempo,
     detect_weighted_chord_label,
+    emit_staff_measure_voices,
     emit_voice_measure,
+    key_signature_alters,
+    midi_to_step_alter_octave,
     split_polyphonic_voices,
     track_midi_beats_dp,
 )
+
+# Bumped whenever MusicXML engraving output improves (triggers auto-upgrade of cached scores)
+ENGRAVER_VERSION = 2
 
 
 # Krumhansl-Schmuckler tonal hierarchy profiles
@@ -95,27 +102,96 @@ def _corr(a: Sequence[float], b: Sequence[float]) -> float:
     return num / (da * db)
 
 
-def detect_key_signature(notes: Sequence[Dict]) -> Tuple[str, int, bool]:
-    """Return `(key_name, fifths, prefer_flats)` via duration-weighted Krumhansl-Schmuckler."""
-    if not notes:
-        return "C Major", 0, False
+def is_minor_key_name(key_name: str) -> bool:
+    """Return True when `key_name` represents a minor key (e.g. 'A Minor')."""
+    return "minor" in key_name.strip().lower()
+
+
+def _key_scores_for_notes(subset: Sequence[Dict]) -> Tuple[List[float], List[float]]:
+    """Compute `(major_scores[12], minor_scores[12])` via Krumhansl-Schmuckler + gentle bass/opening tonic cue."""
     hist = [0.0] * 12
-    for n in notes:
+    bass_hist = [0.0] * 12
+    open_hist = [0.0] * 12
+    t0 = min(float(n["onset"]) for n in subset)
+    t_end = max(float(n["offset"]) for n in subset)
+    open_cut = t0 + min(4.0, max(1.5, 0.12 * (t_end - t0)))
+
+    for n in subset:
+        p = int(n["pitch"])
+        pc = p % 12
         dur = max(0.05, float(n["offset"]) - float(n["onset"]))
         vel_w = 0.5 + 0.5 * (float(n.get("velocity", 80)) / 127.0)
-        hist[int(n["pitch"]) % 12] += dur * vel_w
+        w = dur * vel_w
+        hist[pc] += w
+        if p < 55:
+            bass_hist[pc] += w
+        if float(n["onset"]) <= open_cut:
+            open_hist[pc] += w
+
+    bass_tot = sum(bass_hist)
+    open_tot = sum(open_hist)
+
+    maj_scores: List[float] = []
+    min_scores: List[float] = []
+    for tonic in range(12):
+        rot = hist[tonic:] + hist[:tonic]
+        sc_maj = _corr(rot, _MAJOR_PROFILE)
+        sc_min = _corr(rot, _MINOR_PROFILE)
+        # Gentle bass-root & opening-triad reinforcement (resolves close relative/dominant ambiguities)
+        if bass_tot > 1e-6:
+            b_ratio = bass_hist[tonic] / bass_tot
+            sc_maj += 0.08 * b_ratio
+            sc_min += 0.08 * b_ratio
+        if open_tot > 1e-6:
+            maj_triad_open = (open_hist[tonic] + open_hist[(tonic + 4) % 12] + open_hist[(tonic + 7) % 12]) / open_tot
+            min_triad_open = (open_hist[tonic] + open_hist[(tonic + 3) % 12] + open_hist[(tonic + 7) % 12]) / open_tot
+            sc_maj += 0.05 * maj_triad_open
+            sc_min += 0.05 * min_triad_open
+        maj_scores.append(sc_maj)
+        min_scores.append(sc_min)
+    return maj_scores, min_scores
+
+
+def detect_key_signature(notes: Sequence[Dict]) -> Tuple[str, int, bool]:
+    """Return `(key_name, fifths, prefer_flats)` via opening-aware Krumhansl-Schmuckler.
+
+    On multi-minute pieces that modulate to a contrasting Trio/coda (such as Rachmaninoff's
+    *Liebesleid*, which opens in A Minor and ends in A Major), weights the opening section
+    strongly so Measure 1 always receives the piece's true opening key signature.
+    """
+    if not notes:
+        return "C Major", 0, False
+
+    full_maj, full_min = _key_scores_for_notes(notes)
+    t0 = min(float(n["onset"]) for n in notes)
+    t_end = max(float(n["offset"]) for n in notes)
+    dur_total = t_end - t0
+
+    if dur_total > 45.0 and len(notes) > 180:
+        win_sec = min(60.0, max(25.0, 0.30 * dur_total))
+        opening_notes = [n for n in notes if float(n["onset"]) <= t0 + win_sec]
+        if len(opening_notes) >= 80:
+            open_maj, open_min = _key_scores_for_notes(opening_notes)
+            best_open = max(max(open_maj), max(open_min))
+            # If the opening has a clear tonal center, anchor Measure 1's key signature to it;
+            # fall back toward the full piece if the intro is highly chromatic/atonal.
+            w_open = 0.72 if best_open >= 0.62 else 0.35
+            w_full = 1.0 - w_open
+            maj_scores = [w_open * o + w_full * f for o, f in zip(open_maj, full_maj)]
+            min_scores = [w_open * o + w_full * f for o, f in zip(open_min, full_min)]
+        else:
+            maj_scores, min_scores = full_maj, full_min
+    else:
+        maj_scores, min_scores = full_maj, full_min
 
     best_score = -1e9
     best_key = ("C Major", 0, False)
     for tonic in range(12):
-        rot = hist[tonic:] + hist[:tonic]
-        sc_maj = _corr(rot, _MAJOR_PROFILE)
-        if sc_maj > best_score:
-            best_score = sc_maj
+        if maj_scores[tonic] > best_score:
+            best_score = maj_scores[tonic]
             best_key = _MAJOR_KEYS[tonic]
-        sc_min = _corr(rot, _MINOR_PROFILE)
-        if sc_min > best_score:
-            best_score = sc_min
+        if min_scores[tonic] > best_score:
+            best_score = min_scores[tonic]
             best_key = _MINOR_KEYS[tonic]
     return best_key
 
@@ -675,6 +751,51 @@ def assign_piano_fingerings_dp(
     return out
 
 
+def _align_cluster_onsets_for_quantization(
+    notes: Sequence[Dict],
+    downbeats: Sequence[float],
+    cluster_window_sec: float = 0.028,
+    barline_snap_sec: float = 0.026,
+) -> List[float]:
+    """Return per-note aligned onset times for MusicXML tick bucketing without mutating playback notes.
+
+    1. Collapses simultaneous chord strikes (within `cluster_window_sec`) to their median onset so
+       human micro-asynchrony never rips a single chord across two beats or across a barline.
+    2. Snaps an early downbeat anticipation (`<= barline_snap_sec` before a barline whose sustain
+       extends past the barline) cleanly onto beat 1 of that bar instead of chopping it into a
+       1-tick 16th note at the tail of the previous measure.
+    """
+    n = len(notes)
+    if n == 0:
+        return []
+    order = sorted(range(n), key=lambda i: (float(notes[i]["onset"]), int(notes[i]["pitch"])))
+    aligned = [float(x["onset"]) for x in notes]
+
+    clusters: List[List[int]] = [[order[0]]]
+    for idx in order[1:]:
+        if float(notes[idx]["onset"]) - float(notes[clusters[-1][0]]["onset"]) <= cluster_window_sec:
+            clusters[-1].append(idx)
+        else:
+            clusters.append([idx])
+
+    for cl in clusters:
+        onsets = sorted(float(notes[i]["onset"]) for i in cl)
+        rep_t = onsets[len(onsets) // 2]
+        offsets = sorted(float(notes[i]["offset"]) for i in cl)
+        rep_end = offsets[min(len(offsets) - 1, int(len(offsets) * 0.75))]
+
+        if downbeats:
+            pos = bisect.bisect_left(downbeats, rep_t)
+            if pos < len(downbeats):
+                next_db = float(downbeats[pos])
+                if 0.0 < (next_db - rep_t) <= barline_snap_sec and (rep_end - next_db) >= 0.07:
+                    rep_t = next_db
+
+        for i in cl:
+            aligned[i] = rep_t
+    return aligned
+
+
 def _add_chord_group(
     measure_el: ET.Element,
     pitches_and_fingers: List[Tuple[int, Optional[int]]],
@@ -684,8 +805,14 @@ def _add_chord_group(
     voice: str,
     prefer_flats: bool,
     show_fingerings: bool = True,
+    key_fifths: int = 0,
+    is_minor: bool = False,
+    acc_state: Optional[Dict[Tuple[str, int], int]] = None,
 ) -> None:
-    spelling = _FLAT_SPELLING if prefer_flats else _SHARP_SPELLING
+    spelling = build_key_spelling(key_fifths, is_minor=is_minor) if (key_fifths != 0 or is_minor or not prefer_flats) else _FLAT_SPELLING
+    key_alters = key_signature_alters(key_fifths)
+    state = acc_state if acc_state is not None else {}
+    alt_names = {-2: "flat-flat", -1: "flat", 0: "natural", 1: "sharp", 2: "double-sharp"}
     parts = _duration_to_type_and_dots(dur_ticks, divisions)
     # Deduplicate pitches while keeping first finger assignment
     dedup: Dict[int, Optional[int]] = {}
@@ -701,8 +828,7 @@ def _add_chord_group(
             if p_idx > 0:
                 ET.SubElement(n_el, "chord")
             pitch_el = ET.SubElement(n_el, "pitch")
-            step, alter = spelling[midi_p % 12]
-            octave = (midi_p // 12) - 1
+            step, alter, octave = midi_to_step_alter_octave(midi_p, spelling)
             ET.SubElement(pitch_el, "step").text = step
             if alter != 0:
                 ET.SubElement(pitch_el, "alter").text = str(alter)
@@ -716,6 +842,13 @@ def _add_chord_group(
             ET.SubElement(n_el, "type").text = ntype
             if dotted:
                 ET.SubElement(n_el, "dot")
+            if not tie_stop:
+                expected = state.get((step, octave), key_alters[step])
+                if alter != expected:
+                    acc_name = alt_names.get(alter)
+                    if acc_name:
+                        ET.SubElement(n_el, "accidental").text = acc_name
+                    state[(step, octave)] = alter
             ET.SubElement(n_el, "staff").text = str(staff)
             emit_finger = show_fingerings and part_idx == 0 and finger in (1, 2, 3, 4, 5)
             if tie_start or tie_stop or emit_finger:
@@ -853,6 +986,7 @@ def engrave_piano_score(
         key_name, fifths, prefer_flats = parse_key_name(key_signature)
     else:
         key_name, fifths, prefer_flats = detect_key_signature(notes)
+    is_minor = is_minor_key_name(key_name)
 
     if skip_hand_split and notes and all(n.get("hand") in ("L", "R") for n in notes):
         assigned_notes = [dict(n) for n in notes]
@@ -944,10 +1078,14 @@ def engrave_piano_score(
     measure_note_dicts: List[List[Dict]] = [[] for _ in range(n_measures)]
     measure_vels: List[List[float]] = [[] for _ in range(n_measures)]
 
-    for n in assigned_notes:
+    # Align simultaneous chord strikes & early barline anticipations for clean tick bucketing
+    # (never alters actual playback onset/offset timestamps in `assigned_notes`)
+    quant_onsets = _align_cluster_onsets_for_quantization(assigned_notes, downbeats)
+
+    for note_idx, n in enumerate(assigned_notes):
         hand = "L" if n.get("hand") == "L" else "R"
-        onset_s = float(n["onset"])
-        offset_s = float(n["offset"])
+        onset_s = quant_onsets[note_idx]
+        offset_s = max(onset_s + 0.03, float(n["offset"]))
         if use_rubato:
             s_tick_f = _time_to_global_tick_rubato(onset_s, bg_beats, ticks_per_beat)
             e_tick_f = _time_to_global_tick_rubato(offset_s, bg_beats, ticks_per_beat)
@@ -983,10 +1121,12 @@ def engrave_piano_score(
         measure_note_dicts[m_idx].append(n)
         measure_vels[m_idx].append(float(n.get("velocity", 80)))
 
-    # Summarize per-measure sustain pedal (CC64) state for clean Ped. / * engraving
+    # Summarize per-measure sustain pedal (CC64) state + re-pedal dips for clean Ped. / * engraving
     measure_pedal_active: List[bool] = [False] * n_measures
+    measure_pedal_rechange: List[bool] = [False] * n_measures
     if show_dynamics and pedals:
         ped_sums = [0.0] * n_measures
+        ped_mins = [1.0] * n_measures
         ped_cnts = [0] * n_measures
         for ps in pedals:
             t_p = float(ps.get("time", 0.0))
@@ -995,11 +1135,16 @@ def engrave_piano_score(
             else:
                 m_i = int(t_p // measure_dur_sec)
             if 0 <= m_i < n_measures:
-                ped_sums[m_i] += float(ps.get("cc64", 0.0))
+                val = float(ps.get("cc64", 0.0))
+                ped_sums[m_i] += val
+                if val < ped_mins[m_i]:
+                    ped_mins[m_i] = val
                 ped_cnts[m_i] += 1
         for m_i in range(n_measures):
             if ped_cnts[m_i] > 0 and (ped_sums[m_i] / ped_cnts[m_i]) >= 0.45:
                 measure_pedal_active[m_i] = True
+                if ped_mins[m_i] < 0.25:
+                    measure_pedal_rechange[m_i] = True
 
     # Build clean MusicXML 3.1 Document
     root = ET.Element("score-partwise", {"version": "3.1"})
@@ -1083,7 +1228,9 @@ def engrave_piano_score(
             ET.SubElement(m_el, "sound", {"tempo": str(m_bpm)})
 
         if show_chords and measure_note_dicts[m_idx]:
-            chord = detect_weighted_chord_label(measure_note_dicts[m_idx], prefer_flats, key_fifths=fifths)
+            chord = detect_weighted_chord_label(
+                measure_note_dicts[m_idx], prefer_flats, key_fifths=fifths, is_minor=is_minor
+            )
             if chord is not None and chord != last_chord_key:
                 c_step, c_alter, c_kind = chord
                 harm = ET.SubElement(m_el, "harmony")
@@ -1121,27 +1268,28 @@ def engrave_piano_score(
             )
             bar_prefer_eighth = not has_fast_16th_in_bar
 
-        # Staff 1 (Treble / Right Hand) with conditional 2-voice polyphony + beat-grouped beaming
+        # Staff 1 (Treble / Right Hand) with conditional 2-voice polyphony, beams & chronological accidentals
         rh_clean = clean_hand_events(
             buckets[m_idx]["R"], cur_m_ticks, divisions, prefer_eighth_grid=bar_prefer_eighth
         )
         rh_v1, rh_v2 = split_polyphonic_voices(rh_clean, cur_m_ticks, divisions)
-        emit_voice_measure(
-            m_el, rh_v1, cur_m_ticks, divisions, beats_num, beat_type,
-            staff=1, voice="1", prefer_flats=prefer_flats,
+        emit_staff_measure_voices(
+            m_el,
+            rh_v1,
+            rh_v2,
+            cur_m_ticks,
+            divisions,
+            beats_num,
+            beat_type,
+            staff=1,
+            v1_name="1",
+            v2_name="2",
+            prefer_flats=prefer_flats,
+            key_fifths=fifths,
+            is_minor=is_minor,
             show_fingerings=show_fingerings,
-            stem_dir="up" if rh_v2 else None,
             fingering_state=rh_finger_state,
         )
-        if rh_v2:
-            b_rh = ET.SubElement(m_el, "backup")
-            ET.SubElement(b_rh, "duration").text = str(cur_m_ticks)
-            emit_voice_measure(
-                m_el, rh_v2, cur_m_ticks, divisions, beats_num, beat_type,
-                staff=1, voice="2", prefer_flats=prefer_flats,
-                show_fingerings=False,
-                stem_dir="down",
-            )
 
         # Backup full measure before emitting Staff 2 (Bass / Left Hand)
         backup = ET.SubElement(m_el, "backup")
@@ -1152,13 +1300,18 @@ def engrave_piano_score(
             if want_ped and not pedal_down:
                 p_dir = ET.SubElement(m_el, "direction", {"placement": "below"})
                 p_dt = ET.SubElement(p_dir, "direction-type")
-                ET.SubElement(p_dt, "pedal", {"type": "start", "line": "no", "sign": "yes"})
+                ET.SubElement(p_dt, "pedal", {"type": "start", "line": "yes", "sign": "no"})
                 ET.SubElement(p_dir, "staff").text = "2"
                 pedal_down = True
+            elif want_ped and pedal_down and measure_pedal_rechange[m_idx]:
+                p_dir = ET.SubElement(m_el, "direction", {"placement": "below"})
+                p_dt = ET.SubElement(p_dir, "direction-type")
+                ET.SubElement(p_dt, "pedal", {"type": "change", "line": "yes", "sign": "no"})
+                ET.SubElement(p_dir, "staff").text = "2"
             elif not want_ped and pedal_down:
                 p_dir = ET.SubElement(m_el, "direction", {"placement": "below"})
                 p_dt = ET.SubElement(p_dir, "direction-type")
-                ET.SubElement(p_dt, "pedal", {"type": "stop", "line": "no", "sign": "yes"})
+                ET.SubElement(p_dt, "pedal", {"type": "stop", "line": "yes", "sign": "no"})
                 ET.SubElement(p_dir, "staff").text = "2"
                 pedal_down = False
 
@@ -1166,22 +1319,23 @@ def engrave_piano_score(
             buckets[m_idx]["L"], cur_m_ticks, divisions, prefer_eighth_grid=bar_prefer_eighth
         )
         lh_v1, lh_v2 = split_polyphonic_voices(lh_clean, cur_m_ticks, divisions)
-        emit_voice_measure(
-            m_el, lh_v1, cur_m_ticks, divisions, beats_num, beat_type,
-            staff=2, voice="5", prefer_flats=prefer_flats,
+        emit_staff_measure_voices(
+            m_el,
+            lh_v1,
+            lh_v2,
+            cur_m_ticks,
+            divisions,
+            beats_num,
+            beat_type,
+            staff=2,
+            v1_name="5",
+            v2_name="6",
+            prefer_flats=prefer_flats,
+            key_fifths=fifths,
+            is_minor=is_minor,
             show_fingerings=show_fingerings,
-            stem_dir="up" if lh_v2 else None,
             fingering_state=lh_finger_state,
         )
-        if lh_v2:
-            b_lh = ET.SubElement(m_el, "backup")
-            ET.SubElement(b_lh, "duration").text = str(cur_m_ticks)
-            emit_voice_measure(
-                m_el, lh_v2, cur_m_ticks, divisions, beats_num, beat_type,
-                staff=2, voice="6", prefer_flats=prefer_flats,
-                show_fingerings=False,
-                stem_dir="down",
-            )
 
     xml_str = '<?xml version="1.0" encoding="UTF-8"?>\n' + ET.tostring(root, encoding="unicode")
     return EngravedScore(

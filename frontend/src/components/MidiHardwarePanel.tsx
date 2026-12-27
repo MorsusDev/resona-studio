@@ -289,6 +289,22 @@ export const MidiHardwarePanel: React.FC = () => {
         />
 
         <StudioSwitch
+          label="Forward Live Keys to MIDI Out (Thru)"
+          description={
+            hardware.midiInputPort && hardware.midiInputPort === hardware.midiOutputPort
+              ? "Disabled when Input and Output use the same port (prevents MIDI feedback)"
+              : "Sends your live playing & sustain pedal to Pianoteq / external synth via MIDI Out (leave Off if Pianoteq already listens to your keyboard directly)"
+          }
+          checked={hardware.midiThruToOutput}
+          disabled={
+            !hardware.midiOutputPort ||
+            hardware.midiOutputMode !== "playback" ||
+            (Boolean(hardware.midiInputPort) && hardware.midiInputPort === hardware.midiOutputPort)
+          }
+          onChange={(v) => void updateHardware({ midiThruToOutput: v })}
+        />
+
+        <StudioSwitch
           label="Local Control Off (CC122)"
           description={
             isVirtualLoopbackMidiPort(hardware.midiOutputPort)

@@ -7,7 +7,7 @@
  * - Memory Fade (blinds chosen % of measures for active memorization drills; hover to peek)
  */
 
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import createVerovioModule from "verovio/wasm";
 import { VerovioToolkit } from "verovio/esm";
 import { ChevronDown, ChevronUp, Moon, Pencil, Printer, SplitSquareVertical, Sun, Trash2, X, ZoomIn, ZoomOut } from "lucide-react";
@@ -129,16 +129,71 @@ function createTimemapSecResolver(
 }
 
 let vrvPromise: Promise<VerovioToolkit> | null = null;
+let vrvCachedInstance: VerovioToolkit | null = null;
 function getVerovioToolkit(): Promise<VerovioToolkit> {
   if (!vrvPromise) {
-    vrvPromise = createVerovioModule().then((mod) => new VerovioToolkit(mod));
+    vrvPromise = createVerovioModule().then((mod) => {
+      const tk = new VerovioToolkit(mod);
+      vrvCachedInstance = tk;
+      return tk;
+    });
   }
   return vrvPromise;
+}
+
+function escapePrintHtml(s: string): string {
+  return s
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+/**
+ * Render MusicXML into true portrait print pages (`2100 × 2720` tenths of mm — fits both
+ * A4 and US Letter cleanly with generous top margin for chord symbols & zero blank gaps).
+ */
+function renderPortraitPrintHtml(vrv: VerovioToolkit, musicxml: string, font: string, title = ""): string {
+  vrv.setOptions({
+    font,
+    scale: 40,
+    pageWidth: 2100,
+    pageHeight: 2720,
+    pageMarginTop: 140,
+    pageMarginBottom: 120,
+    pageMarginLeft: 100,
+    pageMarginRight: 100,
+    header: "none",
+    footer: "none",
+    breaks: "auto",
+    adjustPageHeight: false,
+    spacingSystem: 12,
+    spacingStaff: 9,
+    fingeringScale: 0.72,
+    svgViewBox: true,
+    svgAdditionalAttribute: ["measure@n", "staff@n"],
+  });
+  const ok = vrv.loadData(musicxml);
+  if (!ok) return "";
+  vrv.redoLayout({});
+  const nPages = vrv.getPageCount();
+  const pages: string[] = [];
+  const safeTitle = title ? escapePrintHtml(title) : "";
+  for (let p = 1; p <= nPages; p++) {
+    const titleBanner =
+      p === 1 && safeTitle
+        ? `<div class="print-title-banner">${safeTitle}</div>`
+        : "";
+    const pageNum = `<div class="print-page-num">${p} / ${nPages}</div>`;
+    pages.push(`<div class="vrv-page">${titleBanner}${vrv.renderToSVG(p)}${pageNum}</div>`);
+  }
+  return pages.join("");
 }
 
 export const SheetMusicPane: React.FC = () => {
   const scrollRef = useRef<HTMLDivElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
+  const printStageRef = useRef<HTMLDivElement>(null);
   const [zoom, setZoom] = useState(0.88);
   const [activeMeasure, setActiveMeasure] = useState<number>(1);
   const [loadingWasm, setLoadingWasm] = useState(true);
@@ -208,8 +263,8 @@ export const SheetMusicPane: React.FC = () => {
           scale,
           pageWidth: vrvPageWidth,
           pageHeight: 1800,
-          pageMarginTop: 26,
-          pageMarginBottom: 28,
+          pageMarginTop: 68,
+          pageMarginBottom: 32,
           pageMarginLeft: 32,
           pageMarginRight: 32,
           header: "none",
@@ -319,6 +374,57 @@ export const SheetMusicPane: React.FC = () => {
       cancelled = true;
     };
   }, [currentSong?.id, currentSong?.musicxml, currentSong?.measures, currentSong?.beat_grid, zoom, scoreFont]);
+
+  const triggerPortraitPrint = useCallback(async () => {
+    const xml = useStudioStore.getState().currentSong?.musicxml;
+    const pStage = printStageRef.current;
+    if (xml && pStage) {
+      try {
+        const vrv = await getVerovioToolkit();
+        const st = useStudioStore.getState();
+        pStage.innerHTML = renderPortraitPrintHtml(vrv, xml, st.scoreFont, st.currentSong?.title || "");
+        await new Promise<void>((resolve) =>
+          window.requestAnimationFrame(() => window.requestAnimationFrame(() => resolve()))
+        );
+      } catch {
+        // Fallback to screen layout if WASM throws
+      }
+    }
+    window.print();
+  }, []);
+
+  // Wire Ctrl+P (`beforeprint`/`afterprint`) and Export-menu print event to portrait A4/Letter Verovio layout
+  useEffect(() => {
+    const onBeforePrint = () => {
+      const pStage = printStageRef.current;
+      const st = useStudioStore.getState();
+      if (!pStage || !st.currentSong?.musicxml || !vrvCachedInstance) return;
+      if (pStage.childElementCount === 0) {
+        pStage.innerHTML = renderPortraitPrintHtml(
+          vrvCachedInstance,
+          st.currentSong.musicxml,
+          st.scoreFont,
+          st.currentSong.title || ""
+        );
+      }
+    };
+    const onAfterPrint = () => {
+      if (printStageRef.current) {
+        printStageRef.current.innerHTML = "";
+      }
+    };
+    const onRequestPrint = () => {
+      void triggerPortraitPrint();
+    };
+    window.addEventListener("beforeprint", onBeforePrint);
+    window.addEventListener("afterprint", onAfterPrint);
+    window.addEventListener("resona:print-sheet", onRequestPrint);
+    return () => {
+      window.removeEventListener("beforeprint", onBeforePrint);
+      window.removeEventListener("afterprint", onAfterPrint);
+      window.removeEventListener("resona:print-sheet", onRequestPrint);
+    };
+  }, [triggerPortraitPrint]);
 
   // Apply Memory Fade blinding deterministically across measures (hover reveals cleanly)
   useEffect(() => {
@@ -675,9 +781,9 @@ export const SheetMusicPane: React.FC = () => {
           </button>
 
           <button
-            onClick={() => window.print()}
+            onClick={() => void triggerPortraitPrint()}
             className={`inline-flex items-center gap-1.5 h-[30px] px-2.5 rounded-md text-[13px] font-medium cursor-pointer transition-colors ${pillCls}`}
-            title="Print or Save Sheet PDF"
+            title="Print or Save Sheet PDF (Portrait A4/Letter)"
           >
             <Printer className="w-3.5 h-3.5" />
             PDF
@@ -751,6 +857,7 @@ export const SheetMusicPane: React.FC = () => {
                   darkSheetPaper ? "vrv-dark-paper" : ""
                 }`}
               />
+              <div ref={printStageRef} className="print-only-sheet" />
 
               {/* forScore-Style Measure Annotations & Highlights Overlay */}
               {(currentSong?.annotations ?? []).map((ann) => {

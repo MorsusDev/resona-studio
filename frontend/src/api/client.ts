@@ -1,3 +1,5 @@
+import { isTauriDesktop, saveExportBytesNative, type SaveExportResult } from "../desktop/tauriBridge";
+
 export interface NoteEvent {
   id: string;
   pitch: number;
@@ -361,7 +363,14 @@ export const api = {
   pianoSoundFontUrl: () => apiUrl("/api/soundfonts/piano.sf3"),
   midiExportUrl: (
     id: string,
-    opts?: { program?: number; transpose?: number; rhGain?: number; lhGain?: number }
+    opts?: {
+      program?: number;
+      transpose?: number;
+      rhGain?: number;
+      lhGain?: number;
+      arrangement?: "original" | "block_chords" | "simple_bass";
+      easyKey?: boolean;
+    }
   ) => {
     if (!opts) return apiUrl(`/api/songs/${id}/export/midi`);
     const p = new URLSearchParams();
@@ -369,12 +378,29 @@ export const api = {
     if (opts.transpose !== undefined) p.set("transpose", String(opts.transpose));
     if (opts.rhGain !== undefined) p.set("rh_gain", String(opts.rhGain));
     if (opts.lhGain !== undefined) p.set("lh_gain", String(opts.lhGain));
+    if (opts.arrangement && opts.arrangement !== "original") p.set("arrangement", opts.arrangement);
+    if (opts.easyKey) p.set("easy_key", "true");
     const q = p.toString();
     return apiUrl(q ? `/api/songs/${id}/export/midi?${q}` : `/api/songs/${id}/export/midi`);
   },
-  xmlExportUrl: (id: string) => apiUrl(`/api/songs/${id}/export/musicxml`),
+  xmlExportUrl: (
+    id: string,
+    opts?: { arrangement?: "original" | "block_chords" | "simple_bass"; easyKey?: boolean }
+  ) => {
+    if (!opts) return apiUrl(`/api/songs/${id}/export/musicxml`);
+    const p = new URLSearchParams();
+    if (opts.arrangement && opts.arrangement !== "original") p.set("arrangement", opts.arrangement);
+    if (opts.easyKey) p.set("easy_key", "true");
+    const q = p.toString();
+    return apiUrl(q ? `/api/songs/${id}/export/musicxml?${q}` : `/api/songs/${id}/export/musicxml`);
+  },
 
-  downloadExportFile: async (url: string, fallbackFilename: string): Promise<void> => {
+  downloadExportFile: async (
+    url: string,
+    fallbackFilename: string,
+    filterName = "Export File",
+    extension = ""
+  ): Promise<SaveExportResult> => {
     const res = await fetch(url);
     if (!res.ok) {
       throw new Error(`Export failed (${res.status})`);
@@ -386,6 +412,14 @@ export const api = {
     if (match && match[1]) {
       filename = match[1].trim();
     }
+    const ext = extension || (filename.includes(".") ? filename.split(".").pop() || "" : "");
+
+    if (isTauriDesktop()) {
+      const bytes = new Uint8Array(await blob.arrayBuffer());
+      const nativeRes = await saveExportBytesNative(bytes, filename, filterName, ext);
+      if (nativeRes) return nativeRes;
+    }
+
     const objUrl = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = objUrl;
@@ -395,6 +429,7 @@ export const api = {
     a.click();
     a.remove();
     window.setTimeout(() => URL.revokeObjectURL(objUrl), 10000);
+    return { saved: true, cancelled: false, path: filename };
   },
 
   startTranscribe: async (file: File, opts: TranscribeOptions): Promise<TranscribeJob> => {

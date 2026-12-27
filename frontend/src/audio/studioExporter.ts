@@ -12,6 +12,7 @@ import { BasicMIDI } from "spessasynth_core";
 import { audioBufferToWav, WorkletSynthesizer } from "spessasynth_lib";
 import { ArrayBufferTarget, Muxer } from "mp4-muxer";
 import { api, type SongDetail } from "../api/client";
+import { isTauriDesktop, saveExportBytesNative } from "../desktop/tauriBridge";
 import { KEY_BY_PITCH, PIANO_GEOMETRY } from "../components/pianoGeometry";
 import { midiToName } from "../midi/theory";
 import {
@@ -48,7 +49,17 @@ function safeFileSlug(title: string): string {
   return (title || "resona_piano").replace(/[^A-Za-z0-9._-]+/g, "_").replace(/^_+|_+$/g, "") || "resona_piano";
 }
 
-function triggerBlobDownload(blob: Blob, filename: string): void {
+async function triggerBlobDownload(
+  blob: Blob,
+  filename: string,
+  filterName: string,
+  ext: string
+): Promise<boolean> {
+  if (isTauriDesktop()) {
+    const bytes = new Uint8Array(await blob.arrayBuffer());
+    const res = await saveExportBytesNative(bytes, filename, filterName, ext);
+    if (res) return res.saved;
+  }
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
   a.href = url;
@@ -57,6 +68,7 @@ function triggerBlobDownload(blob: Blob, filename: string): void {
   a.click();
   a.remove();
   window.setTimeout(() => URL.revokeObjectURL(url), 5000);
+  return true;
 }
 
 /**
@@ -157,8 +169,8 @@ export async function exportSongWav(
   const audioBuffer = await renderSongAudioBuffer(song, opts, onProgress);
   onProgress?.({ stage: "Encoding 16-bit stereo WAV...", percent: 96 });
   const wavBlob = audioBufferToWav(audioBuffer);
-  triggerBlobDownload(wavBlob, `${safeFileSlug(song.title)}_piano.wav`);
-  onProgress?.({ stage: "Done!", percent: 100 });
+  const saved = await triggerBlobDownload(wavBlob, `${safeFileSlug(song.title)}_piano.wav`, "WAV Audio", "wav");
+  onProgress?.({ stage: saved ? "Saved WAV!" : "Cancelled", percent: 100 });
 }
 
 interface ExportSpark {
@@ -581,6 +593,11 @@ export async function exportSongMp4(
   muxer.finalize();
 
   const mp4Blob = new Blob([target.buffer], { type: "video/mp4" });
-  triggerBlobDownload(mp4Blob, `${safeFileSlug(song.title)}_${W}x${H}_${fps}fps.mp4`);
-  onProgress?.({ stage: "Done!", percent: 100 });
+  const saved = await triggerBlobDownload(
+    mp4Blob,
+    `${safeFileSlug(song.title)}_${W}x${H}_${fps}fps.mp4`,
+    "MP4 Video",
+    "mp4"
+  );
+  onProgress?.({ stage: saved ? "Saved MP4!" : "Cancelled", percent: 100 });
 }

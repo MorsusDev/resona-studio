@@ -21,7 +21,7 @@ from app.core.engine import compute_waveform_peaks, get_transcriber
 from app.core.plugins import ffmpeg_friendly_message, resolve_ffmpeg_exe
 from app.features.engrave.beat_tracker import detect_rubato_beat_grid
 from app.features.engrave.musicxml_importer import import_musicxml_file
-from app.features.engrave.service import engrave_piano_score
+from app.features.engrave.service import ENGRAVER_VERSION, engrave_piano_score
 from app.features.transcribe.omr_scanner import SUPPORTED_OMR_EXTS, scan_sheet_to_musicxml
 from app.features.transcribe.stem_separator import (
     get_stem_model_label,
@@ -318,6 +318,7 @@ def _run_transcription_job(
                     "stem_model": norm_stem_model if piano_stem_path else None,
                     "elapsed_sec": round(res.elapsed_sec, 2),
                     "realtime_factor": round(res.realtime_factor, 1),
+                    "engraver_version": ENGRAVER_VERSION,
                 },
                 "notes": engraved.notes,
                 "pedals": pedals_compact,
@@ -531,6 +532,13 @@ async def start_transcription(
             if rubato_beat_track
             else None
         )
+        # Convert parsed CC64 pedal events to compact timeline samples before engraving
+        pedals_compact = [
+            {"time": round(float(p.time), 3), "cc64": round(float(p.value), 3), "cc66": 0.0, "cc67": 0.0}
+            for p in raw_pedals
+            if p.cc == 64
+        ]
+
         engraved = engrave_piano_score(
             notes_list,
             title=clean_title,
@@ -538,6 +546,7 @@ async def start_transcription(
             quantize_grid=quantize_grid,
             split_point=split_point,
             show_chords=show_chords,
+            pedals=pedals_compact,
             preserve_manual_hands=False,
             beat_grid=beat_grid,
         )
@@ -552,13 +561,6 @@ async def start_transcription(
             density[b] += 1.0
         mx = max(density) or 1.0
         waveform = [round(d / mx, 3) for d in density]
-
-        # Convert parsed CC64 pedal events to compact timeline samples
-        pedals_compact = [
-            {"time": round(float(p.time), 3), "cc64": round(float(p.value), 3), "cc66": 0.0, "cc67": 0.0}
-            for p in raw_pedals
-            if p.cc == 64
-        ]
 
         db.save_song(
             {
@@ -580,6 +582,7 @@ async def start_transcription(
                     "show_chords": show_chords,
                     "rubato_beat_track": bool(engraved.beat_grid is not None),
                     "beat_source": engraved.beat_grid["source"] if engraved.beat_grid else "constant",
+                    "engraver_version": ENGRAVER_VERSION,
                 },
                 "notes": engraved.notes,
                 "pedals": pedals_compact,

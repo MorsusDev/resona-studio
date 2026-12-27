@@ -77,6 +77,7 @@ interface PlaybackConfig {
   metronomeEnabled: boolean;
   bpm: number;
   beatsPerBar: number;
+  timeSignature: string;
   metronomeSubdiv: number;
   waitMode: boolean;
   waitHand: WaitHandMode;
@@ -88,6 +89,7 @@ interface PlaybackConfig {
   midiOutputMode: MidiOutputMode;
   midiOutputConnected: boolean;
   muteInternalOnMidiOut: boolean;
+  midiThruToOutput: boolean;
   a4TuningCents: number;
   rhythmicVariation: RhythmicVariationMode;
   arrangementMode: ArrangementMode;
@@ -279,6 +281,8 @@ class PianoAudioEngine {
   private lastMetroStep = -1;
   private waitPausedForTime: number | null = null;
   private expectedWaitPitches = new Set<number>();
+  private pendingWaitChord: NoteEvent[] = [];
+  private waitTriggeredMidiOutOffs = new Map<number, { channel: number; pitch: number }>();
   private userPressedPitches = new Set<number>();
 
   // Play-Along Accuracy & Bar-by-Bar Mastery
@@ -326,6 +330,7 @@ class PianoAudioEngine {
     metronomeEnabled: false,
     bpm: 120,
     beatsPerBar: 4,
+    timeSignature: "4/4",
     metronomeSubdiv: 1,
     waitMode: false,
     waitHand: "both",
@@ -337,6 +342,7 @@ class PianoAudioEngine {
     midiOutputMode: "off",
     midiOutputConnected: false,
     muteInternalOnMidiOut: true,
+    midiThruToOutput: false,
     a4TuningCents: 0,
     rhythmicVariation: "straight",
     arrangementMode: "original",
@@ -444,7 +450,12 @@ class PianoAudioEngine {
   }
 
   private rebuildEffectiveNotes(): void {
-    const arranged = simplifySongArrangement(this.cfg.notes, this.cfg.measures, this.cfg.arrangementMode);
+    const arranged = simplifySongArrangement(
+      this.cfg.notes,
+      this.cfg.measures,
+      this.cfg.arrangementMode,
+      this.cfg.timeSignature
+    );
     this.effectiveNotesCache = applyRhythmicVariationToNotes(
       arranged,
       this.cfg.rhythmicVariation,
@@ -1113,13 +1124,15 @@ class PianoAudioEngine {
     const prevArr = this.cfg.arrangementMode;
     const prevMeasures = this.cfg.measures;
     const prevBpm = this.cfg.bpm;
+    const prevTs = this.cfg.timeSignature;
     this.cfg = { ...this.cfg, ...partial };
     if (
       prevNotes !== this.cfg.notes ||
       prevRhythm !== this.cfg.rhythmicVariation ||
       prevArr !== this.cfg.arrangementMode ||
       prevMeasures !== this.cfg.measures ||
-      prevBpm !== this.cfg.bpm
+      prevBpm !== this.cfg.bpm ||
+      prevTs !== this.cfg.timeSignature
     ) {
       this.rebuildEffectiveNotes();
       if (prevRhythm !== this.cfg.rhythmicVariation || prevArr !== this.cfg.arrangementMode) {
@@ -1599,6 +1612,24 @@ class PianoAudioEngine {
         this.loopRoundAttempted = true;
         if (this.expectedWaitPitches.has(pitch)) {
           this.expectedWaitPitches.delete(pitch);
+          // If external MIDI-Out (e.g. Pianoteq via IAC) is active without Live MIDI Thru,
+          // sound the matched waited note immediately with the user's touch so Wait Mode is never silent.
+          const wantMidiOut = this.cfg.midiOutputMode === "playback" && this.cfg.midiOutputConnected;
+          if (wantMidiOut && !this.cfg.midiThruToOutput) {
+            const matched = this.pendingWaitChord.filter((n) => this.mapPlayablePitch(n.pitch) === pitch);
+            const targetNote = matched[0];
+            if (targetNote) {
+              const outCh = targetNote.hand === "L" ? 1 : 0;
+              const effPitch = Math.max(21, Math.min(108, targetNote.pitch + this.cfg.transpose));
+              const outVel = Math.max(24, Math.min(127, Math.round(velocity)));
+              const prev = this.waitTriggeredMidiOutOffs.get(pitch);
+              if (prev) {
+                midiOutputBridge.sendNoteOff(prev.channel, prev.pitch);
+              }
+              midiOutputBridge.sendNoteOn(outCh, effPitch, outVel);
+              this.waitTriggeredMidiOutOffs.set(pitch, { channel: outCh, pitch: effPitch });
+            }
+          }
           this.hits += 1;
           this.loopRoundHits += 1;
           this.streak += 1;
@@ -1611,6 +1642,7 @@ class PianoAudioEngine {
           }
           if (this.expectedWaitPitches.size === 0) {
             this.waitPausedForTime = null;
+            this.pendingWaitChord = [];
             masterClock.play();
             this.resumeOriginalAudioAt(masterClock.getTime());
           }
@@ -1662,6 +1694,11 @@ class PianoAudioEngine {
       }
     } else {
       this.userPressedPitches.delete(pitch);
+      const waitOut = this.waitTriggeredMidiOutOffs.get(pitch);
+      if (waitOut) {
+        midiOutputBridge.sendNoteOff(waitOut.channel, waitOut.pitch);
+        this.waitTriggeredMidiOutOffs.delete(pitch);
+      }
     }
   }
 
@@ -1783,9 +1820,20 @@ class PianoAudioEngine {
     }
   }
 
+  private clearWaitTriggerOutputs(): void {
+    if (this.waitTriggeredMidiOutOffs.size > 0) {
+      this.waitTriggeredMidiOutOffs.forEach((entry) => {
+        midiOutputBridge.sendNoteOff(entry.channel, entry.pitch);
+      });
+      this.waitTriggeredMidiOutOffs.clear();
+    }
+    this.pendingWaitChord = [];
+  }
+
   private beginActivePlayback(): void {
     this.waitPausedForTime = null;
     this.expectedWaitPitches.clear();
+    this.clearWaitTriggerOutputs();
     this.scheduledIds.clear();
     this.scheduledReviewIds.clear();
     this.activeSongNoteOffs = [];
@@ -1972,6 +2020,7 @@ class PianoAudioEngine {
     masterClock.pause();
     this.waitPausedForTime = null;
     this.expectedWaitPitches.clear();
+    this.clearWaitTriggerOutputs();
     this.pauseOriginalAudio();
     this.stopSchedulerLoop();
     this.stopAllPianoVoices();
@@ -1988,6 +2037,7 @@ class PianoAudioEngine {
     this.lastMetroStep = -1;
     this.waitPausedForTime = null;
     this.expectedWaitPitches.clear();
+    this.clearWaitTriggerOutputs();
     this.stopAllPianoVoices();
     if (masterClock.getIsPlaying()) {
       this.resumeOriginalAudioAt(sec);
@@ -2103,6 +2153,7 @@ class PianoAudioEngine {
           }
           this.waitPausedForTime = firstOnset;
           this.expectedWaitPitches = new Set(unmet);
+          this.pendingWaitChord = chord;
           if (this.cfg.midiOutputMode === "guide_lights") {
             midiOutputBridge.syncGuideLights(this.expectedWaitPitches);
           }
@@ -2111,6 +2162,15 @@ class PianoAudioEngine {
           this.pauseOriginalAudio();
           chord.forEach((n) => this.scheduledIds.add(n.id));
           return;
+        } else {
+          // User already held/pressed the waited chord before pause: if live audio/MIDI-Thru already
+          // sounded their keystroke, mark these waited notes scheduled so the playback track does not double-flam.
+          const userLiveSoundActive =
+            !this.isExternalPlaybackMuted() ||
+            (this.cfg.midiOutputMode === "playback" && this.cfg.midiOutputConnected && this.cfg.midiThruToOutput);
+          if (userLiveSoundActive) {
+            chord.forEach((n) => this.scheduledIds.add(n.id));
+          }
         }
       }
     }

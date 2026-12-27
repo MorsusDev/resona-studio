@@ -122,6 +122,7 @@ export interface PianistHardwareSettings {
   midiOutputPort: string | null;
   midiOutputMode: MidiOutputMode;
   muteInternalOnMidiOut: boolean;
+  midiThruToOutput: boolean;
   localControlOff: boolean;
   noteNaming: NoteNamingSystem;
   handPaletteId: HandPaletteId;
@@ -158,6 +159,7 @@ export const DEFAULT_HARDWARE_SETTINGS: PianistHardwareSettings = {
   midiOutputPort: null,
   midiOutputMode: "off",
   muteInternalOnMidiOut: true,
+  midiThruToOutput: false,
   localControlOff: false,
   noteNaming: "english",
   handPaletteId: "classic",

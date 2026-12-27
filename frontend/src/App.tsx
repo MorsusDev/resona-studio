@@ -48,6 +48,11 @@ export const App: React.FC = () => {
       const hw = st.hardware;
       const muteInternalLive =
         hw.midiOutputMode === "playback" && Boolean(hw.midiOutputPort) && hw.muteInternalOnMidiOut;
+      const canForwardLiveMidi =
+        hw.midiOutputMode === "playback" &&
+        Boolean(hw.midiOutputPort) &&
+        hw.midiInputPort !== hw.midiOutputPort &&
+        (hw.midiThruToOutput || (hw.localControlOff && !isVirtualLoopbackMidiPort(hw.midiOutputPort)));
 
       if (type === "on") {
         // Intercept for 2-key keyboard range wizard if armed
@@ -79,11 +84,7 @@ export const App: React.FC = () => {
           void pianoEngine.ensurePianoLoaded();
           pianoEngine.playLiveNote(pitch, shapedVel);
         }
-        if (
-          hw.midiOutputMode === "playback" &&
-          hw.localControlOff &&
-          !isVirtualLoopbackMidiPort(hw.midiOutputPort)
-        ) {
+        if (canForwardLiveMidi) {
           midiOutputBridge.sendNoteOn(2, pitch, shapedVel);
         }
         if (recvMs !== undefined) {
@@ -101,11 +102,7 @@ export const App: React.FC = () => {
         if (!muteInternalLive) {
           pianoEngine.stopLiveNote(pitch);
         }
-        if (
-          hw.midiOutputMode === "playback" &&
-          hw.localControlOff &&
-          !isVirtualLoopbackMidiPort(hw.midiOutputPort)
-        ) {
+        if (canForwardLiveMidi) {
           midiOutputBridge.sendNoteOff(2, pitch);
         }
         pianoEngine.notifyUserKey("off", pitch);
@@ -122,6 +119,14 @@ export const App: React.FC = () => {
           hw.midiOutputMode === "playback" && Boolean(hw.midiOutputPort) && hw.muteInternalOnMidiOut;
         if (!muteInternalLive) {
           pianoEngine.sendSustainPedal(shaped, 1);
+        }
+        if (
+          hw.midiOutputMode === "playback" &&
+          Boolean(hw.midiOutputPort) &&
+          hw.midiInputPort !== hw.midiOutputPort &&
+          (hw.midiThruToOutput || (hw.localControlOff && !isVirtualLoopbackMidiPort(hw.midiOutputPort)))
+        ) {
+          midiOutputBridge.sendCC(2, 64, Math.round(shaped * 127));
         }
         pianoEngine.recordPracticePedal(shaped);
         st.setLiveSustainValue(shaped);

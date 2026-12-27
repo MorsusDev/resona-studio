@@ -410,18 +410,184 @@ export const ARRANGEMENT_MODES: ReadonlyArray<{ id: ArrangementMode; label: stri
   { id: "simple_bass", label: "Beginner (Bass)", hint: "Melody + single root bass notes" },
 ];
 
+const TRIAD_TEMPLATES: ReadonlyArray<{ intervals: readonly [number, number, number]; bonus: number }> = [
+  { intervals: [0, 4, 7], bonus: 1.2 },
+  { intervals: [0, 3, 7], bonus: 1.2 },
+  { intervals: [0, 3, 6], bonus: 0.45 },
+  { intervals: [0, 5, 7], bonus: 0.2 },
+];
+
+function detectSegmentTriadTs(
+  segNotes: NoteEvent[],
+  lhNotes: NoteEvent[]
+): { rootPc: number; intervals: readonly [number, number, number] } | null {
+  const pool = segNotes.length >= 3 ? segNotes : lhNotes;
+  if (pool.length === 0) return null;
+
+  const pcW = new Array<number>(12).fill(0);
+  let lowestPitch = 128;
+  for (const n of pool) {
+    if (n.pitch < lowestPitch) lowestPitch = n.pitch;
+  }
+  const bassPc = lowestPitch % 12;
+  let totalW = 0;
+  for (const n of pool) {
+    const dur = Math.max(0.06, n.offset - n.onset);
+    const velW = 0.6 + 0.4 * (n.velocity / 127);
+    const isBass = n.pitch <= lowestPitch + 2 || (n.pitch < 55 && n.hand === "L");
+    const w = dur * velW * (isBass ? 2.2 : 1.0);
+    pcW[n.pitch % 12] += w;
+    totalW += w;
+  }
+  if (totalW <= 1e-6) return null;
+
+  const activePcs: number[] = [];
+  for (let pc = 0; pc < 12; pc++) {
+    if (pcW[pc] / totalW >= 0.07) activePcs.push(pc);
+  }
+  const activeSet = new Set(activePcs);
+
+  let bestScore = -1e9;
+  let best: { rootPc: number; intervals: readonly [number, number, number] } | null = null;
+  if (activePcs.length >= 3) {
+    for (const root of activePcs) {
+      for (const tmpl of TRIAD_TEMPLATES) {
+        const pcs = tmpl.intervals.map((iv) => (root + iv) % 12);
+        if (!pcs.every((pc) => activeSet.has(pc))) continue;
+        const cov = pcs.reduce((s, pc) => s + pcW[pc], 0) / totalW;
+        if (cov < 0.66) continue;
+        let sc = cov * 10 + tmpl.bonus;
+        if (root === bassPc) sc += 1.6;
+        else if (pcs.includes(bassPc)) sc += 0.6;
+        else sc -= 1.0;
+        if (sc > bestScore) {
+          bestScore = sc;
+          best = { rootPc: root, intervals: tmpl.intervals };
+        }
+      }
+    }
+  }
+  if (best) return best;
+
+  const relSet = new Set(segNotes.map((n) => (n.pitch - bassPc + 120) % 12));
+  const intervals: readonly [number, number, number] =
+    relSet.has(3) && !relSet.has(4) ? (relSet.has(6) && !relSet.has(7) ? [0, 3, 6] : [0, 3, 7]) : [0, 4, 7];
+  return { rootPc: bassPc, intervals };
+}
+
+function voiceLeadBassTs(rootPc: number, prevBass: number | null, low = 36, high = 53): number {
+  const cands: number[] = [];
+  for (let p = low; p <= high; p++) {
+    if (p % 12 === rootPc) cands.push(p);
+  }
+  if (cands.length === 0) {
+    let p = 36 + rootPc;
+    while (p > high && p - 12 >= 28) p -= 12;
+    return p;
+  }
+  const target = prevBass ?? 45;
+  return cands.reduce((best, p) =>
+    Math.abs(p - target) < Math.abs(best - target) ||
+    (Math.abs(p - target) === Math.abs(best - target) && Math.abs(p - 45) < Math.abs(best - 45))
+      ? p
+      : best
+  );
+}
+
+function voiceLeadTriadTs(
+  rootPc: number,
+  intervals: readonly [number, number, number],
+  prevVoicing: number[] | null,
+  low = 48,
+  high = 64
+): number[] {
+  const pcs = intervals.map((iv) => (rootPc + iv) % 12);
+  const effHigh = Math.max(low + 5, Math.min(67, high));
+  const cands: number[][] = [];
+
+  for (let inv = 0; inv < 3; inv++) {
+    const ordered = [pcs[inv], pcs[(inv + 1) % 3], pcs[(inv + 2) % 3]];
+    for (let oct = 2; oct <= 5; oct++) {
+      const p0 = (oct + 1) * 12 + ordered[0];
+      if (p0 < low || p0 > effHigh) continue;
+      const v = [p0];
+      for (let j = 1; j < ordered.length; j++) {
+        const last = v[v.length - 1];
+        const step = ((ordered[j] - last) % 12 + 12) % 12 || 12;
+        v.push(last + step);
+      }
+      if (v[v.length - 1] <= effHigh && v[v.length - 1] - v[0] <= 12) {
+        cands.push(v);
+      }
+    }
+  }
+
+  if (cands.length === 0) {
+    const dyadLow = Math.max(43, low - 5);
+    const p0 = voiceLeadBassTs(rootPc, prevVoicing ? prevVoicing[0] : 50, dyadLow, Math.max(dyadLow, effHigh - 5));
+    if (p0 + 7 <= effHigh) return [p0, p0 + 7];
+    if (p0 + intervals[1] <= effHigh) return [p0, p0 + intervals[1]];
+    return [p0];
+  }
+
+  const center = 55;
+  if (prevVoicing && prevVoicing.length > 0) {
+    const prevMean = prevVoicing.reduce((a, b) => a + b, 0) / prevVoicing.length;
+    const prevSet = new Set(prevVoicing);
+    let best = cands[0];
+    let bestCost = 1e9;
+    for (const c of cands) {
+      let motion = 0;
+      let common = 0;
+      for (const p of c) {
+        let minD = 99;
+        for (const q of prevVoicing) minD = Math.min(minD, Math.abs(p - q));
+        motion += minD;
+        if (prevSet.has(p)) common += 1;
+      }
+      const cMean = c.reduce((a, b) => a + b, 0) / c.length;
+      const cost = motion - 1.5 * common + 0.18 * Math.abs(cMean - prevMean) + 0.08 * Math.abs(cMean - center);
+      if (cost < bestCost) {
+        bestCost = cost;
+        best = c;
+      }
+    }
+    return best;
+  }
+
+  return cands.reduce((best, c) => {
+    const bm = best.reduce((a, b) => a + b, 0) / best.length;
+    const cm = c.reduce((a, b) => a + b, 0) / c.length;
+    return Math.abs(cm - center) < Math.abs(bm - center) ? c : best;
+  });
+}
+
 export function simplifySongArrangement(
   notes: NoteEvent[],
   measures: MeasureMeta[],
-  mode: ArrangementMode
+  mode: ArrangementMode,
+  timeSignature = "4/4"
 ): NoteEvent[] {
   if (mode === "original" || notes.length === 0) return notes;
 
-  const out: NoteEvent[] = [];
+  const [beatsNumRaw, beatTypeRaw] = (timeSignature || "4/4").split("/").map((x) => parseInt(x, 10));
+  const beatsNum = [2, 3, 4, 6].includes(beatsNumRaw) ? beatsNumRaw : 4;
+  const beatType = [4, 8].includes(beatTypeRaw) ? beatTypeRaw : 4;
 
-  // 1. Right Hand Skyline Melody Extraction (keep highest pitch per 65ms cluster; drop ultra-fast passing ornaments in beginner mode)
+  const beatSecAt = (t: number): number => {
+    for (const m of measures) {
+      if (t >= m.start_sec && t < m.end_sec) {
+        if (m.bpm && m.bpm > 20) return 60 / m.bpm;
+        const quarters = beatsNum * (4 / beatType);
+        return Math.max(0.25, (m.end_sec - m.start_sec) / Math.max(1, quarters));
+      }
+    }
+    return 0.5;
+  };
+
+  // 1. Right-Hand Beat-Relative Skyline Melody Extraction
   const rh = notes.filter((n) => n.hand === "R").sort((a, b) => a.onset - b.onset || b.pitch - a.pitch);
-  const minRhGap = mode === "simple_bass" ? 0.16 : 0.09;
+  const rhOut: NoteEvent[] = [];
   let lastRhOnset = -10;
   let i = 0;
   while (i < rh.length) {
@@ -429,7 +595,7 @@ export function simplifySongArrangement(
     let topNote = rh[i];
     let secondNote: NoteEvent | null = null;
     i++;
-    while (i < rh.length && rh[i].onset - t0 <= 0.06) {
+    while (i < rh.length && rh[i].onset - t0 <= 0.055) {
       if (rh[i].pitch > topNote.pitch) {
         secondNote = topNote;
         topNote = rh[i];
@@ -438,84 +604,133 @@ export function simplifySongArrangement(
       }
       i++;
     }
+    const beatSec = beatSecAt(topNote.onset);
+    const minRhGap = mode === "simple_bass" ? Math.max(0.08, 0.44 * beatSec) : Math.max(0.055, 0.22 * beatSec);
     if (topNote.onset - lastRhOnset >= minRhGap) {
-      out.push({ ...topNote });
-      // In Early Intermediate mode, keep a gentle harmony note (3rd/6th) on strong accents if span <= 9st
+      if (rhOut.length > 0) {
+        const prev = rhOut[rhOut.length - 1];
+        if (prev.offset > topNote.onset - 0.015) {
+          prev.offset = Math.max(prev.onset + 0.06, topNote.onset - 0.015);
+        }
+      }
+      const topCopy = { ...topNote };
+      rhOut.push(topCopy);
       if (
         mode === "block_chords" &&
         secondNote &&
         topNote.pitch - secondNote.pitch >= 3 &&
         topNote.pitch - secondNote.pitch <= 9 &&
-        topNote.velocity >= 78
+        topNote.velocity >= 76
       ) {
-        out.push({ ...secondNote });
+        rhOut.push({
+          ...secondNote,
+          onset: topCopy.onset,
+          offset: Math.min(secondNote.offset, topCopy.offset),
+        });
       }
       lastRhOnset = topNote.onset;
     }
   }
 
-  // 2. Left Hand Simplification per Measure (or half-measure for block chords)
-  const lh = notes.filter((n) => n.hand === "L").sort((a, b) => a.onset - b.onset || a.pitch - b.pitch);
-  if (measures.length > 0 && lh.length > 0) {
-    let lhPtr = 0;
+  // 2. Left-Hand Meter-Aware, Voice-Led Harmonic Accompaniment
+  const lhOut: NoteEvent[] = [];
+  let prevBass: number | null = null;
+  let prevTriad: number[] | null = null;
+  let lhSeq = 0;
+
+  const emitLh = (pitch: number, onset: number, offset: number, vel: number) => {
+    lhSeq += 1;
+    lhOut.push({
+      id: `simp_l_${lhSeq}`,
+      pitch: Math.max(21, Math.min(108, pitch)),
+      onset: Math.max(0, onset),
+      offset: Math.max(onset + 0.08, offset),
+      velocity: Math.max(32, Math.min(92, Math.round(vel))),
+      hand: "L",
+    });
+  };
+
+  if (measures.length > 0) {
     for (const m of measures) {
-      while (lhPtr < lh.length && lh[lhPtr].onset < m.start_sec - 0.04) lhPtr++;
-      const mLh: NoteEvent[] = [];
-      let k = lhPtr;
-      while (k < lh.length && lh[k].onset < m.end_sec - 0.04) {
-        mLh.push(lh[k]);
-        k++;
-      }
+      const mAll = notes.filter((n) => n.onset >= m.start_sec - 0.04 && n.onset < m.end_sec - 0.04);
+      const mLh = mAll.filter((n) => n.hand === "L");
       if (mLh.length === 0) continue;
 
-      const barDur = Math.max(0.4, m.end_sec - m.start_sec);
+      const mRh = rhOut.filter((n) => n.onset >= m.start_sec - 0.04 && n.onset < m.end_sec - 0.04);
+      const rhFloor = mRh.length > 0 ? Math.min(...mRh.map((n) => n.pitch)) : 72;
+      const lhCeiling = Math.max(50, Math.min(64, rhFloor - 2));
+      const avgVel = mLh.reduce((s, n) => s + n.velocity, 0) / mLh.length;
+      const softVel = Math.min(76, Math.max(48, avgVel - 4));
+      const barDur = Math.max(0.35, m.end_sec - m.start_sec);
+
+      const triadInfo = detectSegmentTriadTs(mAll, mLh);
+      if (!triadInfo) continue;
+
       if (mode === "simple_bass") {
-        // Pick the deepest / earliest bass anchor and sustain smoothly across the bar
-        const lowest = mLh.reduce((acc, cur) => (cur.pitch < acc.pitch ? cur : acc), mLh[0]);
-        const bassPitch = lowest.pitch < 36 ? lowest.pitch + 12 : lowest.pitch > 58 ? lowest.pitch - 12 : lowest.pitch;
-        out.push({
-          ...lowest,
-          id: `simp_lb_${m.number}`,
-          pitch: bassPitch,
-          onset: m.start_sec,
-          offset: Math.max(m.start_sec + 0.35, m.end_sec - 0.06),
-          velocity: Math.min(82, lowest.velocity),
-          hand: "L",
-        });
-      } else {
-        // Block Chords: up to 2 clean bass+chord blocks per bar (first half & second half)
-        const midT = m.start_sec + barDur * 0.5;
-        const halves: Array<{ start: number; end: number; items: NoteEvent[] }> = [
-          { start: m.start_sec, end: midT, items: mLh.filter((n) => n.onset < midT - 0.04) },
-          { start: midT, end: m.end_sec, items: mLh.filter((n) => n.onset >= midT - 0.04) },
-        ];
-        halves.forEach((hf, hIdx) => {
-          if (hf.items.length === 0) return;
-          // Choose up to 3 distinct pitch classes collapsed into comfortable 1-octave LH block (C3..B3 / 48..59)
-          const uniquePitches = Array.from(new Set(hf.items.map((x) => x.pitch))).sort((a, b) => a - b);
-          const root = uniquePitches[0];
-          const chosen = [root];
-          for (const p of uniquePitches.slice(1)) {
-            if (chosen.length >= 3) break;
-            if (p - root <= 12 && p - chosen[chosen.length - 1] >= 2) {
-              chosen.push(p);
-            }
+        if (beatsNum === 4 && beatType === 4) {
+          const midT = m.start_sec + 0.5 * barDur;
+          const t1 = detectSegmentTriadTs(
+            mAll.filter((n) => n.onset < midT - 0.04),
+            mLh.filter((n) => n.onset < midT - 0.04)
+          );
+          const t2 = detectSegmentTriadTs(
+            mAll.filter((n) => n.onset >= midT - 0.04),
+            mLh.filter((n) => n.onset >= midT - 0.04)
+          );
+          if (t1 && t2 && t1.rootPc !== t2.rootPc) {
+            const b1 = voiceLeadBassTs(t1.rootPc, prevBass, 36, Math.min(53, lhCeiling - 3));
+            const b2 = voiceLeadBassTs(t2.rootPc, b1, 36, Math.min(53, lhCeiling - 3));
+            emitLh(b1, m.start_sec, midT - 0.04, softVel);
+            emitLh(b2, midT, m.end_sec - 0.05, softVel);
+            prevBass = b2;
+            continue;
           }
-          chosen.forEach((p, cIdx) => {
-            out.push({
-              ...hf.items[0],
-              id: `simp_lc_${m.number}_${hIdx}_${cIdx}`,
-              pitch: p,
-              onset: hf.start,
-              offset: Math.max(hf.start + 0.25, hf.end - 0.05),
-              velocity: Math.min(78, hf.items[0].velocity),
-              hand: "L",
-            });
-          });
-        });
+        }
+        const bassP = voiceLeadBassTs(triadInfo.rootPc, prevBass, 36, Math.min(53, lhCeiling - 3));
+        emitLh(bassP, m.start_sec, m.end_sec - 0.05, softVel);
+        prevBass = bassP;
+        continue;
+      }
+
+      if (beatsNum === 3 && beatType === 4) {
+        const beatDur = barDur / 3;
+        const bassP = voiceLeadBassTs(triadInfo.rootPc, prevBass, 36, Math.min(50, lhCeiling - 5));
+        const voicing = voiceLeadTriadTs(triadInfo.rootPc, triadInfo.intervals, prevTriad, Math.max(48, bassP + 5), lhCeiling);
+        emitLh(bassP, m.start_sec, m.start_sec + beatDur * 0.94, softVel + 2);
+        for (const p of voicing) emitLh(p, m.start_sec + beatDur, m.end_sec - 0.05, softVel - 4);
+        prevBass = bassP;
+        prevTriad = voicing;
+      } else if ((beatsNum === 6 && beatType === 8) || (beatsNum === 2 && beatType === 4)) {
+        const midT = m.start_sec + 0.5 * barDur;
+        const bassP = voiceLeadBassTs(triadInfo.rootPc, prevBass, 36, Math.min(50, lhCeiling - 5));
+        const voicing = voiceLeadTriadTs(triadInfo.rootPc, triadInfo.intervals, prevTriad, Math.max(48, bassP + 5), lhCeiling);
+        emitLh(bassP, m.start_sec, midT - 0.04, softVel);
+        for (const p of voicing) emitLh(p, midT, m.end_sec - 0.05, softVel - 4);
+        prevBass = bassP;
+        prevTriad = voicing;
+      } else {
+        const midT = m.start_sec + 0.5 * barDur;
+        const h1All = mAll.filter((n) => n.onset < midT - 0.04);
+        const h2All = mAll.filter((n) => n.onset >= midT - 0.04);
+        const h1Lh = mLh.filter((n) => n.onset < midT - 0.04);
+        const h2Lh = mLh.filter((n) => n.onset >= midT - 0.04);
+
+        const t1 = detectSegmentTriadTs(h1All, h1Lh) ?? triadInfo;
+        const v1 = voiceLeadTriadTs(t1.rootPc, t1.intervals, prevTriad, 48, lhCeiling);
+        for (const p of v1) emitLh(p, m.start_sec, midT - 0.04, softVel);
+        prevTriad = v1;
+        prevBass = v1[0];
+
+        if (h2Lh.length > 0) {
+          const t2 = detectSegmentTriadTs(h2All, h2Lh) ?? t1;
+          const v2 = voiceLeadTriadTs(t2.rootPc, t2.intervals, prevTriad, 48, lhCeiling);
+          for (const p of v2) emitLh(p, midT, m.end_sec - 0.05, softVel - 3);
+          prevTriad = v2;
+          prevBass = v2[0];
+        }
       }
     }
   }
 
-  return out.sort((a, b) => a.onset - b.onset || a.pitch - b.pitch);
+  return [...rhOut, ...lhOut].sort((a, b) => a.onset - b.onset || a.pitch - b.pitch);
 }

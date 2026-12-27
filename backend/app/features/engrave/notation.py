@@ -26,6 +26,105 @@ _FLAT_SPELLING = [
     ("G", -1), ("G", 0), ("A", -1), ("A", 0), ("B", -1), ("B", 0),
 ]
 
+_SHARP_ORDER = ("F", "C", "G", "D", "A", "E", "B")
+_FLAT_ORDER = ("B", "E", "A", "D", "G", "C", "F")
+_STEP_TO_NATURAL_PC = {"C": 0, "D": 2, "E": 4, "F": 5, "G": 7, "A": 9, "B": 11}
+_PC_TO_NATURAL_STEP = {v: k for k, v in _STEP_TO_NATURAL_PC.items()}
+_ALTER_TO_ACCIDENTAL = {
+    -2: "flat-flat",
+    -1: "flat",
+    0: "natural",
+    1: "sharp",
+    2: "double-sharp",
+}
+
+
+def key_signature_alters(fifths: int) -> Dict[str, int]:
+    """Return active key-signature alteration (`-1`, `0`, `+1`) for each diatonic letter `C..B`."""
+    alters = {step: 0 for step in _STEP_TO_NATURAL_PC}
+    clamped = max(-7, min(7, int(fifths)))
+    if clamped > 0:
+        for step in _SHARP_ORDER[:clamped]:
+            alters[step] = 1
+    elif clamped < 0:
+        for step in _FLAT_ORDER[:-clamped]:
+            alters[step] = -1
+    return alters
+
+
+def build_key_spelling(fifths: int, is_minor: bool = False) -> List[Tuple[str, int]]:
+    """Build a key-aware 12-pitch-class `(step, alter)` table for any Major/Minor key.
+
+    Guarantees:
+    - All 7 diatonic scale degrees spell cleanly with zero spurious accidentals
+      (e.g., `E#` in `F# Major`, `Cb` in `Gb Major`/`Eb Minor`).
+    - Minor keys spell the harmonic-minor leading tone as a raised 7th (e.g., `C#` in `D Minor`,
+      `F#` in `G Minor`, `G#` in `A Minor`, `E#` in `F# Minor`, `B#` in `C# Minor`) and the
+      Neapolitan `b2` as a flat (`Bb` in `A Minor`, `Eb` in `D Minor`).
+    - Major keys follow standard tonal spelling (`#1`/`b2`, `b3`, `#4`, `b6`, `b7`), preferring
+      natural white-key spellings over exotic enharmonics whenever available.
+    """
+    key_alters = key_signature_alters(fifths)
+    table: List[Optional[Tuple[str, int]]] = [None] * 12
+
+    # 1. Place all 7 diatonic degrees of the key signature verbatim
+    for step, alter in key_alters.items():
+        pc = (_STEP_TO_NATURAL_PC[step] + alter) % 12
+        table[pc] = (step, alter)
+
+    # 2. In minor keys, spell the harmonic-minor leading tone (#7) cleanly if single-accidental
+    if is_minor:
+        minor_tonic_pc = (fifths * 7 + 9) % 12
+        lead_pc = (minor_tonic_pc - 1) % 12
+        if table[lead_pc] is None:
+            # Raised 7th letter is one step below tonic letter (e.g., G# for A, C# for D, E# for F#, B# for C#)
+            tonic_step = table[minor_tonic_pc][0] if table[minor_tonic_pc] is not None else "A"
+            letters = ("C", "D", "E", "F", "G", "A", "B")
+            lead_step = letters[(letters.index(tonic_step) - 1) % 7]
+            diff = (lead_pc - _STEP_TO_NATURAL_PC[lead_step]) % 12
+            if diff > 6:
+                diff -= 12
+            if abs(diff) <= 1:
+                table[lead_pc] = (lead_step, diff)
+
+    # 3. Fill remaining chromatic pitch classes idiomatically
+    tonic_pc = (fifths * 7 + (9 if is_minor else 0)) % 12
+    for pc in range(12):
+        if table[pc] is not None:
+            continue
+        # White-key chromatic tones are always cleanest as naturals (cancels a key sharp/flat)
+        if pc in _PC_TO_NATURAL_STEP:
+            table[pc] = (_PC_TO_NATURAL_STEP[pc], 0)
+            continue
+
+        rel = (pc - tonic_pc) % 12
+        if is_minor:
+            # b2 (Neapolitan) -> flat; #3, #4, #6, #7 -> sharp (unless deep flat key <= -4)
+            use_flat = (rel == 1) or (fifths <= -4)
+        else:
+            # Major: b3, b7 -> flat; #4 -> sharp; #1 -> sharp unless deep flat; b6 -> flat unless sharp key
+            if rel in (3, 10):
+                use_flat = True
+            elif rel == 6:
+                use_flat = False
+            elif rel == 1:
+                use_flat = fifths <= -3
+            elif rel == 8:
+                use_flat = fifths <= 0
+            else:
+                use_flat = fifths < 0
+        table[pc] = _FLAT_SPELLING[pc] if use_flat else _SHARP_SPELLING[pc]
+
+    return [x if x is not None else _SHARP_SPELLING[i] for i, x in enumerate(table)]
+
+
+def midi_to_step_alter_octave(midi_p: int, spelling: Sequence[Tuple[str, int]]) -> Tuple[str, int, int]:
+    """Convert MIDI pitch to exact MusicXML `(step, alter, octave)` including B#/Cb octave wraps."""
+    step, alter = spelling[midi_p % 12]
+    natural_pc = _STEP_TO_NATURAL_PC[step]
+    octave = ((midi_p - alter - natural_pc) // 12) - 1
+    return step, alter, octave
+
 # Chord templates: (musicxml_kind, interval_set, min_coverage_ratio, priority_bonus)
 _CHORD_TEMPLATES: List[Tuple[str, set, float, float]] = [
     ("major", {0, 4, 7}, 0.72, 1.2),
@@ -418,6 +517,7 @@ def detect_weighted_chord_label(
     bar_notes: Sequence[Dict],
     prefer_flats: bool,
     key_fifths: int = 0,
+    is_minor: bool = False,
 ) -> Optional[Tuple[str, str, str]]:
     """Duration- and bass-weighted chord detector (avoids passing-tone false labels like Caug)."""
     if len(bar_notes) < 3:
@@ -472,7 +572,7 @@ def detect_weighted_chord_label(
     if best is None:
         return None
     _, root_pc, kind = best
-    spelling = _FLAT_SPELLING if prefer_flats else _SHARP_SPELLING
+    spelling = build_key_spelling(key_fifths, is_minor=is_minor)
     step, alter = spelling[root_pc]
     return step, str(alter), kind
 
@@ -834,37 +934,14 @@ def _beam_group_index(tick: int, divisions: int, beats_num: int, beat_type: int)
     return tick // divisions
 
 
-def emit_voice_measure(
-    measure_el: ET.Element,
+def _tokenize_voice_events(
     events: List[Tuple[int, int, List[Tuple[int, Optional[int], bool]]]],
     measure_ticks: int,
     divisions: int,
     beats_num: int,
     beat_type: int,
-    staff: int,
-    voice: str,
-    prefer_flats: bool,
-    show_fingerings: bool = True,
-    stem_dir: Optional[str] = None,
-    fingering_state: Optional[Dict[str, object]] = None,
-) -> None:
-    """Emit one complete voice across `[0, measure_ticks)` with beat-grouped ties, rests, and beams."""
-    spelling = _FLAT_SPELLING if prefer_flats else _SHARP_SPELLING
-    f_state = fingering_state if fingering_state is not None else {}
-
-    # Empty bar -> single clean whole-measure rest
-    if not events:
-        n_el = ET.SubElement(measure_el, "note")
-        ET.SubElement(n_el, "rest", {"measure": "yes"})
-        ET.SubElement(n_el, "duration").text = str(measure_ticks)
-        ET.SubElement(n_el, "voice").text = voice
-        ET.SubElement(n_el, "staff").text = str(staff)
-        f_state["after_rest"] = True
-        return
-
-    # Flatten into an ordered list of timed tokens (rests & note/chord segments) for beam planning
-    # Token: ("rest", s, e, ntype, dotted, None, False, False)
-    #     or ("note", s, e, ntype, dotted, pf_list, tie_start, tie_stop)
+) -> List[Tuple]:
+    """Flatten voice events into beat-grouped rest/note segment tokens across `[0, measure_ticks)`."""
     tokens: List[Tuple] = []
     cursor = 0
     for start_t, end_t, pf_list in sorted(events, key=lambda x: x[0]):
@@ -894,6 +971,129 @@ def emit_voice_measure(
             cursor, measure_ticks, measure_ticks, divisions, beats_num, beat_type, is_rest=True
         ):
             tokens.append(("rest", rs, re, rtype, rdot, None, False, False))
+    return tokens
+
+
+def _resolve_staff_accidentals(
+    voice_token_lists: Sequence[List[Tuple]],
+    spelling: Sequence[Tuple[str, int]],
+    key_fifths: int,
+) -> Dict[Tuple[int, int, int], str]:
+    """Resolve printed MusicXML `<accidental>` values chronologically across all voices on one staff.
+
+    Tracks active alteration per `(step, octave)` starting from the key signature at barline start,
+    skipping intra-measure tied continuations (`tie_stop=True`). Returns a map
+    `(voice_slot, tok_idx, midi_p) -> accidental_text`.
+    """
+    key_alters = key_signature_alters(key_fifths)
+    acc_state: Dict[Tuple[str, int], int] = {}
+    items: List[Tuple[int, int, int, int]] = []  # (start_tick, midi_p, voice_slot, tok_idx)
+
+    for v_slot, toks in enumerate(voice_token_lists):
+        for tok_idx, tok in enumerate(toks):
+            kind, s, _e, _ntype, _dotted, pf_list, _tie_start, tie_stop = tok
+            if kind != "note" or tie_stop or not pf_list:
+                continue
+            seen_p = set()
+            for p, _f, _fl in pf_list:
+                if p not in seen_p:
+                    seen_p.add(p)
+                    items.append((s, p, v_slot, tok_idx))
+
+    items.sort(key=lambda x: (x[0], x[1], x[2], x[3]))
+    resolved: Dict[Tuple[int, int, int], str] = {}
+
+    for _s, midi_p, v_slot, tok_idx in items:
+        step, alter, octave = midi_to_step_alter_octave(midi_p, spelling)
+        expected = acc_state.get((step, octave), key_alters[step])
+        if alter != expected:
+            acc_text = _ALTER_TO_ACCIDENTAL.get(alter)
+            if acc_text:
+                resolved[(v_slot, tok_idx, midi_p)] = acc_text
+            acc_state[(step, octave)] = alter
+    return resolved
+
+
+def _sanitize_chord_fingerings(
+    ordered_pf: List[Tuple[int, Tuple[Optional[int], bool]]],
+    staff: int,
+) -> List[Tuple[int, Tuple[Optional[int], bool]]]:
+    """Ensure multi-note chords quantized from arpeggios never display duplicate finger numbers."""
+    if len(ordered_pf) <= 1:
+        return ordered_pf
+    fingers = [f for _, (f, _) in ordered_pf if f in (1, 2, 3, 4, 5)]
+    if len(fingers) == len(ordered_pf) and len(set(fingers)) == len(fingers):
+        return ordered_pf
+
+    k = len(ordered_pf)
+    span = ordered_pf[-1][0] - ordered_pf[0][0]
+    presets = {
+        2: [1, 5] if span >= 8 else [1, 3],
+        3: [1, 3, 5],
+        4: [1, 2, 4, 5],
+    }
+    spread = presets.get(k, [min(5, 1 + round(4 * j / max(1, k - 1))) for j in range(k)])
+    if staff == 2:
+        # Bass/LH: lowest pitch gets pinky (5), highest pitch gets thumb (1)
+        spread = list(reversed(spread))
+
+    out: List[Tuple[int, Tuple[Optional[int], bool]]] = []
+    for idx, (midi_p, (finger, locked)) in enumerate(ordered_pf):
+        if locked and finger in (1, 2, 3, 4, 5):
+            out.append((midi_p, (finger, locked)))
+        else:
+            out.append((midi_p, (spread[idx], False)))
+    return out
+
+
+def emit_voice_measure(
+    measure_el: ET.Element,
+    events: List[Tuple[int, int, List[Tuple[int, Optional[int], bool]]]],
+    measure_ticks: int,
+    divisions: int,
+    beats_num: int,
+    beat_type: int,
+    staff: int,
+    voice: str,
+    prefer_flats: bool,
+    show_fingerings: bool = True,
+    stem_dir: Optional[str] = None,
+    fingering_state: Optional[Dict[str, object]] = None,
+    key_fifths: int = 0,
+    is_minor: bool = False,
+    spelling: Optional[Sequence[Tuple[str, int]]] = None,
+    tokens_override: Optional[List[Tuple]] = None,
+    accidental_map: Optional[Dict[Tuple[int, int, int], str]] = None,
+    voice_slot: int = 0,
+) -> None:
+    """Emit one complete voice across `[0, measure_ticks)` with beat-grouped ties, rests, beams, and accidentals."""
+    eff_spelling = (
+        spelling
+        if spelling is not None
+        else (build_key_spelling(key_fifths, is_minor=is_minor) if (key_fifths != 0 or is_minor or not prefer_flats) else _FLAT_SPELLING)
+    )
+    f_state = fingering_state if fingering_state is not None else {}
+
+    # Empty bar -> single clean whole-measure rest
+    if not events and not tokens_override:
+        n_el = ET.SubElement(measure_el, "note")
+        ET.SubElement(n_el, "rest", {"measure": "yes"})
+        ET.SubElement(n_el, "duration").text = str(measure_ticks)
+        ET.SubElement(n_el, "voice").text = voice
+        ET.SubElement(n_el, "staff").text = str(staff)
+        f_state["after_rest"] = True
+        return
+
+    tokens = (
+        tokens_override
+        if tokens_override is not None
+        else _tokenize_voice_events(events, measure_ticks, divisions, beats_num, beat_type)
+    )
+    eff_acc_map = (
+        accidental_map
+        if accidental_map is not None
+        else _resolve_staff_accidentals([tokens], eff_spelling, key_fifths)
+    )
 
     # Compute clean beat-grouped beam tags for consecutive beamable notes (8th, 16th, & 32nd)
     beam1: Dict[int, str] = {}
@@ -986,12 +1186,12 @@ def emit_voice_measure(
                 f_state["after_rest"] = True
             continue
 
-        # Deduplicate pitches while keeping first finger assignment
+        # Deduplicate pitches while keeping first finger assignment, and fix duplicate chord fingers
         dedup: Dict[int, Tuple[Optional[int], bool]] = {}
         for p, f, fl in pf_list:
             if p not in dedup:
                 dedup[p] = (f, fl)
-        ordered_pf = sorted(dedup.items(), key=lambda x: x[0])
+        ordered_pf = _sanitize_chord_fingerings(sorted(dedup.items(), key=lambda x: x[0]), staff=staff)
         pitches_tuple = tuple(p for p, _ in ordered_pf)
 
         # Sparse, human-like fingering display: avoid spamming numbers on every beat/chord
@@ -1032,8 +1232,7 @@ def emit_voice_measure(
             if p_idx > 0:
                 ET.SubElement(n_el, "chord")
             pitch_el = ET.SubElement(n_el, "pitch")
-            step, alter = spelling[midi_p % 12]
-            octave = (midi_p // 12) - 1
+            step, alter, octave = midi_to_step_alter_octave(midi_p, eff_spelling)
             ET.SubElement(pitch_el, "step").text = step
             if alter != 0:
                 ET.SubElement(pitch_el, "alter").text = str(alter)
@@ -1047,6 +1246,9 @@ def emit_voice_measure(
             ET.SubElement(n_el, "type").text = ntype
             if dotted:
                 ET.SubElement(n_el, "dot")
+            acc_text = eff_acc_map.get((voice_slot, idx, midi_p))
+            if acc_text:
+                ET.SubElement(n_el, "accidental").text = acc_text
             if stem_dir and p_idx == 0:
                 ET.SubElement(n_el, "stem").text = stem_dir
             ET.SubElement(n_el, "staff").text = str(staff)
@@ -1077,3 +1279,89 @@ def emit_voice_measure(
                 if emit_finger:
                     tech = ET.SubElement(notations, "technical")
                     ET.SubElement(tech, "fingering").text = str(finger)
+
+
+def emit_staff_measure_voices(
+    measure_el: ET.Element,
+    v1_events: List[Tuple[int, int, List[Tuple[int, Optional[int], bool]]]],
+    v2_events: List[Tuple[int, int, List[Tuple[int, Optional[int], bool]]]],
+    measure_ticks: int,
+    divisions: int,
+    beats_num: int,
+    beat_type: int,
+    staff: int,
+    v1_name: str,
+    v2_name: str,
+    prefer_flats: bool,
+    key_fifths: int = 0,
+    is_minor: bool = False,
+    show_fingerings: bool = True,
+    fingering_state: Optional[Dict[str, object]] = None,
+) -> None:
+    """Emit 1 or 2 voices for one staff with shared chronological accidental resolution."""
+    spelling = build_key_spelling(key_fifths, is_minor=is_minor)
+    if not v2_events:
+        emit_voice_measure(
+            measure_el,
+            v1_events,
+            measure_ticks,
+            divisions,
+            beats_num,
+            beat_type,
+            staff=staff,
+            voice=v1_name,
+            prefer_flats=prefer_flats,
+            show_fingerings=show_fingerings,
+            stem_dir=None,
+            fingering_state=fingering_state,
+            key_fifths=key_fifths,
+            is_minor=is_minor,
+            spelling=spelling,
+        )
+        return
+
+    toks_v1 = _tokenize_voice_events(v1_events, measure_ticks, divisions, beats_num, beat_type)
+    toks_v2 = _tokenize_voice_events(v2_events, measure_ticks, divisions, beats_num, beat_type)
+    acc_map = _resolve_staff_accidentals([toks_v1, toks_v2], spelling, key_fifths)
+
+    emit_voice_measure(
+        measure_el,
+        v1_events,
+        measure_ticks,
+        divisions,
+        beats_num,
+        beat_type,
+        staff=staff,
+        voice=v1_name,
+        prefer_flats=prefer_flats,
+        show_fingerings=show_fingerings,
+        stem_dir="up",
+        fingering_state=fingering_state,
+        key_fifths=key_fifths,
+        is_minor=is_minor,
+        spelling=spelling,
+        tokens_override=toks_v1,
+        accidental_map=acc_map,
+        voice_slot=0,
+    )
+    backup_el = ET.SubElement(measure_el, "backup")
+    ET.SubElement(backup_el, "duration").text = str(measure_ticks)
+    emit_voice_measure(
+        measure_el,
+        v2_events,
+        measure_ticks,
+        divisions,
+        beats_num,
+        beat_type,
+        staff=staff,
+        voice=v2_name,
+        prefer_flats=prefer_flats,
+        show_fingerings=False,
+        stem_dir="down",
+        key_fifths=key_fifths,
+        is_minor=is_minor,
+        spelling=spelling,
+        tokens_override=toks_v2,
+        accidental_map=acc_map,
+        voice_slot=1,
+    )
