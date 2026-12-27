@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import {
+  ArrowUpCircle,
   Camera,
   Flame,
   Hand,
@@ -73,6 +74,13 @@ export const TransportBar: React.FC = () => {
   const setCompanionModalOpen = useStudioStore((s) => s.setCompanionModalOpen);
   const setHandMirrorOpen = useStudioStore((s) => s.setHandMirrorOpen);
   const enterPracticeStage = useStudioStore((s) => s.enterPracticeStage);
+  const updateInfo = useStudioStore((s) => s.updateInfo);
+  const skippedUpdateVersion = useStudioStore((s) => s.skippedUpdateVersion);
+  const setUpdateModalOpen = useStudioStore((s) => s.setUpdateModalOpen);
+
+  const showUpdatePill = Boolean(
+    updateInfo?.update_available && updateInfo.latest_version !== skippedUpdateVersion
+  );
 
   // Live timecode DOM update (0 React re-renders; only writes DOM when 0.1s text changes)
   useEffect(() => {
@@ -277,6 +285,18 @@ export const TransportBar: React.FC = () => {
 
       {/* Right: Practice Stage Button + Segmented Layout Switch + Matte Export Menu + Inspector Toggle */}
       <div className="flex items-center gap-2.5">
+        {showUpdatePill && updateInfo && (
+          <button
+            type="button"
+            onClick={() => setUpdateModalOpen(true)}
+            className="inline-flex items-center gap-1.5 h-[32px] px-2.5 rounded-md bg-[#48b884]/14 hover:bg-[#48b884]/22 border border-[#48b884]/35 text-[#68c99a] text-[12.5px] font-medium mono-num cursor-pointer transition-colors shrink-0"
+            title={`Resona Studio v${updateInfo.latest_version} is available — click to update`}
+          >
+            <ArrowUpCircle className="w-3.5 h-3.5" />
+            <span>v{updateInfo.latest_version}</span>
+          </button>
+        )}
+
         <button
           type="button"
           disabled={!currentSong}

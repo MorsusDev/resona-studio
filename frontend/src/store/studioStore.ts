@@ -22,11 +22,14 @@ import { masterClock } from "../audio/masterClock";
 import { micFollowerClient } from "../audio/micFollowerClient";
 import { pianoEngine, type PianoToneId, type PlayAlongMetrics, type WaitHandMode } from "../audio/pianoEngine";
 import {
+  checkForAppUpdate,
   configureWled,
+  getAppVersion,
   getDesktopBackendStatus,
   getNativeAudioStatus,
   isTauriDesktop,
   resolveDesktopBackendUrl,
+  type AppUpdateInfo,
   type DesktopBackendStatus,
   type NativeAudioStatus,
 } from "../desktop/tauriBridge";
@@ -57,6 +60,60 @@ export type RollFxPreset = "cinema" | "studio" | "minimal";
 export type PracticeStageMode = "play_along" | "spotlight";
 export type SpotlightTier = "rehearsal" | "interpretation" | "recital";
 export type ReviewPlaybackMode = "both" | "take" | "score";
+export type UpdateCheckStatus = "idle" | "checking" | "available" | "up_to_date" | "error";
+
+const UPDATE_PREFS_STORAGE_KEY = "resona_update_prefs_v1";
+const AUTO_UPDATE_CHECK_INTERVAL_MS = 12 * 60 * 60 * 1000;
+
+interface UpdatePrefs {
+  autoCheckUpdates: boolean;
+  skippedUpdateVersion: string | null;
+  lastUpdateCheckMs: number;
+  cachedUpdateInfo: AppUpdateInfo | null;
+}
+
+function loadUpdatePrefs(): UpdatePrefs {
+  try {
+    const raw = window.localStorage.getItem(UPDATE_PREFS_STORAGE_KEY);
+    if (!raw) {
+      return {
+        autoCheckUpdates: true,
+        skippedUpdateVersion: null,
+        lastUpdateCheckMs: 0,
+        cachedUpdateInfo: null,
+      };
+    }
+    const parsed = JSON.parse(raw) as Partial<UpdatePrefs>;
+    const cached =
+      parsed.cachedUpdateInfo &&
+      typeof parsed.cachedUpdateInfo === "object" &&
+      typeof parsed.cachedUpdateInfo.latest_version === "string" &&
+      typeof parsed.cachedUpdateInfo.current_version === "string"
+        ? parsed.cachedUpdateInfo
+        : null;
+    return {
+      autoCheckUpdates: typeof parsed.autoCheckUpdates === "boolean" ? parsed.autoCheckUpdates : true,
+      skippedUpdateVersion: typeof parsed.skippedUpdateVersion === "string" ? parsed.skippedUpdateVersion : null,
+      lastUpdateCheckMs: typeof parsed.lastUpdateCheckMs === "number" ? parsed.lastUpdateCheckMs : 0,
+      cachedUpdateInfo: cached,
+    };
+  } catch {
+    return {
+      autoCheckUpdates: true,
+      skippedUpdateVersion: null,
+      lastUpdateCheckMs: 0,
+      cachedUpdateInfo: null,
+    };
+  }
+}
+
+function saveUpdatePrefs(prefs: UpdatePrefs): void {
+  try {
+    window.localStorage.setItem(UPDATE_PREFS_STORAGE_KEY, JSON.stringify(prefs));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
 
 export interface ReviewOverlayState {
   result: TakeCompareResult;
@@ -202,6 +259,16 @@ interface StudioState {
   exportModal: "mp4" | "wav" | null;
   commandPaletteOpen: boolean;
 
+  // App Updates
+  appVersion: string | null;
+  updateStatus: UpdateCheckStatus;
+  updateInfo: AppUpdateInfo | null;
+  updateError: string | null;
+  updateModalOpen: boolean;
+  autoCheckUpdates: boolean;
+  skippedUpdateVersion: string | null;
+  lastUpdateCheckMs: number;
+
   // Hardware WebMIDI & Ergonomics
   midiDevices: string[];
   midiOutputDevices: string[];
@@ -340,6 +407,10 @@ interface StudioState {
   deleteSongById: (id: string) => Promise<void>;
   setMidiDevices: (devs: string[]) => void;
   setLiveKey: (type: "on" | "off", pitch: number) => void;
+  checkForUpdates: (opts?: { manual?: boolean }) => Promise<void>;
+  setUpdateModalOpen: (open: boolean) => void;
+  skipUpdateVersion: (version: string) => void;
+  setAutoCheckUpdates: (enabled: boolean) => void;
 }
 
 function syncEngineFromState(st: StudioState): void {
@@ -448,6 +519,7 @@ function alignCapturedTakeToReference(
 }
 
 const initialHardware = loadHardwareSettings();
+const initialUpdatePrefs = loadUpdatePrefs();
 masterClock.setPreferredLatencyHint(initialHardware.latencyMode);
 setActiveNoteNaming(initialHardware.noteNaming);
 applyHandPaletteCss(initialHardware.handPaletteId);
@@ -607,6 +679,15 @@ export const useStudioStore = create<StudioState>((set, get) => {
     exportModal: null,
     commandPaletteOpen: false,
 
+    appVersion: null,
+    updateStatus: initialUpdatePrefs.cachedUpdateInfo?.update_available ? "available" : "idle",
+    updateInfo: initialUpdatePrefs.cachedUpdateInfo,
+    updateError: null,
+    updateModalOpen: false,
+    autoCheckUpdates: initialUpdatePrefs.autoCheckUpdates,
+    skippedUpdateVersion: initialUpdatePrefs.skippedUpdateVersion,
+    lastUpdateCheckMs: initialUpdatePrefs.lastUpdateCheckMs,
+
     midiDevices: [],
     midiOutputDevices: [],
     livePressedPitches: [],
@@ -618,6 +699,34 @@ export const useStudioStore = create<StudioState>((set, get) => {
 
     init: async () => {
       try {
+        if (isTauriDesktop()) {
+          void getAppVersion().then((ver) => {
+            if (!ver) return;
+            const cur = get();
+            const cached = cur.updateInfo;
+            // Invalidate stale timestamp or cached result whenever the installed version changes
+            if ((!cached && cur.lastUpdateCheckMs > 0) || (cached && cached.current_version !== ver)) {
+              saveUpdatePrefs({
+                autoCheckUpdates: cur.autoCheckUpdates,
+                skippedUpdateVersion: cur.skippedUpdateVersion,
+                lastUpdateCheckMs: 0,
+                cachedUpdateInfo: null,
+              });
+              set({
+                appVersion: ver,
+                updateInfo: null,
+                updateStatus: "idle",
+                lastUpdateCheckMs: 0,
+              });
+            } else {
+              set({ appVersion: ver });
+            }
+            window.setTimeout(() => {
+              void get().checkForUpdates({ manual: false });
+            }, 1500);
+          });
+        }
+
         const desktopBase = await resolveDesktopBackendUrl();
         if (desktopBase) setApiBaseUrl(desktopBase);
         // Preload Grand Piano samples in the background after backend base URL is resolved
@@ -2094,6 +2203,91 @@ export const useStudioStore = create<StudioState>((set, get) => {
           }
         }
       }
+    },
+
+    checkForUpdates: async (opts) => {
+      const manual = Boolean(opts?.manual);
+      const st = get();
+      if (st.updateStatus === "checking") {
+        if (manual) set({ updateModalOpen: true });
+        return;
+      }
+      if (!isTauriDesktop()) {
+        if (manual) {
+          set({
+            updateStatus: "error",
+            updateError: "Automatic update checks run inside the Resona Studio desktop app.",
+            updateModalOpen: true,
+          });
+        }
+        return;
+      }
+      if (!manual) {
+        if (!st.autoCheckUpdates) return;
+        if (Date.now() - st.lastUpdateCheckMs < AUTO_UPDATE_CHECK_INTERVAL_MS) return;
+      }
+
+      set({
+        updateStatus: "checking",
+        updateError: null,
+        ...(manual ? { updateModalOpen: true } : {}),
+      });
+
+      try {
+        const info = await checkForAppUpdate();
+        const now = Date.now();
+        const cur = get();
+        const nextSkipped = manual ? null : cur.skippedUpdateVersion;
+        saveUpdatePrefs({
+          autoCheckUpdates: cur.autoCheckUpdates,
+          skippedUpdateVersion: nextSkipped,
+          lastUpdateCheckMs: now,
+          cachedUpdateInfo: info,
+        });
+        set({
+          appVersion: info.current_version || cur.appVersion,
+          updateInfo: info,
+          updateStatus: info.update_available ? "available" : "up_to_date",
+          updateError: null,
+          lastUpdateCheckMs: now,
+          skippedUpdateVersion: nextSkipped,
+        });
+      } catch (err) {
+        if (manual) {
+          set({
+            updateStatus: "error",
+            updateError: err instanceof Error ? err.message : "Could not reach GitHub Releases.",
+            updateModalOpen: true,
+          });
+        } else {
+          // Offline-first: fail silently during background startup checks
+          set({ updateStatus: get().updateInfo?.update_available ? "available" : "idle", updateError: null });
+        }
+      }
+    },
+
+    setUpdateModalOpen: (updateModalOpen) => set({ updateModalOpen }),
+
+    skipUpdateVersion: (version) => {
+      const cur = get();
+      saveUpdatePrefs({
+        autoCheckUpdates: cur.autoCheckUpdates,
+        skippedUpdateVersion: version,
+        lastUpdateCheckMs: cur.lastUpdateCheckMs,
+        cachedUpdateInfo: cur.updateInfo,
+      });
+      set({ skippedUpdateVersion: version, updateModalOpen: false });
+    },
+
+    setAutoCheckUpdates: (autoCheckUpdates) => {
+      const cur = get();
+      saveUpdatePrefs({
+        autoCheckUpdates,
+        skippedUpdateVersion: cur.skippedUpdateVersion,
+        lastUpdateCheckMs: cur.lastUpdateCheckMs,
+        cachedUpdateInfo: cur.updateInfo,
+      });
+      set({ autoCheckUpdates });
     },
   };
 });

@@ -62,6 +62,11 @@ export const CommandPalette: React.FC = () => {
         }
       },
     },
+    {
+      id: "check-updates",
+      label: "Check for Resona Studio Updates",
+      run: () => void st.checkForUpdates({ manual: true }),
+    },
     ...songs.map((s) => ({
       id: `song-${s.id}`,
       label: `Open Piece: ${s.title}`,

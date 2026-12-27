@@ -314,3 +314,40 @@ export async function desktopClose(): Promise<void> {
   const { getCurrentWindow } = await import("@tauri-apps/api/window");
   await getCurrentWindow().close();
 }
+
+// --- Lightweight GitHub Releases Update Notifier ---
+export interface AppUpdateInfo {
+  current_version: string;
+  latest_version: string;
+  update_available: boolean;
+  release_url: string;
+  download_url: string | null;
+  notes: string | null;
+  pub_date: string | null;
+  platform: "windows" | "macos" | "linux" | string;
+  arch: string;
+}
+
+export async function getAppVersion(): Promise<string | null> {
+  if (!isTauriDesktop()) return null;
+  try {
+    const { invoke } = await import("@tauri-apps/api/core");
+    return await invoke<string>("get_app_version");
+  } catch {
+    return null;
+  }
+}
+
+export async function checkForAppUpdate(): Promise<AppUpdateInfo> {
+  const { invoke } = await import("@tauri-apps/api/core");
+  return invoke<AppUpdateInfo>("check_for_update");
+}
+
+export async function openExternalUpdateUrl(url: string): Promise<void> {
+  if (!isTauriDesktop()) {
+    window.open(url, "_blank", "noopener,noreferrer");
+    return;
+  }
+  const { invoke } = await import("@tauri-apps/api/core");
+  await invoke("open_update_url", { url });
+}

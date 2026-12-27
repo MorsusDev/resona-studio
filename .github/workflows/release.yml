@@ -5,6 +5,11 @@ on:
     tags:
       - "v*"
   workflow_dispatch:
+    inputs:
+      tag_name:
+        description: "Release tag to build (e.g. v1.0.6). Running from main saves warm Rust & pnpm release caches to main for faster future releases."
+        required: true
+        type: string
 
 permissions:
   contents: write
@@ -48,6 +53,7 @@ jobs:
       - uses: swatinem/rust-cache@v2
         with:
           workspaces: src-tauri -> target
+          shared-key: "resona-release"
           cache-on-failure: true
           save-if: "true"
 
@@ -63,8 +69,8 @@ jobs:
           projectPath: .
           tauriScript: ${{ runner.os == 'Windows' && '.\frontend\node_modules\.bin\tauri.cmd' || './frontend/node_modules/.bin/tauri' }}
           args: ${{ matrix.tauri_args }}
-          tagName: ${{ github.ref_name }}
-          releaseName: "Resona Studio ${{ github.ref_name }}"
+          tagName: ${{ inputs.tag_name || github.ref_name }}
+          releaseName: "Resona Studio ${{ inputs.tag_name || github.ref_name }}"
           releaseBody: "Native desktop builds for Windows and macOS.\n\nmacOS note: because this open-source build uses an ad-hoc signature without Apple notarization, run `xattr -dr com.apple.quarantine \"/Applications/Resona Studio.app\"` (or open via System Settings > Privacy & Security > Open Anyway) after dragging the app into Applications."
           releaseDraft: true
           prerelease: false
@@ -80,3 +86,66 @@ jobs:
             echo "ERROR: Info.plist is not bound in macOS app signature"
             exit 1
           fi
+
+  publish-update-manifest:
+    name: Upload update.json manifest
+    needs: [build-tauri]
+    if: startsWith(inputs.tag_name || github.ref_name, 'v')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Generate and upload update.json
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG_NAME: ${{ inputs.tag_name || github.ref_name }}
+          REPO: ${{ github.repository }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import subprocess
+          from datetime import datetime, timezone
+          from urllib.parse import quote
+
+          tag = os.environ["TAG_NAME"]
+          repo = os.environ["REPO"]
+          version = tag.lstrip("vV")
+
+          raw = subprocess.check_output(
+              ["gh", "release", "view", tag, "--repo", repo, "--json", "assets,body,url,publishedAt,createdAt"],
+              text=True,
+          )
+          rel = json.loads(raw)
+          assets = rel.get("assets") or []
+
+          downloads = {}
+          for a in assets:
+              raw_name = a.get("name") or ""
+              name = raw_name.lower()
+              if not raw_name:
+                  continue
+              canonical_url = f"https://github.com/{repo}/releases/download/{tag}/{quote(raw_name, safe='._-~')}"
+              if name.endswith("_x64-setup.exe") or ("windows_x64" not in downloads and name.endswith(".exe")):
+                  downloads["windows_x64"] = canonical_url
+              elif name.endswith("_aarch64.dmg") or ("macos_arm64" not in downloads and name.endswith(".dmg")):
+                  downloads["macos_arm64"] = canonical_url
+              elif name.endswith(".appimage") or ("linux_x64" not in downloads and name.endswith("_amd64.deb")):
+                  downloads["linux_x64"] = canonical_url
+
+          pub_date = rel.get("publishedAt") or rel.get("createdAt") or datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+          manifest = {
+              "version": version,
+              "tag": tag,
+              "pub_date": pub_date,
+              "release_url": f"https://github.com/{repo}/releases/tag/{tag}",
+              "notes": (rel.get("body") or "").strip(),
+              "downloads": downloads,
+          }
+
+          with open("update.json", "w", encoding="utf-8") as f:
+              json.dump(manifest, f, indent=2)
+              f.write("\n")
+
+          print("Generated update.json:")
+          print(json.dumps(manifest, indent=2))
+          PY
+          gh release upload "$TAG_NAME" update.json --repo "$REPO" --clobber

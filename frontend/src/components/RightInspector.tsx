@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowLeftRight,
+  ArrowUpCircle,
   BookmarkPlus,
   Check,
   ChevronLeft,
@@ -49,6 +50,11 @@ export const RightInspector: React.FC = () => {
   const system = useStudioStore((s) => s.system);
   const plugins = useStudioStore((s) => s.plugins);
   const installPlugin = useStudioStore((s) => s.installPlugin);
+  const appVersion = useStudioStore((s) => s.appVersion);
+  const updateStatus = useStudioStore((s) => s.updateStatus);
+  const updateInfo = useStudioStore((s) => s.updateInfo);
+  const checkForUpdates = useStudioStore((s) => s.checkForUpdates);
+  const setUpdateModalOpen = useStudioStore((s) => s.setUpdateModalOpen);
   const currentSong = useStudioStore((s) => s.currentSong);
   const inspectorTab = useStudioStore((s) => s.inspectorTab);
   const setInspectorTab = useStudioStore((s) => s.setInspectorTab);
@@ -1283,6 +1289,37 @@ export const RightInspector: React.FC = () => {
               </div>
             </>
           )}
+
+          <div className="h-px bg-[var(--color-border-hairline)]" />
+          <div className="flex items-center justify-between gap-2 pt-0.5">
+            <span className="mono-num text-[11.5px] text-[var(--color-text-muted)]">
+              Resona Studio {appVersion ? `v${appVersion}` : ""}
+            </span>
+            {updateInfo?.update_available ? (
+              <button
+                type="button"
+                onClick={() => setUpdateModalOpen(true)}
+                className="inline-flex items-center gap-1 px-2 py-1 rounded bg-[#48b884]/14 hover:bg-[#48b884]/22 border border-[#48b884]/35 text-[#68c99a] text-[11.5px] font-medium cursor-pointer transition-colors"
+              >
+                <ArrowUpCircle className="w-3 h-3" />
+                Update v{updateInfo.latest_version}
+              </button>
+            ) : (
+              <button
+                type="button"
+                disabled={updateStatus === "checking"}
+                onClick={() => void checkForUpdates({ manual: true })}
+                className="inline-flex items-center gap-1 text-[11.5px] text-[var(--color-text-secondary)] hover:text-white disabled:opacity-50 cursor-pointer transition-colors"
+              >
+                {updateStatus === "checking" ? (
+                  <Loader2 className="w-3 h-3 animate-spin" />
+                ) : (
+                  <RefreshCw className="w-3 h-3" />
+                )}
+                {updateStatus === "checking" ? "Checking..." : "Check for updates"}
+              </button>
+            )}
+          </div>
         </div>
       )}
     </aside>

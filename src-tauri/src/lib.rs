@@ -1,6 +1,7 @@
 mod backend;
 mod midi;
 mod native_audio;
+mod updater;
 mod wled;
 
 use std::sync::Arc;
@@ -10,6 +11,7 @@ use midi::{MidiDeviceDescriptor, NativeMidiEvent, NativeMidiState};
 use native_audio::{NativeAudioState, NativeAudioStatus, SynthCmd};
 use tauri::ipc::Channel;
 use tauri::{Manager, RunEvent, State};
+use updater::UpdateCheckResult;
 use wled::{WledConfig, WledKeyLight, WledState};
 
 #[tauri::command]
@@ -264,11 +266,37 @@ async fn save_export_file(
     })
 }
 
+#[tauri::command]
+fn get_app_version(app: tauri::AppHandle) -> String {
+    app.package_info().version.to_string()
+}
+
+#[tauri::command]
+async fn check_for_update(app: tauri::AppHandle) -> Result<UpdateCheckResult, String> {
+    let current_version = app.package_info().version.to_string();
+    tauri::async_runtime::spawn_blocking(move || updater::check_latest_release(&current_version))
+        .await
+        .map_err(|e| format!("Update check task failed: {e}"))?
+}
+
+#[tauri::command]
+fn open_update_url(app: tauri::AppHandle, url: String) -> Result<(), String> {
+    use tauri_plugin_opener::OpenerExt;
+
+    if !updater::is_allowed_update_url(&url) {
+        return Err("Refused to open URL outside the official Resona Studio repository".to_string());
+    }
+    app.opener()
+        .open_url(&url, None::<&str>)
+        .map_err(|e| format!("Could not open browser: {e}"))
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let native_audio = Arc::new(NativeAudioState::default());
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_opener::init())
         .manage(NativeMidiState::default())
         .manage(native_audio)
         .manage(WledState::default())
@@ -314,7 +342,10 @@ pub fn run() {
             configure_wled,
             send_wled_keys,
             test_wled_strip,
-            save_export_file
+            save_export_file,
+            get_app_version,
+            check_for_update,
+            open_update_url
         ])
         .build(tauri::generate_context!())
         .expect("Failed to build Resona Studio desktop application");

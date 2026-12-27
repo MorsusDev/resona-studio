@@ -26,6 +26,7 @@ import { RightInspector } from "./components/RightInspector";
 import { SheetMusicPane } from "./components/SheetMusicPane";
 import { TimelineScrubber } from "./components/TimelineScrubber";
 import { TransportBar } from "./components/TransportBar";
+import { UpdateModal } from "./components/UpdateModal";
 import { useStudioStore } from "./store/studioStore";
 
 export const App: React.FC = () => {
@@ -285,7 +286,14 @@ export const App: React.FC = () => {
         return;
       }
 
-      if (e.key === "Escape" && st.practiceStageOpen && !st.commandPaletteOpen && !st.trainerModal && !st.exportModal) {
+      if (
+        e.key === "Escape" &&
+        st.practiceStageOpen &&
+        !st.commandPaletteOpen &&
+        !st.trainerModal &&
+        !st.exportModal &&
+        !st.updateModalOpen
+      ) {
         e.preventDefault();
         st.exitPracticeStage();
         return;
@@ -426,6 +434,7 @@ export const App: React.FC = () => {
       <ExportStudioModal />
       <CompanionModal />
       <HandPostureMirrorModal />
+      <UpdateModal />
     </div>
   );
 };
