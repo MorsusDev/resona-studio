@@ -5,8 +5,13 @@ import {
   type AnnotationItem,
   type AudioSourceMode,
   type BookmarkItem,
+  type CleanupNotesAction,
+  type CleanupNotesMode,
+  type CleanupNotesResponse,
   type FollowMode,
   type FsrsQueueResponse,
+  type MeasureClefRule,
+  type MeasureSplitRule,
   type NoteEvent,
   type PieceStatus,
   type PluginInfo,
@@ -374,9 +379,19 @@ interface StudioState {
   selectNote: (id: string | null, additive?: boolean) => void;
   addNoteAt: (pitch: number, onset: number, duration?: number) => Promise<void>;
   flipSelectedNoteHand: () => Promise<void>;
+  toggleSelectedNotesDeactivated: () => Promise<void>;
   setSelectedNoteFinger: (finger: number) => Promise<void>;
   updateNoteTiming: (noteId: string, onset: number, offset: number, pitch?: number) => Promise<void>;
   deleteSelectedNote: () => Promise<void>;
+  cleanupMeasureNotes: (payload: {
+    start_bar: number;
+    end_bar?: number;
+    staff?: "both" | "R" | "L";
+    mode?: CleanupNotesMode;
+    action: CleanupNotesAction;
+    vel_ratio?: number;
+    min_vel?: number;
+  }) => Promise<CleanupNotesResponse | null>;
   undoNotes: () => Promise<void>;
   redoNotes: () => Promise<void>;
   joinSelectedNotes: () => Promise<void>;
@@ -402,6 +417,12 @@ interface StudioState {
     show_dynamics: boolean;
     hand_size: "S" | "M" | "L";
     rubato_beat_track?: boolean;
+    transpose?: number;
+    auto_ottava?: boolean;
+    staff1_clef?: "G" | "F";
+    staff2_clef?: "auto" | "F" | "G";
+    measure_clefs?: MeasureClefRule[];
+    measure_split_points?: MeasureSplitRule[];
   }) => Promise<void>;
   toggleFavoriteSong: (id: string) => Promise<void>;
   deleteSongById: (id: string) => Promise<void>;
@@ -1153,6 +1174,7 @@ export const useStudioStore = create<StudioState>((set, get) => {
         loopEnabled: false,
         loopStart: 0,
         loopEnd: defaultLoopEnd,
+        transpose: Math.max(-12, Math.min(12, Math.round(Number(song.settings?.transpose ?? 0)))),
         crossfade: song.has_audio ? 0.65 : 1.0,
         audioSource: "mix",
       });
@@ -1862,7 +1884,7 @@ export const useStudioStore = create<StudioState>((set, get) => {
       const next = prev.filter((n) => !targetIds.has(n.id));
       const rev = ++noteEditRev;
       set({
-        currentSong: { ...st.currentSong, notes: next, note_count: next.length },
+        currentSong: { ...st.currentSong, notes: next, note_count: next.filter((n) => !n.deactivated).length },
         pastNotes: [...st.pastNotes.slice(-24), prev],
         futureNotes: [],
         selectedNoteId: null,
@@ -1873,6 +1895,58 @@ export const useStudioStore = create<StudioState>((set, get) => {
       if (rev === noteEditRev && get().currentSong?.id === songId) {
         set({ currentSong: updated });
         syncEngineFromState(get());
+      }
+    },
+
+    toggleSelectedNotesDeactivated: async () => {
+      const st = get();
+      const targetIds = new Set(st.selectedNoteIds.length > 0 ? st.selectedNoteIds : st.selectedNoteId ? [st.selectedNoteId] : []);
+      if (!st.currentSong || targetIds.size === 0) return;
+      const songId = st.currentSong.id;
+      const prev = st.currentSong.notes;
+      const selected = prev.filter((n) => targetIds.has(n.id));
+      const shouldDeactivate = selected.some((n) => !n.deactivated);
+      const next = prev.map((n) => (targetIds.has(n.id) ? { ...n, deactivated: shouldDeactivate } : n));
+      const rev = ++noteEditRev;
+      set({
+        currentSong: { ...st.currentSong, notes: next, note_count: next.filter((n) => !n.deactivated).length },
+        pastNotes: [...st.pastNotes.slice(-24), prev],
+        futureNotes: [],
+      });
+      syncEngineFromState(get());
+      const updated = await api.updateNotes(songId, next, true);
+      if (rev === noteEditRev && get().currentSong?.id === songId) {
+        set({ currentSong: updated });
+        syncEngineFromState(get());
+      }
+    },
+
+    cleanupMeasureNotes: async (payload) => {
+      const st = get();
+      if (!st.currentSong) return null;
+      const songId = st.currentSong.id;
+      const prevNotes = st.currentSong.notes;
+      if (payload.action !== "preview") {
+        set({ busyMessage: "Cleaning measure notes..." });
+      }
+      try {
+        const res = await api.cleanupNotes(songId, payload);
+        if (payload.action !== "preview" && res.song && get().currentSong?.id === songId) {
+          set({
+            currentSong: res.song,
+            pastNotes: [...get().pastNotes.slice(-24), prevNotes],
+            futureNotes: [],
+            busyMessage: null,
+          });
+          await get().refreshSongs();
+          syncEngineFromState(get());
+        } else if (payload.action !== "preview") {
+          set({ busyMessage: null });
+        }
+        return res;
+      } catch (err) {
+        if (payload.action !== "preview") set({ busyMessage: null });
+        throw err;
       }
     },
 
@@ -2154,14 +2228,21 @@ export const useStudioStore = create<StudioState>((set, get) => {
     reEngraveCurrent: async (opts) => {
       const st = get();
       if (!st.currentSong) return;
+      const effTranspose = opts.transpose !== undefined ? opts.transpose : st.transpose;
       set({ busyMessage: "Engraving score..." });
-      const updated = await api.reEngrave(st.currentSong.id, {
-        ...opts,
-        preserve_manual_hands: true,
-      });
-      set({ currentSong: updated, busyMessage: null });
-      await get().refreshSongs();
-      syncEngineFromState(get());
+      try {
+        const updated = await api.reEngrave(st.currentSong.id, {
+          ...opts,
+          transpose: effTranspose,
+          preserve_manual_hands: true,
+        });
+        set({ currentSong: updated, transpose: effTranspose, busyMessage: null });
+        await get().refreshSongs();
+        syncEngineFromState(get());
+      } catch (err) {
+        set({ busyMessage: null });
+        throw err;
+      }
     },
 
     toggleFavoriteSong: async (id) => {

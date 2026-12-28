@@ -240,6 +240,7 @@ function drawFallingNotesFrame(
 
   for (let i = 0; i < notes.length; i++) {
     const n = notes[i];
+    if (n.deactivated) continue;
     if (n.onset > now + lookahead) break;
     if (n.offset < now - 0.15) continue;
 

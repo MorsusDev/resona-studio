@@ -44,6 +44,7 @@ export const TransportBar: React.FC = () => {
   };
 
   const arrangementMode = useStudioStore((s) => s.arrangementMode);
+  const transpose = useStudioStore((s) => s.transpose);
 
   const currentSong = useStudioStore((s) => s.currentSong);
   const isPlaying = useStudioStore((s) => s.isPlaying);
@@ -402,7 +403,7 @@ export const TransportBar: React.FC = () => {
                       shortcut: ".mid",
                       onClick: () =>
                         runExport(
-                          api.midiExportUrl(currentSong.id, { arrangement: "original" }),
+                          api.midiExportUrl(currentSong.id, { arrangement: "original", transpose }),
                           `${slug}.mid`,
                           "MIDI File",
                           "mid"
@@ -413,7 +414,7 @@ export const TransportBar: React.FC = () => {
                       shortcut: ".mid",
                       onClick: () =>
                         runExport(
-                          api.midiExportUrl(currentSong.id, { arrangement: "block_chords" }),
+                          api.midiExportUrl(currentSong.id, { arrangement: "block_chords", transpose }),
                           `${slug}_easy.mid`,
                           "MIDI File",
                           "mid"
@@ -424,7 +425,7 @@ export const TransportBar: React.FC = () => {
                       shortcut: ".mid",
                       onClick: () =>
                         runExport(
-                          api.midiExportUrl(currentSong.id, { arrangement: "simple_bass" }),
+                          api.midiExportUrl(currentSong.id, { arrangement: "simple_bass", transpose }),
                           `${slug}_beginner.mid`,
                           "MIDI File",
                           "mid"
@@ -435,7 +436,7 @@ export const TransportBar: React.FC = () => {
                       shortcut: ".musicxml",
                       onClick: () =>
                         runExport(
-                          api.xmlExportUrl(currentSong.id, { arrangement: arrangementMode }),
+                          api.xmlExportUrl(currentSong.id, { arrangement: arrangementMode, transpose }),
                           `${slug}${xmlSuffix}.musicxml`,
                           "MusicXML Score",
                           "musicxml"

@@ -78,6 +78,7 @@ export const PianoKeyboard: React.FC = () => {
         }
         for (let i = lo; i < notes.length; i++) {
           const n = notes[i];
+          if (n.deactivated) continue;
           if (n.onset > now + 0.01) break;
           if (n.onset <= now && n.offset >= now) {
             const eff = Math.max(21, Math.min(108, n.pitch + transpose));

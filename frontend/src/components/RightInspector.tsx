@@ -16,7 +16,7 @@ import {
   RefreshCw,
   Wand2,
 } from "lucide-react";
-import type { FollowMode, StemModelId } from "../api/client";
+import type { FollowMode, MeasureClefRule, MeasureSplitRule, StemModelId } from "../api/client";
 import { masterClock } from "../audio/masterClock";
 import { PIANO_TONES, type PianoToneId } from "../audio/pianoEngine";
 import {
@@ -35,6 +35,7 @@ import {
   type ScoreFont,
 } from "../store/studioStore";
 import { MidiHardwarePanel } from "./MidiHardwarePanel";
+import { MeasureOverridesSection, WrongNoteCleanupCard } from "./ScoreMeasureTools";
 import { StudioSelect, StudioSlider, StudioSwitch } from "./ui/StudioControls";
 
 const KEY_CHOICES = [
@@ -135,6 +136,11 @@ export const RightInspector: React.FC = () => {
   const [scoreFingerings, setScoreFingerings] = useState<boolean>(true);
   const [scoreDynamics, setScoreDynamics] = useState<boolean>(true);
   const [scoreRubato, setScoreRubato] = useState<boolean>(true);
+  const [scoreAutoOttava, setScoreAutoOttava] = useState<boolean>(true);
+  const [staff1Clef, setStaff1Clef] = useState<"G" | "F">("G");
+  const [staff2Clef, setStaff2Clef] = useState<"auto" | "F" | "G">("auto");
+  const [measureClefs, setMeasureClefs] = useState<MeasureClefRule[]>([]);
+  const [measureSplitPoints, setMeasureSplitPoints] = useState<MeasureSplitRule[]>([]);
   const [handSize, setHandSize] = useState<"S" | "M" | "L">("M");
   const [joinNotice, setJoinNotice] = useState<string | null>(null);
   const [sectionNotice, setSectionNotice] = useState<string | null>(null);
@@ -200,9 +206,27 @@ export const RightInspector: React.FC = () => {
     setScoreFingerings(Boolean(currentSong.settings?.show_fingerings ?? true));
     setScoreDynamics(Boolean(currentSong.settings?.show_dynamics ?? true));
     setScoreRubato(Boolean(currentSong.settings?.rubato_beat_track ?? false));
+    setScoreAutoOttava(Boolean(currentSong.settings?.auto_ottava ?? true));
+    const s1 = String(currentSong.settings?.staff1_clef ?? "G").toUpperCase();
+    setStaff1Clef(s1 === "F" ? "F" : "G");
+    const s2 = String(currentSong.settings?.staff2_clef ?? "auto").toLowerCase();
+    setStaff2Clef(s2 === "f" ? "F" : s2 === "g" ? "G" : "auto");
+    setMeasureClefs(
+      Array.isArray(currentSong.settings?.measure_clefs)
+        ? (currentSong.settings.measure_clefs as MeasureClefRule[])
+        : []
+    );
+    setMeasureSplitPoints(
+      Array.isArray(currentSong.settings?.measure_split_points)
+        ? (currentSong.settings.measure_split_points as MeasureSplitRule[])
+        : []
+    );
     const hs = String(currentSong.settings?.hand_size ?? "M");
     setHandSize(hs === "S" || hs === "L" ? hs : "M");
-  }, [currentSong?.id]);
+  }, [currentSong?.id, currentSong?.key_signature, currentSong?.bpm, currentSong?.time_signature]);
+
+  const engravedTranspose = Number(currentSong?.settings?.transpose ?? 0);
+  const transposePendingScore = Boolean(currentSong && transpose !== engravedTranspose);
 
   const stemPlugin = plugins.find((p) => p.id === "stem_separator");
 
@@ -755,9 +779,51 @@ export const RightInspector: React.FC = () => {
                 options={[
                   { value: "2", label: "1/8 (Clean)" },
                   { value: "4", label: "1/16 (Detail)" },
+                  { value: "8", label: "1/32 (Fine)" },
+                  { value: "16", label: "1/64 (Ultra)" },
                 ]}
                 onChange={setScoreQuant}
               />
+            </div>
+          </div>
+
+          {/* Score Transpose (synced with Mix Transpose; Re-Engrave updates sheet & key signature) */}
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5">
+              <span className="text-[13.5px] text-[var(--color-text-secondary)]">Transpose</span>
+              {transposePendingScore && (
+                <span
+                  className="text-[10.5px] px-1.5 py-0.5 rounded bg-[var(--color-lh)]/18 text-[var(--color-lh)] font-medium"
+                  title="Click Re-Engrave Score to apply this transposition to the sheet music"
+                >
+                  Re-Engrave
+                </span>
+              )}
+            </div>
+            <div
+              onDoubleClick={() => setTranspose(0)}
+              className="surface-recessed flex items-center h-[30px] px-2 rounded-md gap-1.5"
+              title="Transpose semitones · Click Re-Engrave Score to transpose sheet music & key · Double-click to reset"
+            >
+              <button
+                type="button"
+                disabled={!currentSong}
+                onClick={() => setTranspose(transpose - 1)}
+                className="px-1 text-[15px] text-[var(--color-text-muted)] hover:text-white cursor-pointer disabled:opacity-40"
+              >
+                −
+              </button>
+              <span className="mono-num text-[13px] text-[var(--color-text-primary)] whitespace-nowrap min-w-[46px] text-center">
+                {transpose > 0 ? `+${transpose}` : transpose} st
+              </span>
+              <button
+                type="button"
+                disabled={!currentSong}
+                onClick={() => setTranspose(transpose + 1)}
+                className="px-1 text-[15px] text-[var(--color-text-muted)] hover:text-white cursor-pointer disabled:opacity-40"
+              >
+                +
+              </button>
             </div>
           </div>
 
@@ -803,6 +869,13 @@ export const RightInspector: React.FC = () => {
               onChange={setScoreRubato}
               disabled={!currentSong}
             />
+            <StudioSwitch
+              label="Auto 8va / 15ma Lines"
+              description="Uses 8va, 8vb, 15ma, 15mb for extreme notes"
+              checked={scoreAutoOttava}
+              onChange={setScoreAutoOttava}
+              disabled={!currentSong}
+            />
             <StudioSwitch label="Chord Symbols" checked={scoreChords} onChange={setScoreChords} disabled={!currentSong} />
             <StudioSwitch label="Dynamics & Pedal" checked={scoreDynamics} onChange={setScoreDynamics} disabled={!currentSong} />
             <StudioSwitch label="Auto Fingerings (1–5)" checked={scoreFingerings} onChange={setScoreFingerings} disabled={!currentSong} />
@@ -827,6 +900,19 @@ export const RightInspector: React.FC = () => {
             )}
           </div>
 
+          {/* Per-Measure Manual Split Points & Permanent/Temporary Clefs */}
+          <MeasureOverridesSection
+            song={currentSong}
+            measureSplits={measureSplitPoints}
+            onChangeMeasureSplits={setMeasureSplitPoints}
+            staff1Clef={staff1Clef}
+            onChangeStaff1Clef={setStaff1Clef}
+            staff2Clef={staff2Clef}
+            onChangeStaff2Clef={setStaff2Clef}
+            measureClefs={measureClefs}
+            onChangeMeasureClefs={setMeasureClefs}
+          />
+
           <button
             disabled={!currentSong || Boolean(busyMessage)}
             onClick={() =>
@@ -841,13 +927,24 @@ export const RightInspector: React.FC = () => {
                 show_dynamics: scoreDynamics,
                 hand_size: handSize,
                 rubato_beat_track: scoreRubato,
+                transpose,
+                auto_ottava: scoreAutoOttava,
+                staff1_clef: staff1Clef,
+                staff2_clef: staff2Clef,
+                measure_clefs: measureClefs,
+                measure_split_points: measureSplitPoints,
               })
             }
-            className="surface-raised w-full flex items-center justify-center gap-2 h-[38px] rounded-md hover:bg-[var(--color-bg-hover)] text-[14px] font-medium text-[var(--color-text-primary)] disabled:opacity-35 cursor-pointer transition-colors"
+            className={`surface-raised w-full flex items-center justify-center gap-2 h-[38px] rounded-md hover:bg-[var(--color-bg-hover)] text-[14px] font-medium text-[var(--color-text-primary)] disabled:opacity-35 cursor-pointer transition-colors ${
+              transposePendingScore ? "border border-[var(--color-lh)]/55" : ""
+            }`}
           >
             <RefreshCw className={`w-4 h-4 ${busyMessage ? "animate-spin" : ""}`} />
             {busyMessage ?? "Re-Engrave Score"}
           </button>
+
+          {/* Per-Measure Wrong / Ghost-Note Auto Cleanup (Deactivate or Delete) */}
+          {currentSong && <WrongNoteCleanupCard song={currentSong} />}
 
           {/* Confidence-Guided Uncertain Hands Review Stepper */}
           {currentSong && uncertainClusters.length > 0 && activeUncertain && (

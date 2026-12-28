@@ -450,8 +450,9 @@ class PianoAudioEngine {
   }
 
   private rebuildEffectiveNotes(): void {
+    const activeOnly = this.cfg.notes.filter((n) => !n.deactivated);
     const arranged = simplifySongArrangement(
-      this.cfg.notes,
+      activeOnly,
       this.cfg.measures,
       this.cfg.arrangementMode,
       this.cfg.timeSignature

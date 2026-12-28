@@ -8,9 +8,10 @@ from fastapi import APIRouter, HTTPException
 from fastapi.responses import Response
 import pretty_midi
 
+from typing import Optional
 from app.core import db
 from app.features.engrave.arranger import simplify_song_arrangement
-from app.features.engrave.service import engrave_piano_score
+from app.features.engrave.service import engrave_piano_score, transpose_key_name
 
 router = APIRouter(prefix="/api/songs", tags=["export"])
 
@@ -50,8 +51,9 @@ def export_midi(
         raise HTTPException(status_code=404, detail="Song not found")
 
     arr_mode = _normalize_arrangement(arrangement)
+    active_notes = [n for n in song["notes"] if not n.get("deactivated")]
     notes_to_export, _eff_key = simplify_song_arrangement(
-        song["notes"],
+        active_notes,
         song.get("measures") or [],
         mode=arr_mode,
         time_signature=song.get("time_signature", "4/4"),
@@ -119,42 +121,58 @@ def export_musicxml(
     song_id: str,
     arrangement: str = "original",
     easy_key: bool = False,
+    transpose: Optional[int] = None,
 ) -> Response:
     song = db.get_song(song_id)
     if song is None:
         raise HTTPException(status_code=404, detail="Song not found")
 
+    settings = song.get("settings") or {}
+    engraved_transpose = int(settings.get("transpose", 0) or 0)
+    eff_transpose = engraved_transpose if transpose is None else max(-12, min(12, int(transpose)))
     arr_mode = _normalize_arrangement(arrangement)
-    if arr_mode == "original" and not easy_key:
+
+    if arr_mode == "original" and not easy_key and eff_transpose == engraved_transpose:
         xml_text = song.get("musicxml", "")
         if not xml_text:
             raise HTTPException(status_code=404, detail="MusicXML not available")
     else:
+        active_notes = [n for n in song["notes"] if not n.get("deactivated")]
         arr_notes, eff_key = simplify_song_arrangement(
-            song["notes"],
+            active_notes,
             song.get("measures") or [],
             mode=arr_mode,
             time_signature=song.get("time_signature", "4/4"),
             key_signature=song.get("key_signature", "C Major"),
             easy_key=easy_key,
         )
-        settings = song.get("settings") or {}
+        if not easy_key and eff_transpose != engraved_transpose:
+            eff_key = transpose_key_name(eff_key, eff_transpose - engraved_transpose)
         use_bg = song.get("beat_grid") if settings.get("rubato_beat_track") else None
-        arr_label = "Easy" if arr_mode == "block_chords" else ("Beginner" if arr_mode == "simple_bass" else "Easy Key")
+        arr_label = "Easy" if arr_mode == "block_chords" else ("Beginner" if arr_mode == "simple_bass" else "")
+        title_out = f"{song['title']} ({arr_label})" if arr_label else song["title"]
         engraved = engrave_piano_score(
             arr_notes,
-            title=f"{song['title']} ({arr_label})",
+            title=title_out,
             bpm=None if use_bg else song.get("bpm"),
             key_signature=eff_key,
             time_signature=song.get("time_signature", "4/4"),
             quantize_grid=2 if arr_mode == "simple_bass" else int(settings.get("quantize_grid", 4)),
+            split_point=int(settings.get("split_point", 60)),
             show_chords=bool(settings.get("show_chords", True)),
             show_fingerings=bool(settings.get("show_fingerings", True)),
             show_dynamics=bool(settings.get("show_dynamics", True)),
+            hand_size=str(settings.get("hand_size", "M")),
             pedals=[] if arr_mode == "simple_bass" else song.get("pedals", []),
             preserve_manual_hands=True,
             beat_grid=use_bg,
             skip_hand_split=True,
+            transpose=0 if easy_key else eff_transpose,
+            auto_ottava=bool(settings.get("auto_ottava", True)),
+            staff1_clef=str(settings.get("staff1_clef", "G") or "G"),
+            staff2_clef=str(settings.get("staff2_clef", "auto") or "auto"),
+            measure_clefs=list(settings.get("measure_clefs") or []),
+            measure_split_points=list(settings.get("measure_split_points") or []),
         )
         xml_text = engraved.musicxml
 

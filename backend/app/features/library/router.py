@@ -12,7 +12,8 @@ from pydantic import BaseModel
 from app.core import db
 from app.core.config import SCORES_DIR
 from app.features.engrave.beat_tracker import build_tapped_beat_grid, detect_rubato_beat_grid
-from app.features.engrave.service import ENGRAVER_VERSION, engrave_piano_score
+from app.features.engrave.cleanup import detect_wrong_notes_in_measures
+from app.features.engrave.service import ENGRAVER_VERSION, engrave_piano_score, transpose_key_name
 from app.features.library.starter_pack import install_starter_repertoire
 from app.features.practice.dtw_review import compare_take_against_reference
 
@@ -30,11 +31,25 @@ class NotePatch(BaseModel):
     hand_confidence: Optional[float] = None
     finger: Optional[int] = None
     finger_locked: bool = False
+    deactivated: bool = False
 
 
 class UpdateNotesRequest(BaseModel):
     notes: List[NotePatch]
     re_engrave: bool = True
+
+
+class MeasureClefRule(BaseModel):
+    start_bar: int
+    end_bar: int
+    staff: int = 2  # 1 = RH, 2 = LH
+    clef: str = "G"  # "G" (treble) | "F" (bass)
+
+
+class MeasureSplitRule(BaseModel):
+    start_bar: int
+    end_bar: int
+    split_point: int = 60
 
 
 class ReEngraveRequest(BaseModel):
@@ -50,6 +65,33 @@ class ReEngraveRequest(BaseModel):
     hand_size: str = "M"
     preserve_manual_hands: bool = True
     rubato_beat_track: bool = False
+    transpose: int = 0
+    auto_ottava: bool = True
+    staff1_clef: str = "G"
+    staff2_clef: str = "auto"
+    measure_clefs: List[MeasureClefRule] = []
+    measure_split_points: List[MeasureSplitRule] = []
+
+
+class CleanupNotesRequest(BaseModel):
+    start_bar: int = 1
+    end_bar: Optional[int] = None
+    staff: str = "both"  # "both" | "R" | "L"
+    mode: str = "stem_ghosts"  # "stem_ghosts" | "stem_monophonic" | "quiet_notes"
+    action: str = "preview"  # "preview" | "deactivate" | "delete" | "restore" | "delete_deactivated"
+    vel_ratio: float = 0.62
+    min_vel: int = 32
+
+
+def _extra_engrave_opts(settings: Dict[str, Any]) -> Dict[str, Any]:
+    return {
+        "transpose": max(-12, min(12, int(settings.get("transpose", 0) or 0))),
+        "auto_ottava": bool(settings.get("auto_ottava", True)),
+        "staff1_clef": str(settings.get("staff1_clef", "G") or "G"),
+        "staff2_clef": str(settings.get("staff2_clef", "auto") or "auto"),
+        "measure_clefs": list(settings.get("measure_clefs") or []),
+        "measure_split_points": list(settings.get("measure_split_points") or []),
+    }
 
 
 class BookmarkItem(BaseModel):
@@ -151,6 +193,7 @@ def _upgrade_song_engraving_if_needed(song: Dict[str, Any]) -> Dict[str, Any]:
         preserve_manual_hands=True,
         beat_grid=use_bg,
         skip_hand_split=True,
+        **_extra_engrave_opts(settings),
     )
     xml_path = Path(song["musicxml_path"]) if song.get("musicxml_path") else (SCORES_DIR / f"{song['id']}.musicxml")
     xml_path.write_text(engraved.musicxml, encoding="utf-8")
@@ -160,7 +203,7 @@ def _upgrade_song_engraving_if_needed(song: Dict[str, Any]) -> Dict[str, Any]:
     song["key_signature"] = engraved.key_signature
     song["time_signature"] = engraved.time_signature
     song["notes"] = engraved.notes
-    song["note_count"] = len(engraved.notes)
+    song["note_count"] = sum(1 for n in engraved.notes if not n.get("deactivated"))
     song["measures"] = engraved.measures
     song["beat_grid"] = engraved.beat_grid
     song["settings"] = settings
@@ -233,6 +276,7 @@ def update_song_notes(song_id: str, payload: UpdateNotesRequest) -> Dict[str, An
             preserve_manual_hands=True,
             beat_grid=song.get("beat_grid") if settings.get("rubato_beat_track") else None,
             skip_hand_split=True,
+            **_extra_engrave_opts(settings),
         )
         xml_path = Path(song["musicxml_path"]) if song.get("musicxml_path") else (SCORES_DIR / f"{song_id}.musicxml")
         xml_path.write_text(engraved.musicxml, encoding="utf-8")
@@ -246,7 +290,7 @@ def update_song_notes(song_id: str, payload: UpdateNotesRequest) -> Dict[str, An
     else:
         song["notes"] = notes_dicts
 
-    song["note_count"] = len(song["notes"])
+    song["note_count"] = sum(1 for n in song["notes"] if not n.get("deactivated"))
     db.save_song(song)
     song.pop("audio_path", None)
     song.pop("piano_stem_path", None)
@@ -275,11 +319,29 @@ def re_engrave_song(song_id: str, payload: ReEngraveRequest) -> Dict[str, Any]:
                 fallback_bpm=float(payload.bpm or song["bpm"]),
             )
 
+    settings = dict(song.get("settings", {}))
+    prev_transpose = int(settings.get("transpose", 0) or 0)
+    eff_transpose = max(-12, min(12, int(payload.transpose or 0)))
+
+    # If Transpose changed while the user left Key Signature on the song's previous key,
+    # shift the key signature automatically so C Major +2 becomes D Major instead of staying locked.
+    eff_key_sig = payload.key_signature
+    if (
+        eff_transpose != prev_transpose
+        and eff_key_sig
+        and eff_key_sig.lower() != "auto"
+        and eff_key_sig.strip().lower() == str(song.get("key_signature", "")).strip().lower()
+    ):
+        eff_key_sig = transpose_key_name(eff_key_sig, eff_transpose - prev_transpose)
+
+    mc_dicts = [r.model_dump() for r in payload.measure_clefs]
+    ms_dicts = [r.model_dump() for r in payload.measure_split_points]
+
     engraved = engrave_piano_score(
         song["notes"],
         title=new_title,
         bpm=None if payload.rubato_beat_track else payload.bpm,
-        key_signature=payload.key_signature,
+        key_signature=eff_key_sig,
         time_signature=payload.time_signature,
         quantize_grid=payload.quantize_grid,
         split_point=payload.split_point,
@@ -290,11 +352,16 @@ def re_engrave_song(song_id: str, payload: ReEngraveRequest) -> Dict[str, Any]:
         pedals=song.get("pedals", []),
         preserve_manual_hands=payload.preserve_manual_hands,
         beat_grid=beat_grid,
+        transpose=eff_transpose,
+        auto_ottava=payload.auto_ottava,
+        staff1_clef=payload.staff1_clef,
+        staff2_clef=payload.staff2_clef,
+        measure_clefs=mc_dicts,
+        measure_split_points=ms_dicts,
     )
     xml_path = Path(song["musicxml_path"]) if song.get("musicxml_path") else (SCORES_DIR / f"{song_id}.musicxml")
     xml_path.write_text(engraved.musicxml, encoding="utf-8")
 
-    settings = dict(song.get("settings", {}))
     settings.update(
         {
             "quantize_grid": payload.quantize_grid,
@@ -305,7 +372,13 @@ def re_engrave_song(song_id: str, payload: ReEngraveRequest) -> Dict[str, Any]:
             "hand_size": payload.hand_size,
             "rubato_beat_track": bool(engraved.beat_grid is not None),
             "beat_source": engraved.beat_grid["source"] if engraved.beat_grid else "constant",
-            "key_locked": bool(payload.key_signature and payload.key_signature.lower() != "auto"),
+            "key_locked": bool(eff_key_sig and eff_key_sig.lower() != "auto"),
+            "transpose": eff_transpose,
+            "auto_ottava": payload.auto_ottava,
+            "staff1_clef": payload.staff1_clef,
+            "staff2_clef": payload.staff2_clef,
+            "measure_clefs": mc_dicts,
+            "measure_split_points": ms_dicts,
             "engraver_version": ENGRAVER_VERSION,
         }
     )
@@ -314,7 +387,7 @@ def re_engrave_song(song_id: str, payload: ReEngraveRequest) -> Dict[str, Any]:
     song["key_signature"] = engraved.key_signature
     song["time_signature"] = engraved.time_signature
     song["notes"] = engraved.notes
-    song["note_count"] = len(engraved.notes)
+    song["note_count"] = sum(1 for n in engraved.notes if not n.get("deactivated"))
     song["measures"] = engraved.measures
     song["beat_grid"] = engraved.beat_grid
     song["settings"] = settings
@@ -462,6 +535,7 @@ def apply_tapped_beat_grid(song_id: str, payload: TapBeatGridRequest) -> Dict[st
         preserve_manual_hands=True,
         beat_grid=grid,
         skip_hand_split=True,
+        **_extra_engrave_opts(settings),
     )
     xml_path = Path(song["musicxml_path"]) if song.get("musicxml_path") else (SCORES_DIR / f"{song_id}.musicxml")
     xml_path.write_text(engraved.musicxml, encoding="utf-8")
@@ -699,12 +773,13 @@ def apply_pedal_sustain(song_id: str, threshold: float = Query(0.5, ge=0.2, le=0
         pedals=pedals,
         preserve_manual_hands=True,
         beat_grid=song.get("beat_grid"),
+        **_extra_engrave_opts(settings),
     )
     xml_path = SCORES_DIR / f"{song_id}.musicxml"
     xml_path.write_text(engraved.musicxml, encoding="utf-8")
 
     song["notes"] = engraved.notes
-    song["note_count"] = len(engraved.notes)
+    song["note_count"] = sum(1 for n in engraved.notes if not n.get("deactivated"))
     song["measures"] = engraved.measures
     song["beat_grid"] = engraved.beat_grid
     song["settings"] = settings
@@ -715,6 +790,131 @@ def apply_pedal_sustain(song_id: str, threshold: float = Query(0.5, ge=0.2, le=0
     song.pop("piano_stem_path", None)
     song.pop("musicxml_path", None)
     return song
+
+
+@router.post("/{song_id}/cleanup-notes")
+def cleanup_song_notes(song_id: str, payload: CleanupNotesRequest) -> Dict[str, Any]:
+    """Preview, deactivate (hide from score/print), restore, or delete wrong/ghost notes per measure."""
+    song = db.get_song(song_id)
+    if song is None:
+        raise HTTPException(status_code=404, detail="Song not found")
+
+    notes: List[Dict[str, Any]] = [dict(n) for n in (song.get("notes") or [])]
+    measures = song.get("measures") or []
+    settings = dict(song.get("settings") or {})
+    end_bar = payload.end_bar if payload.end_bar is not None else payload.start_bar
+
+    matches = detect_wrong_notes_in_measures(
+        notes,
+        measures,
+        start_bar=payload.start_bar,
+        end_bar=end_bar,
+        staff=payload.staff,
+        mode=payload.mode,
+        quantize_grid=int(settings.get("quantize_grid", 4)),
+        bpm=float(song.get("bpm", 120.0)),
+        time_signature=str(song.get("time_signature", "4/4")),
+        vel_ratio=max(0.1, min(0.99, float(payload.vel_ratio))),
+        min_vel=max(1, min(127, int(payload.min_vel))),
+    )
+    matched_ids = {m["id"] for m in matches}
+
+    # Count deactivated notes inside the requested bar/staff scope (for restore / purge UX)
+    bar_starts = [float(m.get("start_sec", 0.0)) for m in measures]
+    bar_nums = [int(m.get("number", idx + 1)) for idx, m in enumerate(measures)]
+    s_bar = max(1, int(payload.start_bar))
+    e_bar = max(s_bar, int(end_bar))
+    staff_norm = str(payload.staff or "both").strip().upper()
+
+    def _in_scope(n: Dict[str, Any]) -> bool:
+        if staff_norm in ("R", "L"):
+            h = "L" if n.get("hand") == "L" else "R"
+            if h != staff_norm:
+                return False
+        if not bar_starts:
+            return True
+        import bisect
+
+        onset = float(n.get("onset", 0.0))
+        idx = bisect.bisect_right(bar_starts, onset + 1e-4) - 1
+        idx = max(0, min(len(bar_nums) - 1, idx))
+        m_num = bar_nums[idx]
+        return s_bar <= m_num <= e_bar
+
+    deact_in_scope_ids = {str(n["id"]) for n in notes if n.get("deactivated") and _in_scope(n)}
+    action = str(payload.action or "preview").strip().lower()
+
+    if action == "preview":
+        return {
+            "matched_ids": [m["id"] for m in matches],
+            "matched_count": len(matches),
+            "matches": matches,
+            "deactivated_in_range": len(deact_in_scope_ids),
+        }
+
+    affected = 0
+    if action == "deactivate":
+        for n in notes:
+            if str(n["id"]) in matched_ids and not n.get("deactivated"):
+                n["deactivated"] = True
+                affected += 1
+    elif action == "delete":
+        before = len(notes)
+        notes = [n for n in notes if str(n["id"]) not in matched_ids]
+        affected = before - len(notes)
+    elif action == "restore":
+        for n in notes:
+            if str(n["id"]) in deact_in_scope_ids and n.get("deactivated"):
+                n["deactivated"] = False
+                affected += 1
+    elif action == "delete_deactivated":
+        before = len(notes)
+        notes = [n for n in notes if str(n["id"]) not in deact_in_scope_ids]
+        affected = before - len(notes)
+    else:
+        raise HTTPException(status_code=400, detail=f"Unknown cleanup action: {payload.action}")
+
+    use_bg = song.get("beat_grid") if settings.get("rubato_beat_track") else None
+    engraved = engrave_piano_score(
+        notes,
+        title=song["title"],
+        bpm=None if use_bg else song.get("bpm"),
+        key_signature=song["key_signature"],
+        time_signature=song.get("time_signature", "4/4"),
+        quantize_grid=int(settings.get("quantize_grid", 4)),
+        split_point=int(settings.get("split_point", 60)),
+        show_chords=bool(settings.get("show_chords", True)),
+        show_fingerings=bool(settings.get("show_fingerings", True)),
+        show_dynamics=bool(settings.get("show_dynamics", True)),
+        hand_size=str(settings.get("hand_size", "M")),
+        pedals=song.get("pedals", []),
+        preserve_manual_hands=True,
+        beat_grid=use_bg,
+        skip_hand_split=True,
+        **_extra_engrave_opts(settings),
+    )
+    xml_path = Path(song["musicxml_path"]) if song.get("musicxml_path") else (SCORES_DIR / f"{song_id}.musicxml")
+    xml_path.write_text(engraved.musicxml, encoding="utf-8")
+
+    settings["engraver_version"] = ENGRAVER_VERSION
+    song["notes"] = engraved.notes
+    song["note_count"] = sum(1 for n in engraved.notes if not n.get("deactivated"))
+    song["measures"] = engraved.measures
+    song["beat_grid"] = engraved.beat_grid
+    song["settings"] = settings
+    song["musicxml"] = engraved.musicxml
+    song["musicxml_path"] = str(xml_path)
+    db.save_song(song)
+
+    song.pop("audio_path", None)
+    song.pop("piano_stem_path", None)
+    song.pop("musicxml_path", None)
+    return {
+        "matched_ids": [m["id"] for m in matches],
+        "matched_count": affected,
+        "deactivated_in_range": sum(1 for n in engraved.notes if n.get("deactivated") and _in_scope(n)),
+        "song": song,
+    }
 
 
 @router.post("/starter-pack")

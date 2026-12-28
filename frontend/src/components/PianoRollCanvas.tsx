@@ -11,7 +11,7 @@
 
 import React, { useEffect, useRef, useState } from "react";
 import { Application, Container, Graphics, NineSliceSprite, Sprite, Texture } from "pixi.js";
-import { ArrowLeftRight, Merge, Repeat, Trash2, X } from "lucide-react";
+import { ArrowLeftRight, Eye, EyeOff, Merge, Repeat, Trash2, X } from "lucide-react";
 import { masterClock } from "../audio/masterClock";
 import { pianoEngine } from "../audio/pianoEngine";
 import { getHandPalette } from "../midi/midiSettings";
@@ -225,6 +225,7 @@ export const PianoRollCanvas: React.FC = () => {
   const selectNote = useStudioStore((s) => s.selectNote);
   const addNoteAt = useStudioStore((s) => s.addNoteAt);
   const flipSelectedNoteHand = useStudioStore((s) => s.flipSelectedNoteHand);
+  const toggleSelectedNotesDeactivated = useStudioStore((s) => s.toggleSelectedNotesDeactivated);
   const joinSelectedNotes = useStudioStore((s) => s.joinSelectedNotes);
   const setSelectedNoteFinger = useStudioStore((s) => s.setSelectedNoteFinger);
   const deleteSelectedNote = useStudioStore((s) => s.deleteSelectedNote);
@@ -534,7 +535,7 @@ export const PianoRollCanvas: React.FC = () => {
 
         // Idle skip: when paused with zero active particles and unchanged visual state, skip full WebGL redraw
         if (!st.isPlaying && sparks.length === 0 && rings.length === 0 && !drag) {
-          const idleSig = `${width}x${height}|${song?.id ?? ""}|${song?.notes.length ?? 0}|${now.toFixed(3)}|${lookahead}|${st.transpose}|${st.rhEnabled ? 1 : 0}${st.lhEnabled ? 1 : 0}|${st.rollFxPreset}|${st.showPitchLabels ? 1 : 0}|${st.hardware.handPaletteId}|${st.hardware.showHandBadges ? 1 : 0}|${st.selectedNoteId ?? ""}|${st.selectedNoteIds.length}|${st.livePressedPitches.join(",")}|${st.loopEnabled ? `${st.loopStart}-${st.loopEnd}` : ""}|${st.reviewPlaybackMode}|${st.arrangementMode}|${st.rhythmicVariation}|${st.reviewOverlay ? 1 : 0}`;
+          const idleSig = `${width}x${height}|${song?.id ?? ""}|${song?.notes.length ?? 0}|${song?.note_count ?? 0}|${now.toFixed(3)}|${lookahead}|${st.transpose}|${st.rhEnabled ? 1 : 0}${st.lhEnabled ? 1 : 0}|${st.rollFxPreset}|${st.showPitchLabels ? 1 : 0}|${st.hardware.handPaletteId}|${st.hardware.showHandBadges ? 1 : 0}|${st.selectedNoteId ?? ""}|${st.selectedNoteIds.length}|${st.livePressedPitches.join(",")}|${st.loopEnabled ? `${st.loopStart}-${st.loopEnd}` : ""}|${st.reviewPlaybackMode}|${st.arrangementMode}|${st.rhythmicVariation}|${st.reviewOverlay ? 1 : 0}`;
           if (idleSig === lastIdleFrameSig) return;
           lastIdleFrameSig = idleSig;
         } else {
@@ -698,19 +699,24 @@ export const PianoRollCanvas: React.FC = () => {
             const h = Math.max(6, drawBot - drawTop);
             if (drawBot < 0 || drawTop > strikeY) continue;
 
-            const isActive = onset <= now && offset >= now;
+            const isDeactivated = Boolean(n.deactivated);
+            const isActive = !isDeactivated && onset <= now && offset >= now;
             const isSelected = selectedSet.has(n.id) || n.id === st.selectedNoteId;
-            const isWaitTarget = expectedWait.has(effPitch) && Math.abs(onset - now) < 0.08;
-            const isHit = pianoEngine.isPitchRecentlyHit(effPitch) && isActive;
+            const isWaitTarget = !isDeactivated && expectedWait.has(effPitch) && Math.abs(onset - now) < 0.08;
+            const isHit = !isDeactivated && pianoEngine.isPitchRecentlyHit(effPitch) && isActive;
             const vel01 = Math.max(0.15, Math.min(1.0, n.velocity / 127));
             const velAlpha = 0.76 + 0.24 * vel01;
 
             // Dynamic hand palette (supports colorblind-safe presets + Post-Run DTW Review status colors)
-            const reviewStatus = reviewById?.get(n.id);
+            const reviewStatus = isDeactivated ? undefined : reviewById?.get(n.id);
             let tint: number;
             let glowTint: number;
             let alpha = velAlpha;
-            if (reviewStatus) {
+            if (isDeactivated) {
+              tint = 0x5c5a55;
+              glowTint = 0x5c5a55;
+              alpha = isSelected ? 0.45 : 0.18;
+            } else if (reviewStatus) {
               if (reviewStatus === "on_time") {
                 tint = 0x48b884;
                 glowTint = 0x5ce8a4;
@@ -751,7 +757,7 @@ export const PianoRollCanvas: React.FC = () => {
             }
 
             // Soft ambient halo behind falling notes in Cinema mode
-            if (handEnabled && fxScale >= 0.9 && (isActive || yBot > strikeY - 120)) {
+            if (!isDeactivated && handEnabled && fxScale >= 0.9 && (isActive || yBot > strikeY - 120)) {
               const proximity = isActive ? 1.0 : Math.max(0, 1 - (strikeY - yBot) / 120);
               const halo = getGlowSprite(glowIdx++);
               halo.visible = true;
@@ -1236,6 +1242,14 @@ export const PianoRollCanvas: React.FC = () => {
             <ArrowLeftRight className="w-3.5 h-3.5" />
             Flip
           </button>
+          <button
+            onClick={() => void toggleSelectedNotesDeactivated()}
+            className="flex items-center gap-1.5 px-2.5 py-0.5 rounded hover:bg-[var(--color-bg-hover)] text-[var(--color-text-primary)] cursor-pointer"
+            title={selectedNote?.deactivated ? "Reactivate note (show in score & playback)" : "Deactivate note (hide from score & print without deleting)"}
+          >
+            {selectedNote?.deactivated ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
+            {selectedNote?.deactivated ? "Show" : "Hide"}
+          </button>
           {multiCount >= 2 && (
             <button
               onClick={() => void joinSelectedNotes()}
@@ -1285,6 +1299,22 @@ export const PianoRollCanvas: React.FC = () => {
               Flip Hand
             </span>
             <span className="mono-num text-[12px] text-[var(--color-text-muted)]">H</span>
+          </button>
+          <button
+            onClick={() => {
+              setCtxMenu(null);
+              void toggleSelectedNotesDeactivated();
+            }}
+            className="w-full flex items-center justify-between px-3 py-2 hover:bg-[var(--color-bg-hover)] text-[var(--color-text-primary)] cursor-pointer"
+          >
+            <span className="flex items-center gap-2">
+              {selectedNote?.deactivated ? (
+                <Eye className="w-4 h-4 text-[var(--color-text-secondary)]" />
+              ) : (
+                <EyeOff className="w-4 h-4 text-[var(--color-text-secondary)]" />
+              )}
+              {selectedNote?.deactivated ? "Reactivate in Score" : "Deactivate (Hide in Score)"}
+            </span>
           </button>
           {selectedNoteIds.length >= 2 && (
             <button

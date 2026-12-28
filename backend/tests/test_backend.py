@@ -1356,3 +1356,364 @@ def test_engraver_v4_halftime_doubling_lh_clef_and_fingering_cooldown() -> None:
     root_ost = ET.fromstring(eng_ost.musicxml)
     lh_fings = [n.findtext(".//fingering") for n in root_ost.findall(".//note") if n.findtext("staff") == "2" and n.findtext(".//fingering")]
     assert len(lh_fings) <= 4  # Sparse editorial anchor instead of 32 repeated `5 1 5 1...` numbers!
+
+
+def test_issue2_quantize_64th_divisions_and_beams() -> None:
+    """Explicit 1/64 grid (`quantize_grid=16`) must emit divisions=16, 64th notes, beam=4, and exact bar tick sums."""
+    # 120 BPM (0.5s per quarter -> 0.03125s per 64th note)
+    step64 = 0.5 / 16.0
+    notes = []
+    # 8 consecutive 64th notes on beat 1 (covering an 8th note) + quarter notes for the rest of bar 1
+    for i in range(8):
+        notes.append(
+            {
+                "id": f"s64_{i}",
+                "pitch": 60 + i,
+                "onset": i * step64,
+                "offset": (i + 0.9) * step64,
+                "velocity": 84,
+                "hand": "R",
+            }
+        )
+    notes.append({"id": "q1", "pitch": 72, "onset": 0.5, "offset": 2.0, "velocity": 82, "hand": "R"})
+    notes.append({"id": "b1", "pitch": 48, "onset": 0.0, "offset": 2.0, "velocity": 76, "hand": "L"})
+
+    eng = engrave_piano_score(
+        notes,
+        title="64th Grid Test",
+        bpm=120.0,
+        key_signature="C Major",
+        time_signature="4/4",
+        quantize_grid=16,
+        skip_hand_split=True,
+    )
+    root = ET.fromstring(eng.musicxml)
+    assert root.findtext(".//attributes/divisions") == "16"
+    types = [el.text for el in root.findall(".//note/type")]
+    assert types.count("64th") >= 8
+    beams4 = [el.text for el in root.findall(".//beam[@number='4']")]
+    assert "begin" in beams4 and "end" in beams4
+    # Verify exact measure tick sum (4 * 16 = 64 ticks per voice)
+    m1 = root.find(".//measure[@number='1']")
+    assert m1 is not None
+    v_sums: dict[str, int] = {}
+    for n_el in m1.findall("note"):
+        if n_el.find("chord") is not None:
+            continue
+        v = n_el.findtext("voice") or "1"
+        v_sums[v] = v_sums.get(v, 0) + int(n_el.findtext("duration") or "0")
+    assert all(tot == 64 for tot in v_sums.values())
+
+
+def test_issue2_auto_ottava_8va_8vb_15ma_15mb() -> None:
+    """Extreme high treble & low bass passages must emit 8va/15ma/8vb/15mb octave-shift start/stop pairs."""
+    # 120 BPM, 4/4 -> 2.0s per bar
+    # Bar 1: normal middle register (no shift)
+    # Bar 2: high treble E6-A6 (88-93) -> 8va (type="down", size="8"), low bass A1-C2 (33-36) -> 8vb (type="up", size="8")
+    # Bar 3: ultra-high C7-G7 (96-103) -> 15ma (type="down", size="15"), ultra-low C1-E1 (24-28) -> 15mb (type="up", size="15")
+    # Bar 4: back to normal middle register (shifts must stop!)
+    notes = [
+        {"id": "m1r", "pitch": 67, "onset": 0.0, "offset": 1.8, "velocity": 80, "hand": "R"},
+        {"id": "m1l", "pitch": 48, "onset": 0.0, "offset": 1.8, "velocity": 76, "hand": "L"},
+        {"id": "m2r", "pitch": 89, "onset": 2.0, "offset": 3.8, "velocity": 82, "hand": "R"},
+        {"id": "m2l", "pitch": 33, "onset": 2.0, "offset": 3.8, "velocity": 76, "hand": "L"},
+        {"id": "m3r", "pitch": 98, "onset": 4.0, "offset": 5.8, "velocity": 84, "hand": "R"},
+        {"id": "m3l", "pitch": 26, "onset": 4.0, "offset": 5.8, "velocity": 76, "hand": "L"},
+        {"id": "m4r", "pitch": 64, "onset": 6.0, "offset": 7.8, "velocity": 80, "hand": "R"},
+        {"id": "m4l", "pitch": 48, "onset": 6.0, "offset": 7.8, "velocity": 76, "hand": "L"},
+    ]
+    eng = engrave_piano_score(
+        notes,
+        title="Ottava Test",
+        bpm=120.0,
+        key_signature="C Major",
+        time_signature="4/4",
+        auto_ottava=True,
+        skip_hand_split=True,
+    )
+    root = ET.fromstring(eng.musicxml)
+    shifts = [
+        (
+            m.attrib["number"],
+            d.findtext("staff"),
+            os_el.attrib.get("type"),
+            os_el.attrib.get("size"),
+        )
+        for m in root.findall(".//measure")
+        for d in m.findall("direction")
+        for os_el in d.findall(".//octave-shift")
+    ]
+    assert ("2", "1", "down", "8") in shifts
+    assert ("2", "1", "stop", "8") in shifts
+    assert ("2", "2", "up", "8") in shifts
+    assert ("2", "2", "stop", "8") in shifts
+    assert ("3", "1", "down", "15") in shifts
+    assert ("3", "1", "stop", "15") in shifts
+    assert ("3", "2", "up", "15") in shifts
+    assert ("3", "2", "stop", "15") in shifts
+
+    # Disabling auto_ottava emits zero octave-shift tags
+    eng_off = engrave_piano_score(
+        notes, title="No Ottava", bpm=120.0, key_signature="C Major", time_signature="4/4", auto_ottava=False, skip_hand_split=True
+    )
+    assert "<octave-shift" not in eng_off.musicxml
+
+
+def test_issue2_permanent_and_temp_per_measure_clefs() -> None:
+    """Permanent starting clefs apply across the song; temporary clefs apply on chosen bars then revert."""
+    notes = []
+    for bar in range(4):
+        t = bar * 2.0
+        notes.append({"id": f"r{bar}", "pitch": 64, "onset": t, "offset": t + 1.8, "velocity": 80, "hand": "R"})
+        notes.append({"id": f"l{bar}", "pitch": 48, "onset": t, "offset": t + 1.8, "velocity": 76, "hand": "L"})
+
+    eng = engrave_piano_score(
+        notes,
+        title="Temp Clefs Test",
+        bpm=120.0,
+        key_signature="C Major",
+        time_signature="4/4",
+        staff1_clef="G",
+        staff2_clef="F",
+        measure_clefs=[
+            {"start_bar": 2, "end_bar": 3, "staff": 2, "clef": "G"},
+            {"start_bar": 2, "end_bar": 2, "staff": 1, "clef": "F"},
+        ],
+        skip_hand_split=True,
+    )
+    root = ET.fromstring(eng.musicxml)
+    clefs_by_bar: dict[str, list[tuple[str, str]]] = {}
+    for m in root.findall(".//measure"):
+        cs = [(c.attrib["number"], c.findtext("sign") or "") for c in m.findall("attributes/clef")]
+        if cs:
+            clefs_by_bar[m.attrib["number"]] = cs
+
+    assert ("1", "G") in clefs_by_bar["1"] and ("2", "F") in clefs_by_bar["1"]
+    assert ("1", "F") in clefs_by_bar["2"] and ("2", "G") in clefs_by_bar["2"]
+    # Bar 3: Staff 1 reverts to permanent G, Staff 2 stays temp G (no duplicate clef2 tag)
+    assert ("1", "G") in clefs_by_bar["3"]
+    assert ("2", "G") not in clefs_by_bar["3"]
+    # Bar 4: Staff 2 reverts to permanent F
+    assert ("2", "F") in clefs_by_bar["4"]
+
+
+def test_issue2_per_measure_manual_split_points() -> None:
+    """Different manual split points in Bar 1 vs Bar 2 must split identical pitches into opposite hands."""
+    # Bar 1 (0..2s) and Bar 2 (2..4s) both play E4 (64)
+    # Bar 1 split=60 (C4) -> E4 is RH; Bar 2 split=67 (G4) -> E4 is LH
+    notes = [
+        {"id": "b1_low", "pitch": 48, "onset": 0.0, "offset": 1.8, "velocity": 76},
+        {"id": "b1_mid", "pitch": 64, "onset": 0.0, "offset": 1.8, "velocity": 82},
+        {"id": "b2_low", "pitch": 48, "onset": 2.0, "offset": 3.8, "velocity": 76},
+        {"id": "b2_mid", "pitch": 64, "onset": 2.0, "offset": 3.8, "velocity": 82},
+        {"id": "b2_hi", "pitch": 72, "onset": 2.0, "offset": 3.8, "velocity": 84},
+    ]
+    eng = engrave_piano_score(
+        notes,
+        title="Multi Split Test",
+        bpm=120.0,
+        key_signature="C Major",
+        time_signature="4/4",
+        split_point=60,
+        measure_split_points=[
+            {"start_bar": 1, "end_bar": 1, "split_point": 60},
+            {"start_bar": 2, "end_bar": 2, "split_point": 67},
+        ],
+    )
+    by_id = {n["id"]: n["hand"] for n in eng.notes}
+    assert by_id["b1_low"] == "L"
+    assert by_id["b1_mid"] == "R"
+    assert by_id["b2_low"] == "L"
+    assert by_id["b2_mid"] == "L"
+    assert by_id["b2_hi"] == "R"
+
+
+def test_issue2_transpose_re_engrave_and_musicxml_export(tmp_path: Path, monkeypatch) -> None:
+    """Setting Transpose +2 and Re-Engraving must transpose MusicXML pitches, auto-shift key, and match export."""
+    monkeypatch.setenv("RESONA_STUDIO_DATA_DIR", str(tmp_path))
+    import importlib
+    import time
+    import app.core.config as cfg_mod
+    import app.core.db as db_mod
+    import app.features.export.router as exp_mod
+    import app.features.library.router as lib_mod
+    import app.main as main_mod
+
+    importlib.reload(cfg_mod)
+    importlib.reload(db_mod)
+    importlib.reload(exp_mod)
+    importlib.reload(lib_mod)
+    importlib.reload(main_mod)
+
+    with TestClient(main_mod.app) as client:
+        notes = [
+            {"id": "n0", "pitch": 60, "onset": 0.0, "offset": 0.5, "velocity": 82, "hand": "R"},  # C4
+            {"id": "n1", "pitch": 64, "onset": 0.5, "offset": 1.0, "velocity": 82, "hand": "R"},  # E4
+            {"id": "n2", "pitch": 67, "onset": 1.0, "offset": 1.5, "velocity": 82, "hand": "R"},  # G4
+            {"id": "n3", "pitch": 48, "onset": 0.0, "offset": 1.5, "velocity": 76, "hand": "L"},  # C3
+        ]
+        eng0 = engrave_piano_score(notes, title="Transpose Song", bpm=120.0, key_signature="C Major", time_signature="4/4", skip_hand_split=True)
+        xml_p = cfg_mod.SCORES_DIR / "tr01.musicxml"
+        xml_p.write_text(eng0.musicxml, encoding="utf-8")
+        db_mod.save_song(
+            {
+                "id": "tr01",
+                "title": "Transpose Song",
+                "created_at": time.time(),
+                "duration_sec": 2.0,
+                "bpm": 120.0,
+                "key_signature": "C Major",
+                "time_signature": "4/4",
+                "note_count": 4,
+                "has_audio": False,
+                "settings": {"quantize_grid": 4, "split_point": 60, "transpose": 0, "engraver_version": 5},
+                "notes": eng0.notes,
+                "pedals": [],
+                "measures": eng0.measures,
+                "waveform": [0.5] * 10,
+                "musicxml_path": str(xml_p),
+            }
+        )
+
+        # Re-engrave with transpose=+2 while leaving key_signature on previous "C Major" -> must become D Major + D4/F#4/A4!
+        resp = client.post(
+            "/api/songs/tr01/engrave",
+            json={
+                "bpm": 120.0,
+                "key_signature": "C Major",
+                "time_signature": "4/4",
+                "quantize_grid": 4,
+                "split_point": 60,
+                "transpose": 2,
+            },
+        )
+        assert resp.status_code == 200
+        upd = resp.json()
+        assert upd["key_signature"] == "D Major"
+        assert upd["settings"]["transpose"] == 2
+        # Raw stored concert pitches remain intact (non-destructive)
+        assert [n["pitch"] for n in upd["notes"] if n["id"] == "n0"] == [60]
+        # Engraved MusicXML pitches are shifted +2 (D4, F#4, A4, D3) with fifths=2
+        root = ET.fromstring(upd["musicxml"])
+        assert root.findtext(".//key/fifths") == "2"
+        steps = [p.findtext("step") for p in root.findall(".//note/pitch")]
+        assert "D" in steps and "F" in steps and "A" in steps and "C" not in steps
+
+        # MusicXML export endpoint with explicit transpose=+4 shifts to E Major on the fly
+        exp_resp = client.get("/api/songs/tr01/export/musicxml?transpose=4")
+        assert exp_resp.status_code == 200
+        exp_root = ET.fromstring(exp_resp.text)
+        assert exp_root.findtext(".//key/fifths") == "4"
+
+
+def test_issue2_wrong_note_cleanup_deactivate_restore_and_delete(tmp_path: Path, monkeypatch) -> None:
+    """Same-stem wrong/ghost notes must preview, deactivate (hide from MusicXML & MIDI), restore, and delete cleanly."""
+    monkeypatch.setenv("RESONA_STUDIO_DATA_DIR", str(tmp_path))
+    import importlib
+    import time
+    import pretty_midi
+    import app.core.config as cfg_mod
+    import app.core.db as db_mod
+    import app.features.export.router as exp_mod
+    import app.features.library.router as lib_mod
+    import app.main as main_mod
+
+    importlib.reload(cfg_mod)
+    importlib.reload(db_mod)
+    importlib.reload(exp_mod)
+    importlib.reload(lib_mod)
+    importlib.reload(main_mod)
+
+    with TestClient(main_mod.app) as client:
+        # Bar 1 (0..2s @ 120 BPM): 4 melodic 8ths where beat 1 has a quiet adjacent-key brush (C#4 vel 24)
+        # and beat 2 has a quiet harmonic ghost (E5 vel 28) sharing the exact same vertical stem!
+        notes = [
+            {"id": "good_1", "pitch": 60, "onset": 0.0, "offset": 0.24, "velocity": 88, "hand": "R"},
+            {"id": "ghost_brush", "pitch": 61, "onset": 0.004, "offset": 0.20, "velocity": 24, "hand": "R"},
+            {"id": "good_2", "pitch": 64, "onset": 0.25, "offset": 0.49, "velocity": 86, "hand": "R"},
+            {"id": "ghost_overtone", "pitch": 76, "onset": 0.252, "offset": 0.35, "velocity": 28, "hand": "R"},
+            {"id": "good_3", "pitch": 67, "onset": 0.50, "offset": 0.95, "velocity": 85, "hand": "R"},
+            # Real loud chord on beat 3 (C4+E4+G4 all vel ~84 -> MUST NOT be flagged in safe stem_ghosts mode!)
+            {"id": "ch_1", "pitch": 60, "onset": 1.0, "offset": 1.9, "velocity": 84, "hand": "R"},
+            {"id": "ch_2", "pitch": 64, "onset": 1.0, "offset": 1.9, "velocity": 82, "hand": "R"},
+            {"id": "ch_3", "pitch": 67, "onset": 1.0, "offset": 1.9, "velocity": 86, "hand": "R"},
+        ]
+        eng = engrave_piano_score(notes, title="Cleanup Song", bpm=120.0, key_signature="C Major", time_signature="4/4", skip_hand_split=True)
+        xml_p = cfg_mod.SCORES_DIR / "cl01.musicxml"
+        xml_p.write_text(eng.musicxml, encoding="utf-8")
+        db_mod.save_song(
+            {
+                "id": "cl01",
+                "title": "Cleanup Song",
+                "created_at": time.time(),
+                "duration_sec": 2.0,
+                "bpm": 120.0,
+                "key_signature": "C Major",
+                "time_signature": "4/4",
+                "note_count": len(notes),
+                "has_audio": False,
+                "settings": {"quantize_grid": 4, "split_point": 60, "engraver_version": 5},
+                "notes": eng.notes,
+                "pedals": [],
+                "measures": eng.measures,
+                "waveform": [0.5] * 10,
+                "musicxml_path": str(xml_p),
+            }
+        )
+
+        # 1. Preview in safe `stem_ghosts` mode -> flags ONLY the 2 ghost notes, spares the real triad!
+        prev_r = client.post(
+            "/api/songs/cl01/cleanup-notes",
+            json={"start_bar": 1, "end_bar": 1, "staff": "R", "mode": "stem_ghosts", "action": "preview"},
+        )
+        assert prev_r.status_code == 200
+        assert set(prev_r.json()["matched_ids"]) == {"ghost_brush", "ghost_overtone"}
+
+        # 2. Deactivate -> hides both from MusicXML & MIDI export while preserving them in song.notes
+        deact_r = client.post(
+            "/api/songs/cl01/cleanup-notes",
+            json={"start_bar": 1, "end_bar": 1, "staff": "R", "mode": "stem_ghosts", "action": "deactivate"},
+        )
+        assert deact_r.status_code == 200
+        song_deact = deact_r.json()["song"]
+        assert song_deact["note_count"] == 6
+        assert len(song_deact["notes"]) == 8
+        assert sum(1 for n in song_deact["notes"] if n.get("deactivated")) == 2
+        # C#4 (alter=1) must be gone from printed MusicXML!
+        root_d = ET.fromstring(song_deact["musicxml"])
+        alters = [p.findtext("alter") for p in root_d.findall(".//note/pitch") if p.findtext("alter")]
+        assert alters == []
+        # Exported MIDI must also contain only the 6 active notes
+        midi_r = client.get("/api/songs/cl01/export/midi")
+        assert midi_r.status_code == 200
+        pm = pretty_midi.PrettyMIDI(io.BytesIO(midi_r.content))
+        assert sum(len(inst.notes) for inst in pm.instruments) == 6
+
+        # 3. Restore -> brings both back
+        rest_r = client.post(
+            "/api/songs/cl01/cleanup-notes",
+            json={"start_bar": 1, "end_bar": 1, "staff": "R", "mode": "stem_ghosts", "action": "restore"},
+        )
+        assert rest_r.status_code == 200
+        assert rest_r.json()["song"]["note_count"] == 8
+
+        # 4. Delete -> permanently removes the 2 wrong notes
+        del_r = client.post(
+            "/api/songs/cl01/cleanup-notes",
+            json={"start_bar": 1, "end_bar": 1, "staff": "R", "mode": "stem_ghosts", "action": "delete"},
+        )
+        assert del_r.status_code == 200
+        assert len(del_r.json()["song"]["notes"]) == 6
+        assert del_r.json()["song"]["note_count"] == 6
+
+        # 5. Regression: rapid chromatic 1/64 run (31.25ms spacing) must NEVER be merged as same-stem ghosts!
+        from app.features.engrave.cleanup import detect_wrong_notes_in_measures
+
+        step64 = 0.5 / 16.0
+        run64 = [
+            {"id": f"r64_{i}", "pitch": 60 + i, "onset": i * step64, "offset": (i + 0.9) * step64, "velocity": 86, "hand": "R"}
+            for i in range(8)
+        ]
+        m_meta = [{"number": 1, "start_sec": 0.0, "end_sec": 2.0}]
+        assert detect_wrong_notes_in_measures(run64, m_meta, start_bar=1, end_bar=1, quantize_grid=16, bpm=120.0) == []
+

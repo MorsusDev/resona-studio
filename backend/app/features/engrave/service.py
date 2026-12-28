@@ -32,7 +32,7 @@ from app.features.engrave.notation import (
 )
 
 # Bumped whenever MusicXML engraving output improves (triggers auto-upgrade of cached scores)
-ENGRAVER_VERSION = 4
+ENGRAVER_VERSION = 5
 
 
 # Krumhansl-Schmuckler tonal hierarchy profiles
@@ -205,6 +205,19 @@ def parse_key_name(key_name: str) -> Tuple[str, int, bool]:
     return "C Major", 0, False
 
 
+def transpose_key_name(key_name: str, semitones: int) -> str:
+    """Shift a key signature name (e.g. `'C Major'` + 2 -> `'D Major'`, `'A Minor'` + 2 -> `'B Minor'`)."""
+    st = int(semitones or 0) % 12
+    if st == 0:
+        return key_name
+    norm = key_name.strip().lower()
+    for table in (_MAJOR_KEYS, _MINOR_KEYS):
+        for idx, (name, _fifths, _flats) in enumerate(table):
+            if name.lower() == norm:
+                return table[(idx + st) % 12][0]
+    return key_name
+
+
 def estimate_bpm(notes: Sequence[Dict]) -> float:
     """Estimate musical BPM in `[60, 168]` from onset IOI clusters."""
     if len(notes) < 8:
@@ -243,17 +256,127 @@ def estimate_bpm(notes: Sequence[Dict]) -> float:
     return float(60 + best_idx)
 
 
+def _normalize_measure_split_points(
+    measure_split_points: Optional[Sequence[Dict[str, Any]]],
+) -> List[Tuple[int, int, int]]:
+    out: List[Tuple[int, int, int]] = []
+    if not measure_split_points:
+        return out
+    for item in measure_split_points:
+        try:
+            sb = max(1, int(item.get("start_bar", 1)))
+            eb = max(sb, int(item.get("end_bar", sb)))
+            sp_val = max(21, min(108, int(item.get("split_point", 60))))
+            out.append((sb, eb, sp_val))
+        except Exception:
+            continue
+    return out
+
+
+def _compute_staff_ottava(
+    ranges: Sequence[Optional[Tuple[int, int]]],
+    clefs: Sequence[str],
+) -> List[int]:
+    """Compute per-measure octave-shift state per staff (`+2`=15ma, `+1`=8va, `0`=loco, `-1`=8vb, `-2`=15mb).
+
+    Uses Gould-aligned ledger-line thresholds with 1-bar hysteresis so isolated borderline bars
+    never flicker, while extreme passages (>=3 ledger lines) shift cleanly onto the staff.
+    """
+    n = len(ranges)
+    out = [0] * n
+    cur = 0
+
+    for i in range(n):
+        rng = ranges[i]
+        if rng is None:
+            cur = 0
+            out[i] = 0
+            continue
+        lo, hi = rng
+        clef = clefs[i] if i < len(clefs) else "G"
+
+        # Peek at next non-empty bar with the same clef for anti-flicker confirmation
+        nxt_rng: Optional[Tuple[int, int]] = None
+        for j in range(i + 1, min(n, i + 3)):
+            if ranges[j] is not None:
+                if (clefs[j] if j < len(clefs) else "G") == clef:
+                    nxt_rng = ranges[j]
+                break
+
+        if clef == "G":
+            if cur < 0:
+                cur = 0
+            if hi >= 96 and lo >= 79:
+                cur = 2
+            elif cur == 2 and hi >= 93 and lo >= 76:
+                cur = 2
+            elif lo >= 67 and (
+                hi >= 88
+                or (hi >= 84 and (cur >= 1 or (nxt_rng is not None and nxt_rng[1] >= 84 and nxt_rng[0] >= 67)))
+            ):
+                cur = 1
+            elif cur == 1 and hi >= 82 and lo >= 64:
+                cur = 1
+            else:
+                cur = 0
+        else:
+            if cur > 0:
+                cur = 0
+            if lo <= 28 and hi <= 48:
+                cur = -2
+            elif cur == -2 and lo <= 31 and hi <= 50:
+                cur = -2
+            elif hi <= 55 and (
+                lo <= 35
+                or (lo <= 38 and (cur <= -1 or (nxt_rng is not None and nxt_rng[0] <= 38 and nxt_rng[1] <= 55)))
+            ):
+                cur = -1
+            elif cur == -1 and lo <= 40 and hi <= 57:
+                cur = -1
+            else:
+                cur = 0
+
+        out[i] = cur
+    return out
+
+
+def _emit_octave_shift(
+    measure_el: ET.Element,
+    *,
+    staff: int,
+    state: int,
+    is_stop: bool,
+) -> None:
+    """Emit a MusicXML 3.1 `<octave-shift>` start or stop direction for `staff`."""
+    if state == 0:
+        return
+    size = "15" if abs(state) == 2 else "8"
+    placement = "above" if state > 0 else "below"
+    shift_type = "stop" if is_stop else ("down" if state > 0 else "up")
+    d_el = ET.SubElement(measure_el, "direction", {"placement": placement})
+    dt_el = ET.SubElement(d_el, "direction-type")
+    ET.SubElement(
+        dt_el,
+        "octave-shift",
+        {"type": shift_type, "size": size, "number": str(staff)},
+    )
+    ET.SubElement(d_el, "staff").text = str(staff)
+
+
 def split_hands_dp(
     notes: List[Dict],
     split_point: int = 60,
     preserve_manual: bool = True,
     use_neural: bool = True,
+    measure_split_points: Optional[Sequence[Dict[str, Any]]] = None,
+    downbeats: Optional[Sequence[float]] = None,
 ) -> List[Dict]:
     """Assign ergonomic `'L'` / `'R'` hands using PM2S Neural Hand Model + Global Viterbi DP.
 
     Combines learned musical intuition from `pm2s-hand.onnx` (`P(Left Hand | note)` on raw
     unquantized performance MIDI) with hard physical pianist constraints (<= 5 fingers per hand,
-    playable hand spans, sustained bass overlap, trill continuity, and user `hand_locked` pins).
+    playable hand spans, sustained bass overlap, trill continuity, user `hand_locked` pins,
+    and optional per-measure manual `measure_split_points` overrides).
     Falls back seamlessly to pure Viterbi DP if the ONNX model is unavailable.
     """
     if not notes:
@@ -264,6 +387,19 @@ def split_hands_dp(
 
     # If user shifts the Hand Split Anchor slider away from C4 (60), apply a smooth logit bias
     anchor_logit_shift = (float(split_point) - 60.0) * 0.25
+
+    norm_bar_splits = _normalize_measure_split_points(measure_split_points)
+    bar_starts = list(downbeats[:-1]) if (downbeats and len(downbeats) >= 2) else []
+
+    def _override_split_for_time(t_sec: float) -> Optional[int]:
+        if not norm_bar_splits or not bar_starts:
+            return None
+        m_num = max(1, min(len(bar_starts), bisect.bisect_right(bar_starts, t_sec + 1e-4)))
+        chosen: Optional[int] = None
+        for sb, eb, sp_val in norm_bar_splits:
+            if sb <= m_num <= eb:
+                chosen = sp_val
+        return chosen
 
     indexed = sorted(enumerate(notes), key=lambda x: (float(x[1]["onset"]), int(x[1]["pitch"])))
 
@@ -283,10 +419,13 @@ def split_hands_dp(
     # Precompute candidate states per slice: cut k in [0..m] means sl[:k] -> LH, sl[k:] -> RH
     states_per_slice: List[List[Tuple[int, List[int], List[int], float]]] = []
     slice_times: List[float] = []
+    slice_override_splits: List[Optional[int]] = []
 
     for sl in slices:
         t_sl = float(sl[0][1]["onset"])
         slice_times.append(t_sl)
+        ov_sp = _override_split_for_time(t_sl)
+        slice_override_splits.append(ov_sp)
         pitches = [int(n["pitch"]) for _, n in sl]
         m = len(sl)
 
@@ -316,6 +455,19 @@ def split_hands_dp(
                         assigned = "L" if pos < k else "R"
                         if assigned != nd["hand"]:
                             cost += 1e6
+
+            # When a user explicitly sets a per-measure split point, enforce it deterministically
+            # (still honoring individually `hand_locked` notes above)
+            if ov_sp is not None:
+                for pos, (_, nd) in enumerate(sl):
+                    if preserve_manual and nd.get("hand_locked") and nd.get("hand") in ("L", "R"):
+                        continue
+                    want = "L" if pitches[pos] < ov_sp else "R"
+                    assigned = "L" if pos < k else "R"
+                    if assigned != want:
+                        cost += 1e5
+                cands.append((k, lh_p, rh_p, cost))
+                continue
 
             # Neural musical prior: -log P(assigned hand | performance context)
             if has_neural:
@@ -503,6 +655,10 @@ def split_hands_dp(
         for pos, (orig_idx, n_dict) in enumerate(sl):
             if preserve_manual and n_dict.get("hand_locked") and n_dict.get("hand") in ("L", "R"):
                 out[orig_idx]["hand"] = n_dict["hand"]
+                out[orig_idx]["hand_confidence"] = 1.0
+            elif slice_override_splits[i] is not None:
+                assigned = "L" if int(n_dict["pitch"]) < int(slice_override_splits[i]) else "R"
+                out[orig_idx]["hand"] = assigned
                 out[orig_idx]["hand_confidence"] = 1.0
             else:
                 assigned = "L" if pos < best_k else "R"
@@ -1070,7 +1226,7 @@ def engrave_piano_score(
     bpm: Optional[float] = None,
     key_signature: Optional[str] = None,
     time_signature: str = "4/4",
-    quantize_grid: int = 4,  # 4 = 16th notes, 2 = 8th notes
+    quantize_grid: int = 4,  # 2=8th, 4=16th, 8=32nd, 16=64th
     split_point: int = 60,
     show_chords: bool = True,
     show_fingerings: bool = True,
@@ -1081,6 +1237,12 @@ def engrave_piano_score(
     beat_grid: Optional[Dict[str, Any]] = None,
     skip_hand_split: bool = False,
     min_measures: int = 1,
+    transpose: int = 0,
+    auto_ottava: bool = True,
+    staff1_clef: str = "G",
+    staff2_clef: str = "auto",
+    measure_clefs: Optional[Sequence[Dict[str, Any]]] = None,
+    measure_split_points: Optional[Sequence[Dict[str, Any]]] = None,
 ) -> EngravedScore:
     """Convert raw piano note list into clean Grand-Staff MusicXML 3.1 + measure timing map.
 
@@ -1088,6 +1250,19 @@ def engrave_piano_score(
     offsets are warped into continuous rubato beat space and each measure emits an exact
     `<sound tempo="..."/>` so barlines and playback sync stay locked to human rubato phrasing.
     """
+    eff_transpose = max(-12, min(12, int(transpose or 0)))
+
+    # Keep deactivated notes safely preserved in returned metadata while excluding them from
+    # score engraving, key/chord analysis, clef/ottava ranges, and MusicXML output.
+    full_notes: List[Dict] = [dict(n) for n in notes]
+    active_orig_indices: List[int] = [i for i, n in enumerate(full_notes) if not n.get("deactivated")]
+    active_notes: List[Dict] = []
+    for i in active_orig_indices:
+        nd = dict(full_notes[i])
+        if eff_transpose != 0:
+            nd["pitch"] = max(21, min(108, int(nd["pitch"]) + eff_transpose))
+        active_notes.append(nd)
+
     use_rubato = bool(
         beat_grid
         and isinstance(beat_grid.get("beats"), list)
@@ -1098,18 +1273,18 @@ def engrave_piano_score(
 
     bpm_locked = bool(bpm and bpm > 20)
     if use_rubato and beat_grid is not None:
-        eff_bpm = float(bpm) if bpm_locked else float(beat_grid.get("median_bpm") or estimate_bpm(notes))
+        eff_bpm = float(bpm) if bpm_locked else float(beat_grid.get("median_bpm") or estimate_bpm(active_notes))
         eff_ts = str(beat_grid.get("time_signature") or time_signature or "4/4")
         first_downbeat_sec = 0.0
     else:
-        raw_bpm = float(bpm) if bpm_locked else estimate_bpm(notes)
+        raw_bpm = float(bpm) if bpm_locked else estimate_bpm(active_notes)
         eff_ts, det_num, det_den, first_downbeat_sec, eff_bpm = detect_meter_and_tempo(
-            notes, raw_bpm, requested_time_sig=time_signature, bpm_locked=bpm_locked
+            active_notes, raw_bpm, requested_time_sig=time_signature, bpm_locked=bpm_locked
         )
         # Automatically track human rubato barlines via fast pure-NumPy DP when no external beat_grid
         # was supplied (skips quantized/synthetic MIDI automatically to keep exact constant grids).
-        if not bpm_locked and len(notes) >= 24:
-            auto_grid = track_midi_beats_dp(notes, eff_bpm, det_num, det_den, only_if_rubato=True)
+        if not bpm_locked and len(active_notes) >= 24:
+            auto_grid = track_midi_beats_dp(active_notes, eff_bpm, det_num, det_den, only_if_rubato=True)
             if auto_grid is not None and auto_grid.get("measures"):
                 beat_grid = auto_grid
                 use_rubato = True
@@ -1120,14 +1295,8 @@ def engrave_piano_score(
     if key_signature and key_signature.lower() != "auto":
         key_name, fifths, prefer_flats = parse_key_name(key_signature)
     else:
-        key_name, fifths, prefer_flats = detect_key_signature(notes)
+        key_name, fifths, prefer_flats = detect_key_signature(active_notes)
     is_minor = is_minor_key_name(key_name)
-
-    if skip_hand_split and notes and all(n.get("hand") in ("L", "R") for n in notes):
-        assigned_notes = [dict(n) for n in notes]
-    else:
-        assigned_notes = split_hands_dp(notes, split_point=split_point, preserve_manual=preserve_manual_hands)
-    assigned_notes = assign_piano_fingerings_dp(assigned_notes, hand_size=hand_size, preserve_manual=preserve_manual_hands)
 
     try:
         beats_num, beat_type = [int(x) for x in eff_ts.split("/")]
@@ -1136,7 +1305,7 @@ def engrave_piano_score(
 
     # Collect unique rhythmic attack timestamps for half-time & 32nd-note detection
     att_times: List[float] = []
-    for n in sorted(assigned_notes, key=lambda x: float(x["onset"])):
+    for n in sorted(active_notes, key=lambda x: float(x["onset"])):
         t_on = float(n["onset"])
         if not att_times or t_on - att_times[-1] > 0.035:
             att_times.append(t_on)
@@ -1172,7 +1341,9 @@ def engrave_piano_score(
             1 for i in range(1, len(att_times)) if (att_times[i] - att_times[i - 1]) < rapid_thresh
         )
 
-    if quantize_grid >= 8 or (quantize_grid >= 4 and eff_bpm <= 78.0 and rapid_32nd_count >= 6):
+    if quantize_grid >= 16:
+        divisions = 16  # 64th notes per quarter
+    elif quantize_grid >= 8 or (quantize_grid >= 4 and eff_bpm <= 78.0 and rapid_32nd_count >= 6):
         divisions = 8  # 32nd notes per quarter
     elif quantize_grid >= 4:
         divisions = 4  # 16th notes per quarter
@@ -1197,13 +1368,13 @@ def engrave_piano_score(
         if resids and resids[len(resids) // 2] >= 0.015:
             is_human_timing = True
 
-    max_end = max((float(n["offset"]) for n in assigned_notes), default=4.0)
-    first_note_onset = min((float(n["onset"]) for n in assigned_notes), default=0.0) if assigned_notes else 0.0
+    max_end = max((float(n["offset"]) for n in active_notes), default=4.0)
+    first_note_onset = min((float(n["onset"]) for n in active_notes), default=0.0) if active_notes else 0.0
 
     # Pickup / lead-in alignment when constant-tempo audio starts with silence or anacrusis
     pickup_ticks = 0
     pickup_sec = 0.0
-    if not use_rubato and first_downbeat_sec > 0.16 and len(assigned_notes) >= 8:
+    if not use_rubato and first_downbeat_sec > 0.16 and len(active_notes) >= 8:
         pickup_quarters = max(1, min(int(round(quarters_per_bar)), int(round(first_downbeat_sec / sec_per_quarter))))
         pickup_ticks = pickup_quarters * divisions
         pickup_sec = first_downbeat_sec
@@ -1213,7 +1384,7 @@ def engrave_piano_score(
         bg_measures = [dict(m) for m in beat_grid["measures"]]
         bar_beats = max(1, int(beat_grid.get("bar_beats") or beats_num))
         # Trim pure dead-air leading silent measure(s) when no notes exist before their end_sec
-        if assigned_notes and len(bg_measures) >= 2:
+        if active_notes and len(bg_measures) >= 2:
             trimmed = 0
             while (
                 len(bg_measures) > 1
@@ -1252,6 +1423,20 @@ def engrave_piano_score(
         n_measures = max(max(1, int(min_measures)), int(math.ceil(max_end / measure_dur_sec)))
         downbeats = [i * measure_dur_sec for i in range(n_measures + 1)]
         measure_tick_lengths = [measure_ticks] * n_measures
+
+    # Hand splitting (runs after barlines are finalized so per-measure split overrides match bars 1:1)
+    has_bar_splits = bool(_normalize_measure_split_points(measure_split_points))
+    if skip_hand_split and not has_bar_splits and active_notes and all(n.get("hand") in ("L", "R") for n in active_notes):
+        assigned_notes = [dict(n) for n in active_notes]
+    else:
+        assigned_notes = split_hands_dp(
+            active_notes,
+            split_point=split_point,
+            preserve_manual=preserve_manual_hands,
+            measure_split_points=measure_split_points,
+            downbeats=downbeats,
+        )
+    assigned_notes = assign_piano_fingerings_dp(assigned_notes, hand_size=hand_size, preserve_manual=preserve_manual_hands)
 
     # Bucket quantized notes into per-measure, per-hand attack maps (tracking fractional ticks for clean rubato snap)
     buckets: List[Dict[str, Dict[int, List[Tuple[int, int, Optional[int], bool]]]]] = [
@@ -1352,37 +1537,62 @@ def engrave_piano_score(
                     if ped_mins[m_i] < 0.25:
                         measure_pedal_rechange[m_i] = True
 
-    # Precompute Staff 2 (LH) automatic Bass/Treble clef state with strong hysteresis and 1-bar
-    # anti-flicker so genuinely high passages (e.g. Unravel Bars 1-4, Moonlight 3rd Bar 10+) use
-    # Treble Clef without flickering back and forth on isolated E4/F#4 bars (e.g. River Flows).
-    lh_clefs: List[str] = ["F"] * n_measures
-    cur_lh_clef = "F"
+    # Precompute Staff 1 (RH) and Staff 2 (LH) clefs: permanent default + automatic Staff 2
+    # hysteresis (when `staff2_clef == "auto"`) + user per-measure temporary clef overrides.
+    s1_default = "F" if str(staff1_clef or "G").strip().upper() == "F" else "G"
+    s2_mode = str(staff2_clef or "auto").strip().lower()
+    rh_clefs: List[str] = [s1_default] * n_measures
+
+    rh_ranges: List[Optional[Tuple[int, int]]] = []
     lh_ranges: List[Optional[Tuple[int, int]]] = []
     for m_i in range(n_measures):
+        rh_ps = [p for items in buckets[m_i]["R"].values() for p, _, _, _ in items]
         lh_ps = [p for items in buckets[m_i]["L"].values() for p, _, _, _ in items]
+        rh_ranges.append((min(rh_ps), max(rh_ps)) if rh_ps else None)
         lh_ranges.append((min(lh_ps), max(lh_ps)) if lh_ps else None)
 
-    for m_i in range(n_measures):
-        rng = lh_ranges[m_i]
-        if rng is not None:
-            lo_p, hi_p = rng
-            if cur_lh_clef == "F":
-                wants_treble = (lo_p >= 60 and hi_p >= 71) or lo_p >= 67
-                if wants_treble:
-                    # Only switch for a single bar if extreme (>= C5, 4+ ledger lines); otherwise require
-                    # next non-empty bar to also stay above bass range (prevents 1-bar flicker).
-                    extreme_high = hi_p >= 72
-                    next_stays_high = False
-                    for nxt_i in range(m_i + 1, min(n_measures, m_i + 3)):
-                        nr = lh_ranges[nxt_i]
-                        if nr is not None:
-                            next_stays_high = nr[0] >= 57
-                            break
-                    if extreme_high or next_stays_high:
-                        cur_lh_clef = "G"
-            elif cur_lh_clef == "G" and lo_p < 55:
-                cur_lh_clef = "F"
-        lh_clefs[m_i] = cur_lh_clef
+    if s2_mode in ("f", "g"):
+        lh_clefs: List[str] = ["G" if s2_mode == "g" else "F"] * n_measures
+    else:
+        lh_clefs = ["F"] * n_measures
+        cur_lh_clef = "F"
+        for m_i in range(n_measures):
+            rng = lh_ranges[m_i]
+            if rng is not None:
+                lo_p, hi_p = rng
+                if cur_lh_clef == "F":
+                    wants_treble = (lo_p >= 60 and hi_p >= 71) or lo_p >= 67
+                    if wants_treble:
+                        extreme_high = hi_p >= 72
+                        next_stays_high = False
+                        for nxt_i in range(m_i + 1, min(n_measures, m_i + 3)):
+                            nr = lh_ranges[nxt_i]
+                            if nr is not None:
+                                next_stays_high = nr[0] >= 57
+                                break
+                        if extreme_high or next_stays_high:
+                            cur_lh_clef = "G"
+                elif cur_lh_clef == "G" and lo_p < 55:
+                    cur_lh_clef = "F"
+            lh_clefs[m_i] = cur_lh_clef
+
+    # Overlay user temporary per-measure clef changes (reverts cleanly to permanent clef afterward)
+    if measure_clefs:
+        for mc in measure_clefs:
+            try:
+                sb = max(1, int(mc.get("start_bar", 1)))
+                eb = min(n_measures, max(sb, int(mc.get("end_bar", sb))))
+                st_num = 1 if int(mc.get("staff", 2)) == 1 else 2
+                c_sign = "G" if str(mc.get("clef", "G")).strip().upper() == "G" else "F"
+                target_arr = rh_clefs if st_num == 1 else lh_clefs
+                for m_i in range(sb - 1, eb):
+                    target_arr[m_i] = c_sign
+            except Exception:
+                continue
+
+    # Automatic 8va / 8vb / 15ma / 15mb octave shifts for extreme registers (aware of effective clefs)
+    rh_ottava = _compute_staff_ottava(rh_ranges, rh_clefs) if auto_ottava else [0] * n_measures
+    lh_ottava = _compute_staff_ottava(lh_ranges, lh_clefs) if auto_ottava else [0] * n_measures
 
     # Build clean MusicXML 3.1 Document
     root = ET.Element("score-partwise", {"version": "3.1"})
@@ -1451,8 +1661,8 @@ def engrave_piano_score(
             ET.SubElement(attrs, "staves").text = "2"
 
             clef1 = ET.SubElement(attrs, "clef", {"number": "1"})
-            ET.SubElement(clef1, "sign").text = "G"
-            ET.SubElement(clef1, "line").text = "2"
+            ET.SubElement(clef1, "sign").text = rh_clefs[0]
+            ET.SubElement(clef1, "line").text = "2" if rh_clefs[0] == "G" else "4"
 
             clef2 = ET.SubElement(attrs, "clef", {"number": "2"})
             ET.SubElement(clef2, "sign").text = lh_clefs[0]
@@ -1468,11 +1678,18 @@ def engrave_piano_score(
             if use_rubato or (pickup_ticks > 0 and m_idx == 1):
                 # Exact per-measure tempo sync so Verovio's timemap tracks rubato / pickup alignment
                 ET.SubElement(m_el, "sound", {"tempo": str(m_bpm)})
-            if lh_clefs[m_idx] != lh_clefs[m_idx - 1]:
+            rh_changed = rh_clefs[m_idx] != rh_clefs[m_idx - 1]
+            lh_changed = lh_clefs[m_idx] != lh_clefs[m_idx - 1]
+            if rh_changed or lh_changed:
                 clef_attrs = ET.SubElement(m_el, "attributes")
-                clef2 = ET.SubElement(clef_attrs, "clef", {"number": "2"})
-                ET.SubElement(clef2, "sign").text = lh_clefs[m_idx]
-                ET.SubElement(clef2, "line").text = "2" if lh_clefs[m_idx] == "G" else "4"
+                if rh_changed:
+                    clef1 = ET.SubElement(clef_attrs, "clef", {"number": "1"})
+                    ET.SubElement(clef1, "sign").text = rh_clefs[m_idx]
+                    ET.SubElement(clef1, "line").text = "2" if rh_clefs[m_idx] == "G" else "4"
+                if lh_changed:
+                    clef2 = ET.SubElement(clef_attrs, "clef", {"number": "2"})
+                    ET.SubElement(clef2, "sign").text = lh_clefs[m_idx]
+                    ET.SubElement(clef2, "line").text = "2" if lh_clefs[m_idx] == "G" else "4"
 
         if show_chords and measure_note_dicts[m_idx]:
             chord = detect_weighted_chord_label(
@@ -1507,9 +1724,9 @@ def engrave_piano_score(
         bar_pedal_lh = measure_pedal_touched[m_idx]
         bar_pedal_rh = measure_pedal_touched[m_idx] or is_human_timing
 
-        # Per-bar lyrical coarse-grid smoothing ONLY on human bars with zero consecutive fine-grid runs
+        # Per-bar lyrical coarse-grid smoothing ONLY on human bars when user didn't explicitly request 1/32 or 1/64
         bar_prefer_even = False
-        if is_human_timing and divisions in (4, 8) and measure_note_dicts[m_idx]:
+        if is_human_timing and quantize_grid < 8 and divisions in (4, 8) and measure_note_dicts[m_idx]:
             bar_spq = 60.0 / max(20.0, float(m_bpm))
             has_real_fine = False
             for h_key in ("R", "L"):
@@ -1530,13 +1747,19 @@ def engrave_piano_score(
                 )
                 bar_prefer_even = not has_fast_in_bar
 
-        # Staff 1 (Treble / Right Hand) with conditional 2-voice polyphony, beams & chronological accidentals
+        # Staff 1 (Treble / Right Hand) with conditional 2-voice polyphony, beams, ottava & accidentals
+        rh_ott_cur = rh_ottava[m_idx]
+        rh_ott_prev = rh_ottava[m_idx - 1] if m_idx > 0 else 0
+        rh_ott_next = rh_ottava[m_idx + 1] if m_idx + 1 < n_measures else 0
+        if rh_ott_cur != 0 and rh_ott_cur != rh_ott_prev:
+            _emit_octave_shift(m_el, staff=1, state=rh_ott_cur, is_stop=False)
+
         rh_clean = clean_hand_events(
             buckets[m_idx]["R"],
             cur_m_ticks,
             divisions,
             prefer_eighth_grid=bar_prefer_even,
-            is_human_timing=is_human_timing,
+            is_human_timing=is_human_timing and quantize_grid < 16,
             frac_ticks=rh_fracs,
         )
         rh_v1, rh_v2 = split_polyphonic_voices(
@@ -1560,6 +1783,8 @@ def engrave_piano_score(
             fingering_state=rh_finger_state,
             bar_start_tick=bar_start_tick,
         )
+        if rh_ott_cur != 0 and rh_ott_cur != rh_ott_next:
+            _emit_octave_shift(m_el, staff=1, state=rh_ott_cur, is_stop=True)
 
         # Backup full measure before emitting Staff 2 (Bass / Left Hand)
         backup = ET.SubElement(m_el, "backup")
@@ -1585,12 +1810,18 @@ def engrave_piano_score(
                 ET.SubElement(p_dir, "staff").text = "2"
                 pedal_down = False
 
+        lh_ott_cur = lh_ottava[m_idx]
+        lh_ott_prev = lh_ottava[m_idx - 1] if m_idx > 0 else 0
+        lh_ott_next = lh_ottava[m_idx + 1] if m_idx + 1 < n_measures else 0
+        if lh_ott_cur != 0 and lh_ott_cur != lh_ott_prev:
+            _emit_octave_shift(m_el, staff=2, state=lh_ott_cur, is_stop=False)
+
         lh_clean = clean_hand_events(
             buckets[m_idx]["L"],
             cur_m_ticks,
             divisions,
             prefer_eighth_grid=bar_prefer_even,
-            is_human_timing=is_human_timing,
+            is_human_timing=is_human_timing and quantize_grid < 16,
             frac_ticks=lh_fracs,
         )
         lh_v1, lh_v2 = split_polyphonic_voices(
@@ -1614,6 +1845,17 @@ def engrave_piano_score(
             fingering_state=lh_finger_state,
             bar_start_tick=bar_start_tick,
         )
+        if lh_ott_cur != 0 and lh_ott_cur != lh_ott_next:
+            _emit_octave_shift(m_el, staff=2, state=lh_ott_cur, is_stop=True)
+
+    # Restore original concert pitches onto full_notes (preserving hand/finger updates & deactivated notes)
+    for active_pos, orig_idx in enumerate(active_orig_indices):
+        upd = assigned_notes[active_pos]
+        full_notes[orig_idx]["hand"] = upd.get("hand", full_notes[orig_idx].get("hand", "R"))
+        if "hand_confidence" in upd:
+            full_notes[orig_idx]["hand_confidence"] = upd["hand_confidence"]
+        if "finger" in upd:
+            full_notes[orig_idx]["finger"] = upd["finger"]
 
     xml_str = '<?xml version="1.0" encoding="UTF-8"?>\n' + ET.tostring(root, encoding="unicode")
     return EngravedScore(
@@ -1622,6 +1864,6 @@ def engrave_piano_score(
         key_signature=key_name,
         time_signature=f"{beats_num}/{beat_type}",
         measures=measures_meta,
-        notes=assigned_notes,
+        notes=full_notes,
         beat_grid=beat_grid if use_rubato else None,
     )

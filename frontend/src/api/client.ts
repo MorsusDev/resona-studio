@@ -11,6 +11,39 @@ export interface NoteEvent {
   hand_confidence?: number | null;
   finger?: number | null;
   finger_locked?: boolean;
+  deactivated?: boolean;
+}
+
+export interface MeasureClefRule {
+  start_bar: number;
+  end_bar: number;
+  staff: 1 | 2;
+  clef: "G" | "F";
+}
+
+export interface MeasureSplitRule {
+  start_bar: number;
+  end_bar: number;
+  split_point: number;
+}
+
+export type CleanupNotesMode = "stem_ghosts" | "stem_monophonic" | "quiet_notes";
+export type CleanupNotesAction = "preview" | "deactivate" | "delete" | "restore" | "delete_deactivated";
+
+export interface CleanupNotesMatch {
+  id: string;
+  measure: number;
+  hand: "L" | "R";
+  pitch: number;
+  reason: string;
+}
+
+export interface CleanupNotesResponse {
+  matched_ids: string[];
+  matched_count: number;
+  matches?: CleanupNotesMatch[];
+  deactivated_in_range: number;
+  song?: SongDetail;
 }
 
 export interface PedalSample {
@@ -263,6 +296,12 @@ export interface ReEngraveOptions {
   hand_size: "S" | "M" | "L";
   preserve_manual_hands: boolean;
   rubato_beat_track?: boolean;
+  transpose?: number;
+  auto_ottava?: boolean;
+  staff1_clef?: "G" | "F";
+  staff2_clef?: "auto" | "F" | "G";
+  measure_clefs?: MeasureClefRule[];
+  measure_split_points?: MeasureSplitRule[];
 }
 
 export interface PracticeSessionItem {
@@ -385,12 +424,13 @@ export const api = {
   },
   xmlExportUrl: (
     id: string,
-    opts?: { arrangement?: "original" | "block_chords" | "simple_bass"; easyKey?: boolean }
+    opts?: { arrangement?: "original" | "block_chords" | "simple_bass"; easyKey?: boolean; transpose?: number }
   ) => {
     if (!opts) return apiUrl(`/api/songs/${id}/export/musicxml`);
     const p = new URLSearchParams();
     if (opts.arrangement && opts.arrangement !== "original") p.set("arrangement", opts.arrangement);
     if (opts.easyKey) p.set("easy_key", "true");
+    if (opts.transpose !== undefined) p.set("transpose", String(opts.transpose));
     const q = p.toString();
     return apiUrl(q ? `/api/songs/${id}/export/musicxml?${q}` : `/api/songs/${id}/export/musicxml`);
   },
@@ -492,6 +532,24 @@ export const api = {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(opts),
+    }),
+
+  cleanupNotes: (
+    songId: string,
+    payload: {
+      start_bar: number;
+      end_bar?: number;
+      staff?: "both" | "R" | "L";
+      mode?: CleanupNotesMode;
+      action: CleanupNotesAction;
+      vel_ratio?: number;
+      min_vel?: number;
+    }
+  ) =>
+    jsonFetch<CleanupNotesResponse>(`/api/songs/${songId}/cleanup-notes`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
     }),
 
   applyPedalSustain: (songId: string, threshold = 0.5) =>
