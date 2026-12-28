@@ -320,6 +320,12 @@ export const App: React.FC = () => {
         st.setHandState("L", !st.lhEnabled);
       } else if (e.key.toLowerCase() === "r") {
         st.setHandState("R", !st.rhEnabled);
+      } else if (e.key === "ArrowUp" && (st.selectedNoteId || st.selectedNoteIds.length > 0)) {
+        e.preventDefault();
+        void st.nudgeSelectedNotesPitch(e.shiftKey ? 12 : 1);
+      } else if (e.key === "ArrowDown" && (st.selectedNoteId || st.selectedNoteIds.length > 0)) {
+        e.preventDefault();
+        void st.nudgeSelectedNotesPitch(e.shiftKey ? -12 : -1);
       } else if (e.key.toLowerCase() === "h" && (st.selectedNoteId || st.selectedNoteIds.length > 0)) {
         void st.flipSelectedNoteHand();
       } else if (e.key.toLowerCase() === "j" && st.selectedNoteIds.length >= 2) {

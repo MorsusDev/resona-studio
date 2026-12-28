@@ -1231,6 +1231,156 @@ def _sanitize_chord_fingerings(
     return out
 
 
+def _emit_inline_octave_shift(
+    measure_el: ET.Element,
+    *,
+    staff: int,
+    state: int,
+    is_stop: bool,
+) -> None:
+    if state == 0:
+        return
+    size = "15" if abs(state) == 2 else "8"
+    placement = "above" if state > 0 else "below"
+    shift_type = "stop" if is_stop else ("down" if state > 0 else "up")
+    d_el = ET.SubElement(measure_el, "direction", {"placement": placement})
+    dt_el = ET.SubElement(d_el, "direction-type")
+    ET.SubElement(
+        dt_el,
+        "octave-shift",
+        {"type": shift_type, "size": size, "number": str(staff)},
+    )
+    ET.SubElement(d_el, "staff").text = str(staff)
+
+
+def _compute_inline_ottava_for_tokens(
+    tokens: Sequence[Tuple],
+    clef: str,
+    blocked_ticks: Optional[set] = None,
+) -> List[int]:
+    """Compute intra-measure octave-shift (`+2`=15ma, `+1`=8va, `0`=loco, `-1`=8vb, `-2`=15mb) per token.
+
+    Used ONLY when whole-bar ottava is inactive (e.g., a measure that starts low on beat 1 and
+    climbs 3+ ledger lines high on beats 3-4, or a 2-voice bar where Voice 2 holds a low whole
+    note at tick 0 while Voice 1 plays a high passage later in the bar).
+    """
+    n = len(tokens)
+    if n == 0:
+        return []
+    blocked = blocked_ticks or set()
+
+    def _want_for_range(lo: int, hi: int) -> int:
+        if clef == "G":
+            if hi >= 96 and lo >= 79:
+                return 2
+            if hi >= 86 and lo >= 67:
+                return 1
+            if lo <= 43 and hi <= 60:
+                return -2
+            if lo <= 53 and hi <= 69:
+                return -1
+            return 0
+        if hi >= 76 and lo >= 60:
+            return 2
+        if hi >= 67 and lo >= 50:
+            return 1
+        if lo <= 28 and hi <= 48:
+            return -2
+        if lo <= 35 and hi <= 55:
+            return -1
+        return 0
+
+    def _fits_shift(lo: int, hi: int, sh: int) -> bool:
+        if sh == 0:
+            return True
+        if clef == "G":
+            if sh == 2:
+                return lo >= 76
+            if sh == 1:
+                return lo >= 67
+            if sh == -2:
+                return hi <= 62
+            if sh == -1:
+                return hi <= 71
+        else:
+            if sh == 2:
+                return lo >= 60
+            if sh == 1:
+                return lo >= 50
+            if sh == -2:
+                return hi <= 50
+            if sh == -1:
+                return hi <= 57
+        return False
+
+    def _is_extreme_single(lo: int, hi: int, sh: int) -> bool:
+        if abs(sh) == 2:
+            return True
+        if clef == "G":
+            return (sh == 1 and hi >= 90) or (sh == -1 and lo <= 50)
+        return (sh == 1 and hi >= 72) or (sh == -1 and lo <= 31)
+
+    raw = [0] * n
+    ranges: List[Optional[Tuple[int, int]]] = [None] * n
+    for idx, tok in enumerate(tokens):
+        kind, s, _e, _ntype, _dot, pf_list, _ts, _te = tok
+        if kind != "note" or not pf_list or s in blocked:
+            continue
+        ps = [p for p, _, _ in pf_list]
+        lo, hi = min(ps), max(ps)
+        ranges[idx] = (lo, hi)
+        raw[idx] = _want_for_range(lo, hi)
+
+    if not any(raw):
+        return [0] * n
+
+    # Expand strong shifts slightly onto immediately adjacent compatible notes (e.g. F5-G5-A5-C6 run)
+    states = list(raw)
+    for idx in range(n):
+        sh = raw[idx]
+        if sh == 0:
+            continue
+        # Expand backward across contiguous compatible note tokens
+        j = idx - 1
+        while j >= 0 and tokens[j][0] == "note" and tokens[j][1] not in blocked and ranges[j] is not None:
+            rlo, rhi = ranges[j]
+            if states[j] == 0 and _fits_shift(rlo, rhi, sh):
+                # Only absorb notes that are at least moderately in the shifted direction
+                if (sh > 0 and rhi >= (76 if clef == "G" else 60)) or (sh < 0 and rlo <= (60 if clef == "G" else 44)):
+                    states[j] = sh
+                    j -= 1
+                    continue
+            break
+        # Expand forward across contiguous compatible note tokens
+        j = idx + 1
+        while j < n and tokens[j][0] == "note" and tokens[j][1] not in blocked and ranges[j] is not None:
+            rlo, rhi = ranges[j]
+            if states[j] == 0 and _fits_shift(rlo, rhi, sh):
+                if (sh > 0 and rhi >= (76 if clef == "G" else 60)) or (sh < 0 and rlo <= (60 if clef == "G" else 44)):
+                    states[j] = sh
+                    j += 1
+                    continue
+            break
+
+    # Filter out isolated single-token mild 8va/8vb flickers (< 4 ledger lines)
+    out = [0] * n
+    i = 0
+    while i < n:
+        sh = states[i]
+        if sh == 0:
+            i += 1
+            continue
+        j = i + 1
+        while j < n and states[j] == sh:
+            j += 1
+        run_len = j - i
+        if run_len >= 2 or (ranges[i] is not None and _is_extreme_single(ranges[i][0], ranges[i][1], sh)):
+            for k in range(i, j):
+                out[k] = sh
+        i = j
+    return out
+
+
 def emit_voice_measure(
     measure_el: ET.Element,
     events: List[Tuple[int, int, List[Tuple[int, Optional[int], bool]]]],
@@ -1251,6 +1401,9 @@ def emit_voice_measure(
     accidental_map: Optional[Dict[Tuple[int, int, int], str]] = None,
     voice_slot: int = 0,
     bar_start_tick: int = 0,
+    staff_clef: str = "G",
+    allow_inline_ottava: bool = False,
+    inline_blocked_ticks: Optional[set] = None,
 ) -> None:
     """Emit one complete voice across `[0, measure_ticks)` with beat-grouped ties, rests, beams, and accidentals."""
     eff_spelling = (
@@ -1376,10 +1529,21 @@ def emit_voice_measure(
                 k = k2
         i = j
 
+    inline_ott = (
+        _compute_inline_ottava_for_tokens(tokens, staff_clef, inline_blocked_ticks)
+        if allow_inline_ottava
+        else [0] * len(tokens)
+    )
+
     # Emit XML elements
     for idx, tok in enumerate(tokens):
         kind, s, e, ntype, dotted, pf_list, tie_start, tie_stop = tok
         ticks = e - s
+        cur_ott = inline_ott[idx]
+        prev_ott = inline_ott[idx - 1] if idx > 0 else 0
+        next_ott = inline_ott[idx + 1] if idx + 1 < len(tokens) else 0
+        if cur_ott != 0 and cur_ott != prev_ott:
+            _emit_inline_octave_shift(measure_el, staff=staff, state=cur_ott, is_stop=False)
         if kind == "rest":
             n_el = ET.SubElement(measure_el, "note")
             ET.SubElement(n_el, "rest")
@@ -1391,6 +1555,8 @@ def emit_voice_measure(
             ET.SubElement(n_el, "staff").text = str(staff)
             if ticks >= 2 * divisions:
                 f_state["after_rest"] = True
+            if cur_ott != 0 and cur_ott != next_ott:
+                _emit_inline_octave_shift(measure_el, staff=staff, state=cur_ott, is_stop=True)
             continue
 
         # Deduplicate pitches while keeping first finger assignment, and fix duplicate chord fingers
@@ -1507,6 +1673,8 @@ def emit_voice_measure(
                 if emit_finger:
                     tech = ET.SubElement(notations, "technical")
                     ET.SubElement(tech, "fingering").text = str(finger)
+        if cur_ott != 0 and cur_ott != next_ott:
+            _emit_inline_octave_shift(measure_el, staff=staff, state=cur_ott, is_stop=True)
 
 
 def emit_staff_measure_voices(
@@ -1526,6 +1694,8 @@ def emit_staff_measure_voices(
     show_fingerings: bool = True,
     fingering_state: Optional[Dict[str, object]] = None,
     bar_start_tick: int = 0,
+    staff_clef: str = "G",
+    allow_inline_ottava: bool = False,
 ) -> None:
     """Emit 1 or 2 voices for one staff with shared chronological accidental resolution."""
     spelling = build_key_spelling(key_fifths, is_minor=is_minor)
@@ -1547,12 +1717,15 @@ def emit_staff_measure_voices(
             is_minor=is_minor,
             spelling=spelling,
             bar_start_tick=bar_start_tick,
+            staff_clef=staff_clef,
+            allow_inline_ottava=allow_inline_ottava,
         )
         return
 
     toks_v1 = _tokenize_voice_events(v1_events, measure_ticks, divisions, beats_num, beat_type)
     toks_v2 = _tokenize_voice_events(v2_events, measure_ticks, divisions, beats_num, beat_type)
     acc_map = _resolve_staff_accidentals([toks_v1, toks_v2], spelling, key_fifths)
+    v2_attack_ticks = {tok[1] for tok in toks_v2 if tok[0] == "note"}
 
     emit_voice_measure(
         measure_el,
@@ -1574,6 +1747,9 @@ def emit_staff_measure_voices(
         accidental_map=acc_map,
         voice_slot=0,
         bar_start_tick=bar_start_tick,
+        staff_clef=staff_clef,
+        allow_inline_ottava=allow_inline_ottava,
+        inline_blocked_ticks=v2_attack_ticks,
     )
     backup_el = ET.SubElement(measure_el, "backup")
     ET.SubElement(backup_el, "duration").text = str(measure_ticks)

@@ -1717,3 +1717,66 @@ def test_issue2_wrong_note_cleanup_deactivate_restore_and_delete(tmp_path: Path,
         m_meta = [{"number": 1, "start_sec": 0.0, "end_sec": 2.0}]
         assert detect_wrong_notes_in_measures(run64, m_meta, start_bar=1, end_bar=1, quantize_grid=16, bpm=120.0) == []
 
+
+def test_ottava_bidirectional_bass_high_and_midbar_mixed_register() -> None:
+    """Bass-clef high passages (Screenshot 2) and mid-bar climbs must emit 8va/15ma cleanly without ledger spam."""
+    # Reproduces Screenshot 2 (120 BPM, 4/4 -> 2.0s/bar, Staff 2 locked to Bass Clef "F"):
+    # - Bar 1: Staff 1 climbs from G3 (55) to E6-G6 (88, 91); Staff 2 holds low A2 (45) whole note
+    #          while beats 3-4 play high F5-G5-A5-C6 (77-84) in Voice 1.
+    # - Bar 2: Staff 1 has C7-G7 (96-103 -> 15ma); Staff 2 (locked Bass F!) has E6-B6 (88-95 -> 15ma!).
+    # - Bar 3: Staff 1 locked Treble G over low G2-C3 (43-48 -> 15mb!).
+    notes = [
+        # Bar 1 RH climb
+        {"id": "b1r0", "pitch": 55, "onset": 0.0, "offset": 0.5, "velocity": 80, "hand": "R"},
+        {"id": "b1r1", "pitch": 67, "onset": 0.5, "offset": 1.0, "velocity": 82, "hand": "R"},
+        {"id": "b1r2", "pitch": 88, "onset": 1.0, "offset": 1.5, "velocity": 85, "hand": "R"},
+        {"id": "b1r3", "pitch": 91, "onset": 1.5, "offset": 1.95, "velocity": 85, "hand": "R"},
+        # Bar 1 LH: low A2 whole note + high F5-G5-A5-C6 on beats 3-4
+        {"id": "b1l0", "pitch": 45, "onset": 0.0, "offset": 1.95, "velocity": 76, "hand": "L"},
+        {"id": "b1l1", "pitch": 77, "onset": 1.0, "offset": 1.25, "velocity": 78, "hand": "L"},
+        {"id": "b1l2", "pitch": 79, "onset": 1.25, "offset": 1.5, "velocity": 78, "hand": "L"},
+        {"id": "b1l3", "pitch": 81, "onset": 1.5, "offset": 1.75, "velocity": 78, "hand": "L"},
+        {"id": "b1l4", "pitch": 84, "onset": 1.75, "offset": 1.95, "velocity": 80, "hand": "L"},
+        # Bar 2: High notes on BOTH Staff 1 and locked-Bass Staff 2
+        {"id": "b2r0", "pitch": 96, "onset": 2.0, "offset": 3.0, "velocity": 86, "hand": "R"},
+        {"id": "b2r1", "pitch": 103, "onset": 3.0, "offset": 3.95, "velocity": 86, "hand": "R"},
+        {"id": "b2l0", "pitch": 88, "onset": 2.0, "offset": 3.0, "velocity": 80, "hand": "L"},
+        {"id": "b2l1", "pitch": 95, "onset": 3.0, "offset": 3.95, "velocity": 80, "hand": "L"},
+        # Bar 3: Very low notes on locked-Treble Staff 1
+        {"id": "b3r0", "pitch": 43, "onset": 4.0, "offset": 5.0, "velocity": 78, "hand": "R"},
+        {"id": "b3r1", "pitch": 48, "onset": 5.0, "offset": 5.95, "velocity": 78, "hand": "R"},
+        {"id": "b3l0", "pitch": 48, "onset": 4.0, "offset": 5.95, "velocity": 76, "hand": "L"},
+    ]
+    eng = engrave_piano_score(
+        notes,
+        title="Bidirectional & Midbar Ottava",
+        bpm=120.0,
+        key_signature="C Major",
+        time_signature="4/4",
+        staff1_clef="G",
+        staff2_clef="F",
+        auto_ottava=True,
+        skip_hand_split=True,
+    )
+    root = ET.fromstring(eng.musicxml)
+    shifts = [
+        (
+            m.attrib["number"],
+            d.findtext("staff"),
+            os_el.attrib.get("type"),
+            os_el.attrib.get("size"),
+        )
+        for m in root.findall(".//measure")
+        for d in m.findall("direction")
+        for os_el in d.findall(".//octave-shift")
+    ]
+    # Bar 1: mid-bar 8va on Staff 1 AND mid-bar 15ma on Staff 2 Voice 1!
+    assert ("1", "1", "down", "8") in shifts and ("1", "1", "stop", "8") in shifts
+    assert ("1", "2", "down", "15") in shifts and ("1", "2", "stop", "15") in shifts
+    # Bar 2: whole-bar 15ma on BOTH Staff 1 and locked-Bass Staff 2!
+    assert ("2", "1", "down", "15") in shifts and ("2", "1", "stop", "15") in shifts
+    assert ("2", "2", "down", "15") in shifts and ("2", "2", "stop", "15") in shifts
+    # Bar 3: whole-bar 15mb on locked-Treble Staff 1!
+    assert ("3", "1", "up", "15") in shifts and ("3", "1", "stop", "15") in shifts
+
+

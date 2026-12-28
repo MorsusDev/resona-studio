@@ -379,6 +379,7 @@ interface StudioState {
   selectNote: (id: string | null, additive?: boolean) => void;
   addNoteAt: (pitch: number, onset: number, duration?: number) => Promise<void>;
   flipSelectedNoteHand: () => Promise<void>;
+  nudgeSelectedNotesPitch: (deltaSemitones: number) => Promise<void>;
   toggleSelectedNotesDeactivated: () => Promise<void>;
   setSelectedNoteFinger: (finger: number) => Promise<void>;
   updateNoteTiming: (noteId: string, onset: number, offset: number, pitch?: number) => Promise<void>;
@@ -1810,6 +1811,43 @@ export const useStudioStore = create<StudioState>((set, get) => {
       const next = prev.map((n) =>
         targetIds.has(n.id) ? { ...n, hand: (n.hand === "L" ? "R" : "L") as "L" | "R", hand_locked: true } : n
       );
+      const rev = ++noteEditRev;
+      set({
+        currentSong: { ...st.currentSong, notes: next },
+        pastNotes: [...st.pastNotes.slice(-24), prev],
+        futureNotes: [],
+      });
+      syncEngineFromState(get());
+      const updated = await api.updateNotes(songId, next, true);
+      if (rev === noteEditRev && get().currentSong?.id === songId) {
+        set({ currentSong: updated });
+        syncEngineFromState(get());
+      }
+    },
+
+    nudgeSelectedNotesPitch: async (deltaSemitones: number) => {
+      const st = get();
+      const targetIds = new Set(st.selectedNoteIds.length > 0 ? st.selectedNoteIds : st.selectedNoteId ? [st.selectedNoteId] : []);
+      if (!st.currentSong || targetIds.size === 0 || deltaSemitones === 0) return;
+      const songId = st.currentSong.id;
+      const prev = st.currentSong.notes;
+      let changed = false;
+      let previewPitch: number | null = null;
+      const next = prev
+        .map((n) => {
+          if (!targetIds.has(n.id)) return n;
+          const np = Math.max(21, Math.min(108, n.pitch + deltaSemitones));
+          if (np !== n.pitch) changed = true;
+          previewPitch = np;
+          return { ...n, pitch: np };
+        })
+        .sort((a, b) => a.onset - b.onset || a.pitch - b.pitch);
+      if (!changed) return;
+      if (previewPitch !== null) {
+        const effPreview = Math.max(21, Math.min(108, previewPitch + st.transpose));
+        void pianoEngine.ensurePianoLoaded();
+        pianoEngine.playLiveNote(effPreview, 86, 0.22);
+      }
       const rev = ++noteEditRev;
       set({
         currentSong: { ...st.currentSong, notes: next },

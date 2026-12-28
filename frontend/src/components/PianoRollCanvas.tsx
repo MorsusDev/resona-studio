@@ -208,11 +208,14 @@ export const PianoRollCanvas: React.FC = () => {
   const dragRef = useRef<{
     noteId: string;
     mode: "move" | "resize";
+    startX: number;
     startY: number;
     origOnset: number;
     origOffset: number;
+    origPitch: number;
     previewOnset: number;
     previewOffset: number;
+    previewPitch: number;
     moved: boolean;
   } | null>(null);
 
@@ -225,6 +228,7 @@ export const PianoRollCanvas: React.FC = () => {
   const selectNote = useStudioStore((s) => s.selectNote);
   const addNoteAt = useStudioStore((s) => s.addNoteAt);
   const flipSelectedNoteHand = useStudioStore((s) => s.flipSelectedNoteHand);
+  const nudgeSelectedNotesPitch = useStudioStore((s) => s.nudgeSelectedNotesPitch);
   const toggleSelectedNotesDeactivated = useStudioStore((s) => s.toggleSelectedNotesDeactivated);
   const joinSelectedNotes = useStudioStore((s) => s.joinSelectedNotes);
   const setSelectedNoteFinger = useStudioStore((s) => s.setSelectedNoteFinger);
@@ -535,7 +539,8 @@ export const PianoRollCanvas: React.FC = () => {
 
         // Idle skip: when paused with zero active particles and unchanged visual state, skip full WebGL redraw
         if (!st.isPlaying && sparks.length === 0 && rings.length === 0 && !drag) {
-          const idleSig = `${width}x${height}|${song?.id ?? ""}|${song?.notes.length ?? 0}|${song?.note_count ?? 0}|${now.toFixed(3)}|${lookahead}|${st.transpose}|${st.rhEnabled ? 1 : 0}${st.lhEnabled ? 1 : 0}|${st.rollFxPreset}|${st.showPitchLabels ? 1 : 0}|${st.hardware.handPaletteId}|${st.hardware.showHandBadges ? 1 : 0}|${st.selectedNoteId ?? ""}|${st.selectedNoteIds.length}|${st.livePressedPitches.join(",")}|${st.loopEnabled ? `${st.loopStart}-${st.loopEnd}` : ""}|${st.reviewPlaybackMode}|${st.arrangementMode}|${st.rhythmicVariation}|${st.reviewOverlay ? 1 : 0}`;
+          const selNoteObj = st.selectedNoteId ? song?.notes.find((x) => x.id === st.selectedNoteId) : null;
+          const idleSig = `${width}x${height}|${song?.id ?? ""}|${song?.notes.length ?? 0}|${song?.note_count ?? 0}|${selNoteObj?.pitch ?? ""}|${selNoteObj?.onset ?? ""}|${selNoteObj?.hand ?? ""}|${now.toFixed(3)}|${lookahead}|${st.transpose}|${st.rhEnabled ? 1 : 0}${st.lhEnabled ? 1 : 0}|${st.rollFxPreset}|${st.showPitchLabels ? 1 : 0}|${st.hardware.handPaletteId}|${st.hardware.showHandBadges ? 1 : 0}|${st.selectedNoteId ?? ""}|${st.selectedNoteIds.length}|${st.livePressedPitches.join(",")}|${st.loopEnabled ? `${st.loopStart}-${st.loopEnd}` : ""}|${st.reviewPlaybackMode}|${st.arrangementMode}|${st.rhythmicVariation}|${st.reviewOverlay ? 1 : 0}`;
           if (idleSig === lastIdleFrameSig) return;
           lastIdleFrameSig = idleSig;
         } else {
@@ -679,11 +684,12 @@ export const PianoRollCanvas: React.FC = () => {
             const isDragged = drag && drag.noteId === n.id;
             const onset = isDragged ? drag.previewOnset : n.onset;
             const offset = isDragged ? drag.previewOffset : n.offset;
+            const basePitch = isDragged ? drag.previewPitch : n.pitch;
 
             if (!isDragged && onset > now + lookahead) break;
             if (offset < now - 0.15) continue;
 
-            const effPitch = Math.max(21, Math.min(108, n.pitch + transpose));
+            const effPitch = Math.max(21, Math.min(108, basePitch + transpose));
             const geom = KEY_BY_PITCH[effPitch];
             if (!geom) continue;
 
@@ -1087,11 +1093,14 @@ export const PianoRollCanvas: React.FC = () => {
       dragRef.current = {
         noteId: hit.id,
         mode: nearTopEdge ? "resize" : "move",
+        startX: e.clientX,
         startY: e.clientY,
         origOnset: hit.onset,
         origOffset: hit.offset,
+        origPitch: hit.pitch,
         previewOnset: hit.onset,
         previewOffset: hit.offset,
+        previewPitch: hit.pitch,
         moved: false,
       };
       (e.currentTarget as HTMLDivElement).setPointerCapture(e.pointerId);
@@ -1121,10 +1130,12 @@ export const PianoRollCanvas: React.FC = () => {
     const d = dragRef.current;
     const el = hostRef.current;
     if (!d || !el) return;
-    const h = Math.max(80, el.clientHeight);
+    const rect = el.getBoundingClientRect();
+    const h = Math.max(80, rect.height);
     const pxPerSec = (h - 10) / useStudioStore.getState().rollLookaheadSec;
+    const dx = e.clientX - d.startX;
     const dy = e.clientY - d.startY;
-    if (Math.abs(dy) > 3) d.moved = true;
+    if (Math.abs(dy) > 3 || (d.mode === "move" && Math.abs(dx) > 6)) d.moved = true;
     const dSec = -dy / pxPerSec;
 
     if (d.mode === "move") {
@@ -1132,6 +1143,21 @@ export const PianoRollCanvas: React.FC = () => {
       const newOnset = Math.max(0, d.origOnset + dSec);
       d.previewOnset = newOnset;
       d.previewOffset = newOnset + dur;
+
+      if (Math.abs(dx) > 6 && rect.width > 0) {
+        const xNorm = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+        const matchBlack = PIANO_GEOMETRY.find((k) => k.isBlack && xNorm >= k.x && xNorm <= k.x + k.w);
+        const matchWhite = PIANO_GEOMETRY.find((k) => !k.isBlack && xNorm >= k.x && xNorm <= k.x + k.w);
+        const key = matchBlack ?? matchWhite;
+        if (key) {
+          const nextRawPitch = Math.max(21, Math.min(108, key.pitch - useStudioStore.getState().transpose));
+          if (nextRawPitch !== d.previewPitch) {
+            d.previewPitch = nextRawPitch;
+            void pianoEngine.ensurePianoLoaded();
+            pianoEngine.playLiveNote(key.pitch, 84, 0.18);
+          }
+        }
+      }
     } else {
       d.previewOffset = Math.max(d.origOnset + 0.05, d.origOffset + dSec);
     }
@@ -1141,7 +1167,8 @@ export const PianoRollCanvas: React.FC = () => {
     const d = dragRef.current;
     dragRef.current = null;
     if (d && d.moved) {
-      void updateNoteTiming(d.noteId, d.previewOnset, d.previewOffset);
+      const pitchArg = d.previewPitch !== d.origPitch ? d.previewPitch : undefined;
+      void updateNoteTiming(d.noteId, d.previewOnset, d.previewOffset, pitchArg);
     }
   };
 
@@ -1198,13 +1225,52 @@ export const PianoRollCanvas: React.FC = () => {
           className="surface-popover absolute top-3 left-1/2 -translate-x-1/2 flex items-center gap-2.5 px-3 py-1.5 rounded-md text-[13.5px] z-20"
         >
           {multiCount > 1 ? (
-            <span className="mono-num font-medium text-[var(--color-text-primary)]">{multiCount} notes selected</span>
+            <div className="flex items-center gap-1.5">
+              <span className="mono-num font-medium text-[var(--color-text-primary)]">{multiCount} notes</span>
+              <div className="surface-recessed flex items-center h-[24px] px-1 rounded gap-0.5" title="Nudge selected notes pitch [Up / Down, Shift for octave]">
+                <button
+                  type="button"
+                  onClick={() => void nudgeSelectedNotesPitch(-1)}
+                  className="px-1 text-[13px] text-[var(--color-text-muted)] hover:text-white cursor-pointer"
+                  title="Down 1 semitone [Down]"
+                >
+                  −
+                </button>
+                <span className="text-[11px] text-[var(--color-text-muted)] px-0.5">Pitch</span>
+                <button
+                  type="button"
+                  onClick={() => void nudgeSelectedNotesPitch(1)}
+                  className="px-1 text-[13px] text-[var(--color-text-muted)] hover:text-white cursor-pointer"
+                  title="Up 1 semitone [Up]"
+                >
+                  +
+                </button>
+              </div>
+            </div>
           ) : (
             selectedNote && (
               <>
-                <span className="mono-num font-semibold text-[var(--color-text-primary)]">
-                  {midiToName(selectedNote.pitch)}
-                </span>
+                <div className="surface-recessed flex items-center h-[24px] px-1 rounded gap-0.5" title="Change note pitch (or drag horizontally / press Up & Down arrows)">
+                  <button
+                    type="button"
+                    onClick={() => void nudgeSelectedNotesPitch(-1)}
+                    className="px-1 text-[13px] text-[var(--color-text-muted)] hover:text-white cursor-pointer"
+                    title="Lower 1 semitone [Down]"
+                  >
+                    −
+                  </button>
+                  <span className="mono-num font-semibold text-[var(--color-text-primary)] min-w-[30px] text-center">
+                    {midiToName(selectedNote.pitch)}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => void nudgeSelectedNotesPitch(1)}
+                    className="px-1 text-[13px] text-[var(--color-text-muted)] hover:text-white cursor-pointer"
+                    title="Raise 1 semitone [Up]"
+                  >
+                    +
+                  </button>
+                </div>
                 <span
                   className="w-2.5 h-2.5 rounded-full"
                   style={{ backgroundColor: selectedNote.hand === "L" ? "var(--color-lh)" : "var(--color-rh)" }}
@@ -1344,6 +1410,28 @@ export const PianoRollCanvas: React.FC = () => {
               Loop This Bar
             </span>
           </button>
+          <div className="px-3 py-2 flex items-center justify-between border-t border-[var(--color-border-hairline)]">
+            <span className="text-[12.5px] text-[var(--color-text-muted)]">Pitch</span>
+            <div className="flex gap-1">
+              {[
+                { d: -12, lbl: "-8va" },
+                { d: -1, lbl: "-1" },
+                { d: 1, lbl: "+1" },
+                { d: 12, lbl: "+8va" },
+              ].map((p) => (
+                <button
+                  key={p.lbl}
+                  onClick={() => {
+                    setCtxMenu(null);
+                    void nudgeSelectedNotesPitch(p.d);
+                  }}
+                  className="px-1.5 h-6 rounded mono-num text-[11.5px] bg-[var(--color-bg-canvas)] hover:bg-[#eceae4] hover:text-[#141416] text-[var(--color-text-secondary)] cursor-pointer"
+                >
+                  {p.lbl}
+                </button>
+              ))}
+            </div>
+          </div>
           <div className="px-3 py-2 flex items-center justify-between border-t border-[var(--color-border-hairline)]">
             <span className="text-[12.5px] text-[var(--color-text-muted)]">Finger</span>
             <div className="flex gap-1">

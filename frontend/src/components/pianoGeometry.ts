@@ -15,18 +15,20 @@ export interface KeyGeom {
   w: number;
 }
 
-const BLACK_OFFSETS: Record<number, number> = {
-  1: 0.62, // C#
-  3: 0.68, // Eb
-  6: 0.60, // F#
-  8: 0.65, // Ab
-  10: 0.70, // Bb
+// Authentic concert-grand black-key centers relative to the left edge of the preceding white key
+// (the crack between the two adjacent white keys sits at 1.00 * whiteW).
+const BLACK_CENTER_OFFSETS: Record<number, number> = {
+  1: 0.90,  // C# (slightly left of C/D crack -> balanced C/D/E top widths)
+  3: 1.10,  // Eb (slightly right of D/E crack -> symmetric with C#)
+  6: 0.88,  // F# (slightly left of F/G crack)
+  8: 1.00,  // Ab (centered on G/A crack)
+  10: 1.12, // Bb (slightly right of A/B crack -> symmetric with F#)
 };
 
 export const PIANO_GEOMETRY: KeyGeom[] = (() => {
   const keys: KeyGeom[] = [];
   const whiteW = 1 / WHITE_KEY_COUNT;
-  const blackW = whiteW * 0.62;
+  const blackW = whiteW * 0.60;
   let whiteIdx = 0;
 
   for (let p = MIDI_MIN; p <= MIDI_MAX; p++) {
@@ -40,12 +42,12 @@ export const PIANO_GEOMETRY: KeyGeom[] = (() => {
       whiteIdx += 1;
     } else {
       const pc = p % 12;
-      const offsetFrac = BLACK_OFFSETS[pc] ?? 0.65;
+      const centerFrac = BLACK_CENTER_OFFSETS[pc] ?? 1.0;
       const leftWhiteX = (whiteIdx - 1) * whiteW;
       keys.push({
         pitch: p,
         isBlack: true,
-        x: leftWhiteX + whiteW * offsetFrac - blackW * 0.45,
+        x: leftWhiteX + whiteW * centerFrac - blackW * 0.5,
         w: blackW,
       });
     }

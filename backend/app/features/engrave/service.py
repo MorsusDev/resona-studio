@@ -32,7 +32,7 @@ from app.features.engrave.notation import (
 )
 
 # Bumped whenever MusicXML engraving output improves (triggers auto-upgrade of cached scores)
-ENGRAVER_VERSION = 5
+ENGRAVER_VERSION = 6
 
 
 # Krumhansl-Schmuckler tonal hierarchy profiles
@@ -304,8 +304,6 @@ def _compute_staff_ottava(
                 break
 
         if clef == "G":
-            if cur < 0:
-                cur = 0
             if hi >= 96 and lo >= 79:
                 cur = 2
             elif cur == 2 and hi >= 93 and lo >= 76:
@@ -317,12 +315,32 @@ def _compute_staff_ottava(
                 cur = 1
             elif cur == 1 and hi >= 82 and lo >= 64:
                 cur = 1
+            elif lo <= 43 and hi <= 60:
+                cur = -2
+            elif cur == -2 and lo <= 46 and hi <= 62:
+                cur = -2
+            elif hi <= 69 and (
+                lo <= 53
+                or (lo <= 56 and (cur <= -1 or (nxt_rng is not None and nxt_rng[0] <= 56 and nxt_rng[1] <= 69)))
+            ):
+                cur = -1
+            elif cur == -1 and lo <= 56 and hi <= 71:
+                cur = -1
             else:
                 cur = 0
         else:
-            if cur > 0:
-                cur = 0
-            if lo <= 28 and hi <= 48:
+            if hi >= 76 and lo >= 60:
+                cur = 2
+            elif cur == 2 and hi >= 73 and lo >= 57:
+                cur = 2
+            elif lo >= 50 and (
+                hi >= 67
+                or (hi >= 64 and (cur >= 1 or (nxt_rng is not None and nxt_rng[1] >= 64 and nxt_rng[0] >= 50)))
+            ):
+                cur = 1
+            elif cur == 1 and hi >= 62 and lo >= 48:
+                cur = 1
+            elif lo <= 28 and hi <= 48:
                 cur = -2
             elif cur == -2 and lo <= 31 and hi <= 50:
                 cur = -2
@@ -1782,6 +1800,8 @@ def engrave_piano_score(
             show_fingerings=show_fingerings,
             fingering_state=rh_finger_state,
             bar_start_tick=bar_start_tick,
+            staff_clef=rh_clefs[m_idx],
+            allow_inline_ottava=bool(auto_ottava and rh_ott_cur == 0),
         )
         if rh_ott_cur != 0 and rh_ott_cur != rh_ott_next:
             _emit_octave_shift(m_el, staff=1, state=rh_ott_cur, is_stop=True)
@@ -1844,6 +1864,8 @@ def engrave_piano_score(
             show_fingerings=show_fingerings,
             fingering_state=lh_finger_state,
             bar_start_tick=bar_start_tick,
+            staff_clef=lh_clefs[m_idx],
+            allow_inline_ottava=bool(auto_ottava and lh_ott_cur == 0),
         )
         if lh_ott_cur != 0 and lh_ott_cur != lh_ott_next:
             _emit_octave_shift(m_el, staff=2, state=lh_ott_cur, is_stop=True)
