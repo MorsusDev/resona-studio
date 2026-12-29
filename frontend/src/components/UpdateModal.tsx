@@ -17,6 +17,7 @@ import { StudioSwitch } from "./ui/StudioControls";
 
 const RELEASES_URL = "https://github.com/MorsusDev/resona-studio/releases/latest";
 const MACOS_QUARANTINE_CMD = 'xattr -dr com.apple.quarantine "/Applications/Resona Studio.app"';
+const LINUX_APPIMAGE_CMD = "chmod +x Resona.Studio_*.AppImage && ./Resona.Studio_*.AppImage";
 
 function formatReleaseDate(raw: string | null | undefined): string | null {
   if (!raw) return null;
@@ -28,6 +29,7 @@ function formatReleaseDate(raw: string | null | undefined): string | null {
 function downloadButtonLabel(platform: string, version: string): string {
   if (platform === "windows") return `Download v${version} for Windows (.exe)`;
   if (platform === "macos") return `Download v${version} for macOS (.dmg)`;
+  if (platform === "linux") return `Download v${version} for Linux (.AppImage)`;
   return `Download v${version}`;
 }
 
@@ -44,6 +46,7 @@ export const UpdateModal: React.FC = () => {
   const setAutoCheckUpdates = useStudioStore((s) => s.setAutoCheckUpdates);
 
   const [copiedMacCmd, setCopiedMacCmd] = useState(false);
+  const [copiedLinuxCmd, setCopiedLinuxCmd] = useState(false);
   const [openErr, setOpenErr] = useState<string | null>(null);
 
   useEffect(() => {
@@ -65,6 +68,7 @@ export const UpdateModal: React.FC = () => {
   const downloadUrl = updateInfo?.download_url || null;
   const pubDateLabel = formatReleaseDate(updateInfo?.pub_date);
   const isMac = updateInfo?.platform === "macos";
+  const isLinux = updateInfo?.platform === "linux";
 
   const handleOpenUrl = async (url: string) => {
     setOpenErr(null);
@@ -79,6 +83,13 @@ export const UpdateModal: React.FC = () => {
     void navigator.clipboard.writeText(MACOS_QUARANTINE_CMD).then(() => {
       setCopiedMacCmd(true);
       window.setTimeout(() => setCopiedMacCmd(false), 1800);
+    });
+  };
+
+  const handleCopyLinuxCmd = () => {
+    void navigator.clipboard.writeText(LINUX_APPIMAGE_CMD).then(() => {
+      setCopiedLinuxCmd(true);
+      window.setTimeout(() => setCopiedLinuxCmd(false), 1800);
     });
   };
 
@@ -203,6 +214,28 @@ export const UpdateModal: React.FC = () => {
                   </div>
                   <code className="block mono-num text-[11px] text-[var(--color-text-muted)] bg-black/30 rounded px-2.5 py-1.5 break-all">
                     {MACOS_QUARANTINE_CMD}
+                  </code>
+                </div>
+              )}
+
+              {isLinux && (
+                <div className="rounded-lg border border-[var(--color-border-hairline)] bg-[var(--color-bg-canvas)]/70 p-3 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1.5 text-[11.5px] font-medium text-[var(--color-text-secondary)]">
+                      <Terminal className="w-3.5 h-3.5 text-[var(--color-text-muted)]" />
+                      Linux AppImage Launch Note
+                    </span>
+                    <button
+                      type="button"
+                      onClick={handleCopyLinuxCmd}
+                      className="inline-flex items-center gap-1 text-[11px] text-[var(--color-rh)] hover:underline cursor-pointer"
+                    >
+                      {copiedLinuxCmd ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
+                      {copiedLinuxCmd ? "Copied" : "Copy command"}
+                    </button>
+                  </div>
+                  <code className="block mono-num text-[11px] text-[var(--color-text-muted)] bg-black/30 rounded px-2.5 py-1.5 break-all">
+                    {LINUX_APPIMAGE_CMD}
                   </code>
                 </div>
               )}

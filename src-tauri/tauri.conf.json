@@ -48,8 +48,17 @@
       "icons/128x128.png",
       "icons/128x128@2x.png",
       "icons/icon.icns",
-      "icons/icon.ico"
+      "icons/icon.ico",
+      "icons/icon.png"
     ],
+    "category": "Music",
+    "shortDescription": "Offline AI piano transcription, sheet music, and practice studio",
+    "longDescription": "Resona Studio is a free, open-source, 100% offline pianist workstation powered by Resona-AMT V1.0 with Grand Staff sheet music, falling-notes piano roll, and USB-MIDI and acoustic practice tools.",
+    "linux": {
+      "appimage": {
+        "bundleMediaFramework": true
+      }
+    },
     "macOS": {
       "signingIdentity": "-"
     },

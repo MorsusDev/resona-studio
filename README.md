@@ -75,7 +75,7 @@ Plug in any class-compliant USB or Bluetooth MIDI keyboard (88, 73, 61, or 49 ke
 
 ### Desktop app (Tauri 2)
 
-To build the native Windows (`.exe` / `.msi`) or macOS (`.dmg`) app from source, you'll need Node + `pnpm`, Rust, and Python 3.10+ (or `uv`):
+To build the native Windows (`.exe` / `.msi`), macOS (`.dmg`), or Linux (`.AppImage` / `.deb`) app from source, you'll need Node + `pnpm`, Rust, and Python 3.10+ (or `uv`). On Ubuntu/Debian Linux, also install `libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev libssl-dev libasound2-dev patchelf`:
 
 ```bash
 git clone https://github.com/MorsusDev/resona-studio.git
@@ -103,6 +103,19 @@ xattr -dr com.apple.quarantine "/Applications/Resona Studio.app"
 ```
 
 Alternatively, try opening the app once, click **Done**, then open **System Settings -> Privacy & Security** and click **Open Anyway**.
+
+### Linux AppImage and `.deb` note
+
+Prebuilt Linux x64 releases include a universal `.AppImage` (built on Ubuntu 22.04 for broad `glibc 2.35+` compatibility across Ubuntu 22.04+, Debian 12+, Fedora, Arch, and Mint) and a `.deb` package for Debian/Ubuntu distros.
+
+To run the AppImage:
+
+```bash
+chmod +x Resona.Studio_*.AppImage
+./Resona.Studio_*.AppImage
+```
+
+If your distro lacks FUSE2, install `libfuse2t64` (or `libfuse2`) or run with `--appimage-extract-and-run`. NVIDIA DMA-BUF fallback is handled automatically on Linux; if you hit Wayland compositor quirks, launch with `GDK_BACKEND=x11`.
 
 ### Browser / dev mode
 
@@ -166,7 +179,7 @@ resona-studio/
 ├── frontend/           # React 19, TypeScript, Zustand, PixiJS 8, Verovio 6.5, SpessaSynth 4.4, Signalsmith Stretch
 ├── backend/            # FastAPI, SQLite (WAL), Resona-AMT runner, engraving, OLTW/DTW, FSRS, LAN companion & starter pack
 ├── packaging/winget/   # Windows Package Manager (winget) manifest
-└── .github/workflows/  # CI checks and Windows/macOS Tauri release builds
+└── .github/workflows/  # CI checks and Windows/macOS/Linux Tauri release builds
 ```
 
 ---

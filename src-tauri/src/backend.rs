@@ -375,8 +375,90 @@ fn locate_backend_dir(resource_dir: Option<&Path>) -> Option<PathBuf> {
     None
 }
 
+/// Filter colon-separated path entries so any path inside `appdir` is dropped while
+/// preserving legitimate host paths (such as custom CUDA library directories).
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn filter_appdir_path_list(val: &str, appdir: &str) -> Option<String> {
+    let trimmed_appdir = appdir.trim_end_matches('/');
+    if trimmed_appdir.is_empty() {
+        return Some(val.to_string());
+    }
+    let kept: Vec<&str> = val
+        .split(':')
+        .filter(|entry| {
+            let e = entry.trim();
+            !e.is_empty()
+                && e != trimmed_appdir
+                && !e.starts_with(&format!("{trimmed_appdir}/"))
+        })
+        .collect();
+    if kept.is_empty() {
+        None
+    } else {
+        Some(kept.join(":"))
+    }
+}
+
+/// Remove AppImage-injected library & runtime overrides before spawning external host tools
+/// (`curl`, `tar`, `uv`, `python3`, `uvicorn`) so they never link against Ubuntu 22.04
+/// `.so` libraries bundled inside `$APPDIR/usr/lib` on Arch, Fedora, or newer Ubuntu hosts.
+pub fn sanitize_appimage_env(cmd: &mut Command) {
+    #[cfg(target_os = "linux")]
+    {
+        let Some(appdir_os) = std::env::var_os("APPDIR") else {
+            return;
+        };
+        let appdir = appdir_os.to_string_lossy();
+        if appdir.trim().is_empty() {
+            return;
+        }
+
+        const PATH_LIST_VARS: &[&str] = &[
+            "LD_LIBRARY_PATH",
+            "LD_PRELOAD",
+            "GTK_PATH",
+            "GST_PLUGIN_SYSTEM_PATH_1_0",
+            "GST_PLUGIN_PATH_1_0",
+            "GIO_EXTRA_MODULES",
+            "GSETTINGS_SCHEMA_DIR",
+        ];
+        for key in PATH_LIST_VARS {
+            if let Ok(val) = std::env::var(key) {
+                match filter_appdir_path_list(&val, &appdir) {
+                    Some(cleaned) => {
+                        cmd.env(key, cleaned);
+                    }
+                    None => {
+                        cmd.env_remove(key);
+                    }
+                }
+            }
+        }
+
+        const SINGLE_PATH_VARS: &[&str] = &[
+            "PYTHONHOME",
+            "GDK_PIXBUF_MODULE_FILE",
+            "GTK_EXE_PREFIX",
+            "GTK_DATA_PREFIX",
+        ];
+        let trimmed_appdir = appdir.trim_end_matches('/');
+        for key in SINGLE_PATH_VARS {
+            if let Ok(val) = std::env::var(key) {
+                if val == trimmed_appdir || val.starts_with(&format!("{trimmed_appdir}/")) {
+                    cmd.env_remove(key);
+                }
+            }
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = cmd;
+    }
+}
+
 fn configure_no_window(cmd: &mut Command) {
     cmd.stdin(Stdio::null());
+    sanitize_appimage_env(cmd);
     #[cfg(target_os = "windows")]
     {
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -1134,5 +1216,25 @@ dev = ["pytest>=8.0"]
         let entries: Vec<_> = fs::read_dir(&src).unwrap().collect();
         assert_eq!(entries.len(), 1);
         let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn filters_appdir_entries_while_preserving_host_library_paths() {
+        let appdir = "/tmp/.mount_Resona1234";
+        assert_eq!(
+            filter_appdir_path_list(
+                "/tmp/.mount_Resona1234/usr/lib:/usr/local/cuda/lib64:/tmp/.mount_Resona1234/usr/lib/x86_64-linux-gnu",
+                appdir
+            ),
+            Some("/usr/local/cuda/lib64".to_string())
+        );
+        assert_eq!(
+            filter_appdir_path_list("/tmp/.mount_Resona1234/usr/lib:", appdir),
+            None
+        );
+        assert_eq!(
+            filter_appdir_path_list("/tmp/.mount_Resona1234_other/lib", appdir),
+            Some("/tmp/.mount_Resona1234_other/lib".to_string())
+        );
     }
 }
