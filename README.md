@@ -115,7 +115,7 @@ chmod +x Resona.Studio_*.AppImage
 ./Resona.Studio_*.AppImage
 ```
 
-If your distro lacks FUSE2, install `libfuse2t64` (or `libfuse2`) or run with `--appimage-extract-and-run`. NVIDIA DMA-BUF fallback is handled automatically on Linux; if you hit Wayland compositor quirks, launch with `GDK_BACKEND=x11`.
+If your distro lacks FUSE2, install `libfuse2t64` (or `libfuse2`) or run with `--appimage-extract-and-run`. NVIDIA DMA-BUF fallback is handled automatically on Linux; if you hit Wayland compositor quirks, launch with `GDK_BACKEND=x11`. AppImages also include embedded `X-AppImage-*` metadata, `gh-releases-zsync` update info, and a companion `.AppImage.zsync` release asset for delta updates via AppManager or AppImageUpdate.
 
 ### Browser / dev mode
 

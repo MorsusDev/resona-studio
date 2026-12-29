@@ -76,6 +76,7 @@ jobs:
             libasound2-dev \
             patchelf \
             xdg-utils \
+            desktop-file-utils \
             file \
             libfuse2 \
             gstreamer1.0-plugins-base \
@@ -88,6 +89,26 @@ jobs:
       - name: Install frontend dependencies
         working-directory: frontend
         run: pnpm install --frozen-lockfile --prefer-offline
+
+      - name: Configure AppImage metadata & update info
+        if: runner.os == 'Linux'
+        env:
+          TAG_NAME: ${{ inputs.tag_name || github.ref_name }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          APP_VERSION=$(python3 -c 'import json; print(json.load(open("src-tauri/tauri.conf.json"))["version"])')
+          TAG_VERSION="${TAG_NAME#v}"
+          if [ -n "$TAG_VERSION" ] && [[ "$TAG_NAME" == v* ]] && [ "$APP_VERSION" != "$TAG_VERSION" ]; then
+            echo "::warning::tauri.conf.json version ($APP_VERSION) differs from tag ($TAG_NAME); using $APP_VERSION for X-AppImage-Version"
+          fi
+          OWNER="${REPO%%/*}"
+          REPO_NAME="${REPO#*/}"
+          UPINFO="gh-releases-zsync|${OWNER}|${REPO_NAME}|latest|Resona.Studio_*_amd64.AppImage.zsync"
+          echo "LDAI_VERSION=${APP_VERSION}" >> "$GITHUB_ENV"
+          echo "LDAI_UPDATE_INFORMATION=${UPINFO}" >> "$GITHUB_ENV"
+          echo "Configured LDAI_VERSION=${APP_VERSION}"
+          echo "Configured LDAI_UPDATE_INFORMATION=${UPINFO}"
 
       - name: Build Tauri bundles
         uses: tauri-apps/tauri-action@v0
@@ -129,9 +150,25 @@ jobs:
           echo "Found deb:      $DEB ($(du -h "$DEB" | cut -f1))"
 
           chmod +x "$APPIMAGE"
+          EMBEDDED_UPINFO=$("$GITHUB_WORKSPACE/$APPIMAGE" --appimage-updateinformation | tr -d '\r\n')
+          echo "Embedded .upd_info: $EMBEDDED_UPINFO"
+          test "$EMBEDDED_UPINFO" = "$LDAI_UPDATE_INFORMATION"
+
           WORK_DIR=$(mktemp -d)
           (cd "$WORK_DIR" && APPIMAGE_EXTRACT_AND_RUN=1 "$GITHUB_WORKSPACE/$APPIMAGE" --appimage-extract >/dev/null)
           SQUASH="$WORK_DIR/squashfs-root"
+
+          DESKTOP_FILE=$(find "$SQUASH" -maxdepth 1 -name '*.desktop' | head -n 1)
+          test -n "$DESKTOP_FILE" && test -f "$DESKTOP_FILE"
+          echo "Verified root desktop entry: $DESKTOP_FILE"
+          cat "$DESKTOP_FILE"
+          desktop-file-validate "$DESKTOP_FILE" || echo "::warning::desktop-file-validate reported warnings (see above)"
+          grep -Fxq "X-AppImage-Homepage=https://github.com/MorsusDev/resona-studio" "$DESKTOP_FILE"
+          grep -Fxq "X-AppImage-Name=Resona Studio" "$DESKTOP_FILE"
+          grep -Fxq "X-AppImage-Version=${LDAI_VERSION}" "$DESKTOP_FILE"
+          grep -Fxq "X-AppImage-Arch=x86_64" "$DESKTOP_FILE"
+          grep -Fxq "X-AppImage-UpdateURL=https://github.com/MorsusDev/resona-studio" "$DESKTOP_FILE"
+          echo "Verified all 5 X-AppImage-* desktop metadata entries."
 
           MAIN_PY=$(find "$SQUASH" -path '*/backend/app/main.py' | head -n 1)
           PYPROJ=$(find "$SQUASH" -path '*/backend/pyproject.toml' | head -n 1)
@@ -209,6 +246,54 @@ jobs:
           wait "$APP_PID" 2>/dev/null || true
           sleep 1
           rm -rf "$SMOKE_DATA" || true
+
+      - name: Generate and upload AppImage .zsync
+        if: runner.os == 'Linux'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG_NAME: ${{ inputs.tag_name || github.ref_name }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          sudo apt-get install -y --no-install-recommends zsync
+
+          APPIMAGE=$(find src-tauri/target/release/bundle/appimage -maxdepth 1 -name '*.AppImage' | head -n 1)
+          test -n "$APPIMAGE" && test -f "$APPIMAGE"
+
+          APPIMAGE_BASENAME=$(basename "$APPIMAGE")
+          GH_APPIMAGE_NAME="${APPIMAGE_BASENAME// /.}"
+          ZSYNC_NAME="${GH_APPIMAGE_NAME}.zsync"
+
+          ZSYNC_DIR=$(mktemp -d -p "$(dirname "$GITHUB_WORKSPACE/$APPIMAGE")")
+          ln "$GITHUB_WORKSPACE/$APPIMAGE" "$ZSYNC_DIR/$GH_APPIMAGE_NAME"
+          zsyncmake -u "$GH_APPIMAGE_NAME" -o "$ZSYNC_DIR/$ZSYNC_NAME" "$ZSYNC_DIR/$GH_APPIMAGE_NAME"
+          test -s "$ZSYNC_DIR/$ZSYNC_NAME"
+
+          EXPECTED_SHA1=$(sha1sum "$GITHUB_WORKSPACE/$APPIMAGE" | awk '{print $1}')
+          python3 - "$ZSYNC_DIR/$ZSYNC_NAME" "$GH_APPIMAGE_NAME" "$EXPECTED_SHA1" <<'PY'
+          import sys
+
+          zsync_path, expected_name, expected_sha1 = sys.argv[1:4]
+          headers = {}
+          with open(zsync_path, "rb") as f:
+              for raw in f:
+                  line = raw.decode("ascii", errors="strict").rstrip("\r\n")
+                  if not line:
+                      break
+                  if ":" in line:
+                      k, v = line.split(":", 1)
+                      headers[k.strip()] = v.strip()
+
+          print("Generated .zsync headers:", headers)
+          assert headers.get("Filename") == expected_name, f"Filename mismatch: {headers.get('Filename')!r} != {expected_name!r}"
+          assert headers.get("URL") == expected_name, f"URL mismatch: {headers.get('URL')!r} != {expected_name!r}"
+          assert headers.get("SHA-1", "").lower() == expected_sha1.lower(), f"SHA-1 mismatch: {headers.get('SHA-1')!r} != {expected_sha1!r}"
+          print("Verified .zsync Filename, URL, and SHA-1!")
+          PY
+
+          gh release upload "$TAG_NAME" "$ZSYNC_DIR/$ZSYNC_NAME" --repo "$REPO" --clobber
+          echo "Uploaded ${ZSYNC_NAME} to release ${TAG_NAME}."
+          rm -rf "$ZSYNC_DIR"
 
   publish-update-manifest:
     name: Upload update.json manifest
