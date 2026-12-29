@@ -82,7 +82,8 @@ jobs:
             gstreamer1.0-plugins-good \
             gstreamer1.0-plugins-bad \
             gstreamer1.0-libav \
-            squashfs-tools
+            squashfs-tools \
+            xvfb
 
       - name: Install frontend dependencies
         working-directory: frontend
@@ -150,6 +151,62 @@ jobs:
           fi
 
           rm -rf "$WORK_DIR"
+
+          # Live headless boot smoke test from an isolated temp directory (so locate_backend_dir
+          # MUST resolve the bundled AppImage backend and run the fresh-user uv/Python 3.12 bootstrap).
+          SMOKE_DATA=$(mktemp -d)
+          SMOKE_LOG="$SMOKE_DATA/appimage_stdout.log"
+          echo "Running live AppImage boot smoke test (isolated dir: $SMOKE_DATA)..."
+          (
+            cd "$SMOKE_DATA"
+            RESONA_STUDIO_DATA_DIR="$SMOKE_DATA" \
+              APPIMAGE_EXTRACT_AND_RUN=1 \
+              WEBKIT_DISABLE_DMABUF_RENDERER=1 \
+              WEBKIT_DISABLE_COMPOSITING_MODE=1 \
+              LIBGL_ALWAYS_SOFTWARE=1 \
+              xvfb-run -a -s "-screen 0 1280x800x24" \
+              "$GITHUB_WORKSPACE/$APPIMAGE" >"$SMOKE_LOG" 2>&1
+          ) &
+          APP_PID=$!
+
+          READY=0
+          for i in $(seq 1 120); do
+            if curl -fsS http://127.0.0.1:8742/api/system >"$SMOKE_DATA/system.json" 2>/dev/null; then
+              READY=1
+              break
+            fi
+            if ! kill -0 "$APP_PID" 2>/dev/null; then
+              echo "ERROR: AppImage process exited early during smoke test!"
+              break
+            fi
+            sleep 2
+          done
+
+          if [ "$READY" -ne 1 ]; then
+            echo "=== AppImage stdout/stderr ==="
+            cat "$SMOKE_LOG" || true
+            echo "=== bootstrap.log ==="
+            cat "$SMOKE_DATA/logs/bootstrap.log" || true
+            echo "=== backend.log ==="
+            cat "$SMOKE_DATA/logs/backend.log" || true
+            kill "$APP_PID" 2>/dev/null || true
+            pkill -f "uvicorn app.main:app" 2>/dev/null || true
+            rm -rf "$SMOKE_DATA"
+            exit 1
+          fi
+
+          echo "Live AppImage /api/system response:"
+          cat "$SMOKE_DATA/system.json"
+          echo ""
+          curl -fsS http://127.0.0.1:8742/api/songs >/dev/null
+          test -f "$SMOKE_DATA/logs/bootstrap.log"
+          test -f "$SMOKE_DATA/logs/backend.log"
+          echo "Verified live AppImage bootstrap + /api/system + /api/songs (200 OK)!"
+
+          kill "$APP_PID" 2>/dev/null || true
+          wait "$APP_PID" 2>/dev/null || true
+          pkill -f "uvicorn app.main:app" 2>/dev/null || true
+          rm -rf "$SMOKE_DATA"
 
   publish-update-manifest:
     name: Upload update.json manifest
