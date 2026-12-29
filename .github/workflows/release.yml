@@ -204,9 +204,11 @@ jobs:
           echo "Verified live AppImage bootstrap + /api/system + /api/songs (200 OK)!"
 
           kill "$APP_PID" 2>/dev/null || true
-          wait "$APP_PID" 2>/dev/null || true
           pkill -f "uvicorn app.main:app" 2>/dev/null || true
-          rm -rf "$SMOKE_DATA"
+          pkill -f "resona-studio" 2>/dev/null || true
+          wait "$APP_PID" 2>/dev/null || true
+          sleep 1
+          rm -rf "$SMOKE_DATA" || true
 
   publish-update-manifest:
     name: Upload update.json manifest
