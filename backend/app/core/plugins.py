@@ -21,6 +21,15 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from app.core.config import DATA_DIR, MODELS_DIR, SOUNDFONTS_DIR, ensure_data_dirs, find_default_checkpoint
+from app.features.transcribe.omr_scanner import (
+    clear_homr_cache,
+    find_uv_exe,
+    find_uvx_exe,
+    find_working_homr_exe,
+    get_homr_package_spec,
+    homr_tool_dir,
+    homr_venv_dir,
+)
 
 _install_lock = threading.Lock()
 _install_jobs: Dict[str, Dict[str, Any]] = {}
@@ -105,13 +114,8 @@ def ffmpeg_friendly_message() -> str:
 
 
 def has_homr_cli() -> bool:
-    """Detect whether the optional external `homr` CLI or `uvx` runner is available."""
-    if shutil.which("homr"):
-        return True
-    venv_homr = Path(sys.executable).parent / ("homr.exe" if sys.platform == "win32" else "homr")
-    if venv_homr.exists():
-        return True
-    return False
+    """Detect whether a working external `homr` CLI (with `onnxruntime`) is available."""
+    return find_working_homr_exe() is not None
 
 
 def get_plugins_status() -> List[Dict[str, Any]]:
@@ -127,7 +131,7 @@ def get_plugins_status() -> List[Dict[str, Any]]:
     has_audio_sep = _has_module("audio_separator") and _has_module("audioread")
     has_pypdfium2 = _has_module("pypdfium2")
     has_homr = has_homr_cli()
-    has_uvx = shutil.which("uvx") is not None
+    has_uvx = (find_uvx_exe() is not None) or (find_uv_exe() is not None)
     has_matchmaker = _has_module("matchmaker")
     has_salamander_sf = (SOUNDFONTS_DIR / "SalamanderGrandPiano.sf3").exists() or (
         SOUNDFONTS_DIR / "SalamanderGrandPiano.sf2"
@@ -246,11 +250,15 @@ def get_plugins_status() -> List[Dict[str, Any]]:
             "description": "Converts sheet music PDFs and photos into playable interactive Grand Staff scores.",
             "status": "ready" if (has_pypdfium2 and (has_homr or has_uvx)) else "not_installed",
             "size_label": "~220 MB",
-            "can_install": not (has_pypdfium2 and (has_homr or has_uvx)),
+            "can_install": not (has_pypdfium2 and has_homr),
             "detail": (
                 "homr OMR + PDF rasterizer ready"
                 if (has_pypdfium2 and has_homr)
-                else ("PDF rasterizer + uvx homr ready (downloads OMR model on first scan)" if (has_pypdfium2 and has_uvx) else "Install pypdfium2 + optional homr scanner plugin")
+                else (
+                    "PDF rasterizer + uvx homr[cpu] ready (click Install to cache homr locally)"
+                    if (has_pypdfium2 and has_uvx)
+                    else "Install pypdfium2 + isolated homr[cpu] scanner plugin"
+                )
             ),
             "help_url": "https://github.com/liebharc/homr",
         },
@@ -349,10 +357,72 @@ def _torch_has_cuda() -> bool:
 
 
 def _find_uv() -> Optional[str]:
-    bundled = DATA_DIR / "bin" / ("uv.exe" if sys.platform == "win32" else "uv")
-    if bundled.exists():
-        return str(bundled)
-    return shutil.which("uv")
+    return find_uv_exe()
+
+
+def _install_isolated_homr(on_msg: Any = None) -> tuple[bool, str]:
+    """Install `homr[cpu]` (or `RESONA_HOMR_EXTRA=cuda`) in an isolated tool environment.
+
+    Keeps AGPL-3.0 `homr` and its pinned `onnxruntime` / `numpy>=2.4` dependencies completely
+    separate from `~/.resona-studio/venv` so it never conflicts with Studio's `onnxruntime`
+    or `torch` packages.
+    """
+    ensure_data_dirs()
+    homr_spec = get_homr_package_spec()
+    bin_dir = DATA_DIR / "bin"
+    tools_dir = homr_tool_dir()
+    bin_dir.mkdir(parents=True, exist_ok=True)
+    tools_dir.mkdir(parents=True, exist_ok=True)
+
+    kwargs: Dict[str, Any] = {"capture_output": True, "text": True, "timeout": 900}
+    if sys.platform == "win32":
+        kwargs["creationflags"] = 0x08000000
+
+    uv_exe = _find_uv()
+    if uv_exe:
+        env = dict(os.environ)
+        env["UV_TOOL_DIR"] = str(tools_dir)
+        env["UV_TOOL_BIN_DIR"] = str(bin_dir)
+        env["UV_PYTHON_DOWNLOADS"] = "automatic"
+        if on_msg:
+            on_msg(f"Installing isolated {homr_spec} OMR engine...")
+        proc = subprocess.run(
+            [uv_exe, "tool", "install", "--python", "3.12", "--force", homr_spec],
+            env=env,
+            **kwargs,
+        )
+        if proc.returncode != 0:
+            proc = subprocess.run(
+                [uv_exe, "tool", "install", "--force", homr_spec],
+                env=env,
+                **kwargs,
+            )
+        clear_homr_cache()
+        if proc.returncode == 0 and has_homr_cli():
+            return True, f"PDF rasterizer & isolated {homr_spec} scanner ready."
+        err = (proc.stderr or proc.stdout or f"Failed to install {homr_spec}").strip().splitlines()
+        return False, err[-1] if err else f"Failed to install {homr_spec}."
+
+    # Fallback when `uv` is unavailable: dedicated stdlib venv under `~/.resona-studio/tools/homr-venv`
+    venv_dir = homr_venv_dir()
+    if on_msg:
+        on_msg(f"Creating isolated environment for {homr_spec}...")
+    mk = subprocess.run([sys.executable, "-m", "venv", str(venv_dir)], **kwargs)
+    if mk.returncode != 0:
+        err = (mk.stderr or mk.stdout or "Failed to create isolated homr venv").strip().splitlines()
+        return False, err[-1] if err else "Failed to create isolated homr venv."
+
+    scripts = "Scripts" if sys.platform == "win32" else "bin"
+    py_name = "python.exe" if sys.platform == "win32" else "python"
+    venv_py = venv_dir / scripts / py_name
+    if on_msg:
+        on_msg(f"Installing {homr_spec} into isolated environment...")
+    inst = subprocess.run([str(venv_py), "-m", "pip", "install", "--upgrade", homr_spec], **kwargs)
+    clear_homr_cache()
+    if inst.returncode == 0 and has_homr_cli():
+        return True, f"PDF rasterizer & isolated {homr_spec} scanner ready."
+    err = (inst.stderr or inst.stdout or f"Failed to install {homr_spec}").strip().splitlines()
+    return False, err[-1] if err else f"Failed to install {homr_spec}."
 
 
 def _install_packages(packages: List[str], extra_args: Optional[List[str]] = None) -> tuple[bool, str]:
@@ -591,11 +661,14 @@ def start_plugin_install(plugin_id: str) -> Dict[str, Any]:
             elif plugin_id == "stem_separator":
                 ok, msg = _install_packages(["audio-separator", "audioread", "imageio-ffmpeg"])
             elif plugin_id == "omr_scanner":
+                _set_msg("Installing PDF rasterizer (pypdfium2)...")
                 ok, msg = _install_packages(["pypdfium2"])
-                if ok and not has_homr_cli() and not shutil.which("uvx"):
-                    ok2, msg2 = _install_packages(["homr"])
+                if ok and not has_homr_cli():
+                    ok2, msg2 = _install_isolated_homr(_set_msg)
                     if not ok2:
                         ok, msg = False, msg2
+                    else:
+                        msg = msg2
             else:
                 ok, msg = False, "Unsupported add-on."
             with _install_lock:

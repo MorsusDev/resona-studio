@@ -105,6 +105,7 @@ export const LeftSidebar: React.FC = () => {
   const setLeftTab = useStudioStore((s) => s.setLeftTab);
   const songs = useStudioStore((s) => s.songs);
   const backendBootStatus = useStudioStore((s) => s.backendBootStatus);
+  const retryBackendBootstrap = useStudioStore((s) => s.retryBackendBootstrap);
   const createBlankSong = useStudioStore((s) => s.createBlankSong);
   const loadStarterPack = useStudioStore((s) => s.loadStarterPack);
   const plugins = useStudioStore((s) => s.plugins);
@@ -466,7 +467,16 @@ export const LeftSidebar: React.FC = () => {
                       : "Starting Local Studio Engine..."}
                   </span>
                 </div>
-                <p className="text-[11.5px] opacity-90">{backendBootStatus.message}</p>
+                <p className="text-[11.5px] opacity-90 break-words whitespace-pre-wrap">{backendBootStatus.message}</p>
+                {backendBootStatus.state === "error" && (
+                  <button
+                    type="button"
+                    onClick={() => void retryBackendBootstrap()}
+                    className="mt-2 inline-flex items-center gap-1.5 px-2.5 py-1 rounded border border-[#df5757]/40 bg-[#df5757]/15 text-[11.5px] font-medium text-[#f6c4c4] hover:bg-[#df5757]/25 cursor-pointer"
+                  >
+                    Retry Setup
+                  </button>
+                )}
               </div>
             )}
 

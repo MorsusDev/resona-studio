@@ -58,7 +58,7 @@ export const UpdateModal: React.FC = () => {
 
   if (!open) return null;
 
-  const currentVer = updateInfo?.current_version || appVersion || "1.1.1";
+  const currentVer = updateInfo?.current_version || appVersion || "1.1.2";
   const latestVer = updateInfo?.latest_version ?? currentVer;
   const hasUpdate = Boolean(updateInfo?.update_available);
   const releaseUrl = updateInfo?.release_url || RELEASES_URL;

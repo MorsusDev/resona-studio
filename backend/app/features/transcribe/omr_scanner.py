@@ -8,6 +8,7 @@ License hygiene:
 
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
 import sys
@@ -16,9 +17,12 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import Callable, Dict, List, Optional, Tuple
 
+from app.core import config as _cfg
+
 SUPPORTED_OMR_EXTS = {".pdf", ".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tif", ".tiff"}
 
 _STEP_TO_PC: Dict[str, int] = {"C": 0, "D": 2, "E": 4, "F": 5, "G": 7, "A": 9, "B": 11}
+_HOMR_ORT_CACHE: Dict[Tuple[str, int], bool] = {}
 
 
 def _clef_signature(clef_el: ET.Element) -> Tuple[str, str, str, str]:
@@ -129,17 +133,160 @@ def sanitize_omr_musicxml(xml_text: str) -> str:
     return '<?xml version="1.0" encoding="UTF-8"?>\n' + xml_body
 
 
-def resolve_homr_command() -> Optional[List[str]]:
-    """Locate user-installed `homr` CLI or `uvx` runner without importing AGPL code."""
+def get_homr_package_spec() -> str:
+    """Return the `homr` package spec including its required ONNX Runtime extra.
+
+    `homr` declares `onnxruntime` strictly under optional extras (`[cpu]` / `[cuda]`).
+    Installing or running bare `homr` omits `onnxruntime` and fails with
+    `ModuleNotFoundError: No module named 'onnxruntime'`. Defaults to `homr[cpu]` for
+    cross-platform reliability (including macOS and Windows systems without CUDA 12 /
+    cuDNN 9 DLLs on PATH); set `RESONA_HOMR_EXTRA=cuda` on NVIDIA Windows/Linux to opt in.
+    """
+    extra = os.environ.get("RESONA_HOMR_EXTRA", "").strip().lower()
+    if extra == "cuda" and sys.platform != "darwin":
+        return "homr[cuda]"
+    return "homr[cpu]"
+
+
+def homr_tool_dir() -> Path:
+    return _cfg.DATA_DIR / "tools"
+
+
+def homr_tool_bin_path() -> Path:
+    return _cfg.DATA_DIR / "bin" / ("homr.exe" if sys.platform == "win32" else "homr")
+
+
+def homr_venv_dir() -> Path:
+    return homr_tool_dir() / "homr-venv"
+
+
+def homr_venv_bin_path() -> Path:
+    scripts = "Scripts" if sys.platform == "win32" else "bin"
+    exe = "homr.exe" if sys.platform == "win32" else "homr"
+    return homr_venv_dir() / scripts / exe
+
+
+def find_uv_exe() -> Optional[str]:
+    bundled = _cfg.DATA_DIR / "bin" / ("uv.exe" if sys.platform == "win32" else "uv")
+    if bundled.exists():
+        return str(bundled)
+    return shutil.which("uv")
+
+
+def find_uvx_exe() -> Optional[str]:
+    bundled = _cfg.DATA_DIR / "bin" / ("uvx.exe" if sys.platform == "win32" else "uvx")
+    if bundled.exists():
+        return str(bundled)
+    return shutil.which("uvx")
+
+
+def _python_for_homr_exe(homr_exe: Path) -> Optional[Path]:
+    """Locate the Python interpreter backing a `homr` CLI script, if discoverable."""
+    py_name = "python.exe" if sys.platform == "win32" else "python"
+    scripts = "Scripts" if sys.platform == "win32" else "bin"
+
+    # 1. Isolated `uv tool install` environment under DATA_DIR/tools/homr
+    try:
+        if homr_exe.resolve() == homr_tool_bin_path().resolve():
+            tool_py = homr_tool_dir() / "homr" / scripts / py_name
+            if tool_py.exists():
+                return tool_py
+    except OSError:
+        pass
+
+    # 2. Sibling python inside the same venv Scripts/ or bin/ directory
+    sibling_py = homr_exe.parent / py_name
+    if sibling_py.exists():
+        return sibling_py
+
+    # 3. POSIX shebang inspection (`#!/path/to/python`)
+    if sys.platform != "win32":
+        try:
+            with homr_exe.open("rb") as f:
+                first_line = f.readline(512).decode("utf-8", errors="ignore").strip()
+            if first_line.startswith("#!"):
+                parts = first_line[2:].strip().split()
+                if parts:
+                    cand = Path(parts[0])
+                    if cand.exists() and "python" in cand.name.lower():
+                        return cand
+        except OSError:
+            pass
+
+    return None
+
+
+def homr_exe_has_onnxruntime(homr_exe: Path) -> bool:
+    """Verify that a discovered `homr` executable's Python environment has `onnxruntime`."""
+    try:
+        mtime_ns = homr_exe.stat().st_mtime_ns
+    except OSError:
+        return False
+
+    cache_key = (str(homr_exe), mtime_ns)
+    cached = _HOMR_ORT_CACHE.get(cache_key)
+    if cached is not None:
+        return cached
+
+    py_exe = _python_for_homr_exe(homr_exe)
+    if py_exe is None:
+        # External wrapper/binary with no discoverable Python interpreter; trust it
+        _HOMR_ORT_CACHE[cache_key] = True
+        return True
+
+    kwargs: Dict[str, object] = {"capture_output": True, "text": True, "timeout": 15}
+    if sys.platform == "win32":
+        kwargs["creationflags"] = 0x08000000
+    try:
+        proc = subprocess.run([str(py_exe), "-c", "import onnxruntime"], **kwargs)  # type: ignore[arg-type]
+        ok = proc.returncode == 0
+    except Exception:
+        ok = False
+
+    if ok:
+        _HOMR_ORT_CACHE[cache_key] = True
+    return ok
+
+
+def clear_homr_cache() -> None:
+    _HOMR_ORT_CACHE.clear()
+
+
+def find_working_homr_exe() -> Optional[Path]:
+    """Locate an installed `homr` CLI binary whose environment has `onnxruntime`."""
+    candidates: List[Path] = [homr_tool_bin_path(), homr_venv_bin_path()]
     sys_homr = shutil.which("homr")
     if sys_homr:
-        return [sys_homr]
+        candidates.append(Path(sys_homr))
     venv_homr = Path(sys.executable).parent / ("homr.exe" if sys.platform == "win32" else "homr")
-    if venv_homr.exists():
-        return [str(venv_homr)]
-    uvx_exe = shutil.which("uvx")
+    candidates.append(venv_homr)
+
+    seen: set[str] = set()
+    for cand in candidates:
+        key = str(cand).lower() if sys.platform == "win32" else str(cand)
+        if key in seen:
+            continue
+        seen.add(key)
+        if cand.exists() and homr_exe_has_onnxruntime(cand):
+            return cand
+    return None
+
+
+def resolve_homr_command() -> Optional[List[str]]:
+    """Locate isolated/user-installed `homr` CLI or `uvx`/`uv` runner without importing AGPL code."""
+    working = find_working_homr_exe()
+    if working is not None:
+        return [str(working)]
+
+    homr_spec = get_homr_package_spec()
+    uvx_exe = find_uvx_exe()
     if uvx_exe:
-        return [uvx_exe, "--from", "homr", "homr"]
+        return [uvx_exe, "--from", homr_spec, "homr"]
+
+    uv_exe = find_uv_exe()
+    if uv_exe:
+        return [uv_exe, "tool", "run", "--from", homr_spec, "homr"]
+
     return None
 
 
@@ -306,16 +453,24 @@ def scan_sheet_to_musicxml(
             if on_progress:
                 on_progress(pct, f"Scanning sheet music page {idx + 1}/{total_pages} (OMR)...")
 
-            proc = subprocess.run(
-                [*homr_cmd, str(img_path)],
-                cwd=str(img_path.parent),
-                capture_output=True,
-                text=True,
-                timeout=360,
-            )
+            run_kwargs: Dict[str, object] = {
+                "cwd": str(img_path.parent),
+                "capture_output": True,
+                "text": True,
+                "timeout": 360,
+            }
+            if sys.platform == "win32":
+                run_kwargs["creationflags"] = 0x08000000
+            proc = subprocess.run([*homr_cmd, str(img_path)], **run_kwargs)  # type: ignore[arg-type]
             if proc.returncode != 0:
-                err_lines = (proc.stderr or proc.stdout or "OMR scan failed").strip().splitlines()
+                combined_err = (proc.stderr or proc.stdout or "OMR scan failed").strip()
+                err_lines = combined_err.splitlines()
                 tail = err_lines[-1] if err_lines else "OMR scan failed"
+                if "onnxruntime" in combined_err.lower():
+                    raise RuntimeError(
+                        f"OMR failed on page {idx + 1}/{total_pages}: {tail}. "
+                        "Reinstall 'PDF & Photo Sheet Scanner' in the AI tab so homr[cpu] includes onnxruntime."
+                    )
                 raise RuntimeError(f"OMR failed on page {idx + 1}/{total_pages}: {tail}")
 
             # homr writes `<stem>.musicxml` beside the image

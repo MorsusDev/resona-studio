@@ -25,6 +25,11 @@ fn get_backend_status(backend: State<'_, BackendState>) -> BackendStatus {
 }
 
 #[tauri::command]
+fn retry_backend_bootstrap(backend: State<'_, BackendState>) -> BackendStatus {
+    backend.retry()
+}
+
+#[tauri::command]
 fn start_native_midi(
     midi_state: State<'_, NativeMidiState>,
     audio_state: State<'_, Arc<NativeAudioState>>,
@@ -325,6 +330,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             get_backend_url,
             get_backend_status,
+            retry_backend_bootstrap,
             start_native_midi,
             list_native_midi_outputs,
             list_native_midi_descriptors,

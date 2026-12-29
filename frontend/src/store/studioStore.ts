@@ -34,6 +34,7 @@ import {
   getNativeAudioStatus,
   isTauriDesktop,
   resolveDesktopBackendUrl,
+  retryDesktopBackendBootstrap,
   type AppUpdateInfo,
   type DesktopBackendStatus,
   type NativeAudioStatus,
@@ -286,6 +287,7 @@ interface StudioState {
 
   // Actions
   init: () => Promise<void>;
+  retryBackendBootstrap: () => Promise<void>;
   refreshPlugins: () => Promise<void>;
   installPlugin: (pluginId: string) => Promise<void>;
   refreshSongs: () => Promise<void>;
@@ -816,6 +818,14 @@ export const useStudioStore = create<StudioState>((set, get) => {
     refreshPlugins: async () => {
       const plugins = await api.listPlugins().catch(() => get().plugins);
       set({ plugins });
+    },
+
+    retryBackendBootstrap: async () => {
+      const st = await retryDesktopBackendBootstrap();
+      if (st) {
+        set({ backendBootStatus: st.state === "ready" ? null : st });
+      }
+      await get().init();
     },
 
     installPlugin: async (pluginId: string) => {

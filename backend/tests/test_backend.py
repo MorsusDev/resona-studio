@@ -1780,3 +1780,74 @@ def test_ottava_bidirectional_bass_high_and_midbar_mixed_register() -> None:
     assert ("3", "1", "up", "15") in shifts and ("3", "1", "stop", "15") in shifts
 
 
+def test_resolve_homr_command_uses_cpu_extra_and_prefers_isolated_tool(tmp_path: Path, monkeypatch) -> None:
+    """Issue #3 regression: uvx/uv runners must request homr[cpu] (never bare homr) and prefer isolated tool bin."""
+    from app.core import config as cfg_mod
+    from app.features.transcribe import omr_scanner
+
+    monkeypatch.setattr(cfg_mod, "DATA_DIR", tmp_path)
+    monkeypatch.delenv("RESONA_HOMR_EXTRA", raising=False)
+    omr_scanner.clear_homr_cache()
+
+    # 1. No installed homr binary -> uvx fallback must use `--from homr[cpu]` (never bare `homr`)
+    monkeypatch.setattr(omr_scanner.shutil, "which", lambda name: "/fake/uvx" if name == "uvx" else None)
+    monkeypatch.setattr(omr_scanner, "find_working_homr_exe", lambda: None)
+    cmd = omr_scanner.resolve_homr_command()
+    assert cmd == ["/fake/uvx", "--from", "homr[cpu]", "homr"]
+
+    # 2. Only `uv` available (no `uvx`) -> falls back to `uv tool run --from homr[cpu] homr`
+    monkeypatch.setattr(omr_scanner.shutil, "which", lambda name: "/fake/uv" if name == "uv" else None)
+    cmd_uv = omr_scanner.resolve_homr_command()
+    assert cmd_uv == ["/fake/uv", "tool", "run", "--from", "homr[cpu]", "homr"]
+
+    # 3. Isolated tool binary in DATA_DIR/bin/homr(.exe) takes precedence when onnxruntime is available
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir(parents=True, exist_ok=True)
+    fake_homr = bin_dir / ("homr.exe" if os.name == "nt" else "homr")
+    fake_homr.write_bytes(b"fake")
+    monkeypatch.setattr(omr_scanner, "find_working_homr_exe", lambda: fake_homr)
+    assert omr_scanner.resolve_homr_command() == [str(fake_homr)]
+
+
+def test_omr_installer_uses_isolated_uv_tool_with_cpu_extra(tmp_path: Path, monkeypatch) -> None:
+    """Issue #3 regression: omr_scanner add-on installs pypdfium2 in venv + isolated homr[cpu] via uv tool."""
+    import types
+    from app.core import config as cfg_mod, plugins as plugins_mod
+    from app.features.transcribe import omr_scanner
+
+    monkeypatch.setattr(cfg_mod, "DATA_DIR", tmp_path)
+    monkeypatch.setattr(plugins_mod, "DATA_DIR", tmp_path)
+    monkeypatch.delenv("RESONA_HOMR_EXTRA", raising=False)
+    omr_scanner.clear_homr_cache()
+
+    venv_pkg_calls: list[list[str]] = []
+    uv_tool_calls: list[tuple[list[str], dict[str, str]]] = []
+    installed_flag = {"done": False}
+
+    def fake_install_packages(pkgs, extra_args=None):
+        venv_pkg_calls.append(list(pkgs))
+        return True, "ok"
+
+    def fake_subprocess_run(cmd, **kwargs):
+        uv_tool_calls.append((list(cmd), dict(kwargs.get("env") or {})))
+        installed_flag["done"] = True
+        return types.SimpleNamespace(returncode=0, stdout="installed", stderr="")
+
+    monkeypatch.setattr(plugins_mod, "_install_packages", fake_install_packages)
+    monkeypatch.setattr(plugins_mod, "_find_uv", lambda: "/fake/uv")
+    monkeypatch.setattr(plugins_mod, "has_homr_cli", lambda: installed_flag["done"])
+    monkeypatch.setattr(plugins_mod.subprocess, "run", fake_subprocess_run)
+
+    ok, msg = plugins_mod._install_isolated_homr()
+    assert ok is True
+    assert "homr[cpu]" in msg
+    assert venv_pkg_calls == []  # homr must NEVER be installed into main Resona venv
+    assert len(uv_tool_calls) == 1
+    cmd, env = uv_tool_calls[0]
+    assert cmd[:4] == ["/fake/uv", "tool", "install", "--python"]
+    assert cmd[-1] == "homr[cpu]"
+    assert env["UV_TOOL_DIR"] == str(tmp_path / "tools")
+    assert env["UV_TOOL_BIN_DIR"] == str(tmp_path / "bin")
+
+
+

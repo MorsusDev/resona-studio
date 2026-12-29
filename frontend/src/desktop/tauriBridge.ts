@@ -65,6 +65,16 @@ export async function getDesktopBackendStatus(): Promise<DesktopBackendStatus | 
   }
 }
 
+export async function retryDesktopBackendBootstrap(): Promise<DesktopBackendStatus | null> {
+  if (!isTauriDesktop()) return null;
+  try {
+    const { invoke } = await import("@tauri-apps/api/core");
+    return await invoke<DesktopBackendStatus>("retry_backend_bootstrap");
+  } catch {
+    return null;
+  }
+}
+
 type NativeMidiEvent =
   | { kind: "note_on"; pitch: number; velocity: number }
   | { kind: "note_off"; pitch: number }
