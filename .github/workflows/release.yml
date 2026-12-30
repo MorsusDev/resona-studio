@@ -1,9 +1,6 @@
 name: Release Desktop Builds
 
 on:
-  push:
-    tags:
-      - "v*"
   workflow_dispatch:
     inputs:
       tag_name:
@@ -110,9 +107,15 @@ jobs:
           echo "Configured LDAI_VERSION=${APP_VERSION}"
           echo "Configured LDAI_UPDATE_INFORMATION=${UPINFO}"
 
+      - name: Disable macOS Spotlight indexing before DMG packaging
+        if: runner.os == 'macOS'
+        run: |
+          sudo mdutil -a -i off || true
+
       - name: Build Tauri bundles
         uses: tauri-apps/tauri-action@v0
         env:
+          CI: "true"
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           APPIMAGE_EXTRACT_AND_RUN: "1"
           NO_STRIP: "true"
