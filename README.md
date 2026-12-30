@@ -19,7 +19,7 @@
 </p>
 
 <p align="center">
-  <img src="assets/resona_studio_preview.png" alt="Resona Studio split view showing Grand Staff sheet music, falling-notes piano roll, keyboard, and local GPU AI controls" width="100%" />
+  <img src="assets/resona_studio_preview.png" alt="Resona Studio split view showing Grand Staff sheet music, falling-notes piano roll, concert-grand keyboard, and mix and practice controls" width="100%" />
 </p>
 
 ---
