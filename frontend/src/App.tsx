@@ -265,6 +265,19 @@ export const App: React.FC = () => {
         useStudioStore.getState().toggleLeft();
         return;
       }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "p") {
+        const stPrint = useStudioStore.getState();
+        if (stPrint.currentSong?.musicxml) {
+          e.preventDefault();
+          if (stPrint.layout === "waterfall") {
+            stPrint.setLayout("sheet");
+            window.setTimeout(() => window.dispatchEvent(new Event("resona:print-sheet")), 350);
+          } else {
+            window.dispatchEvent(new Event("resona:print-sheet"));
+          }
+          return;
+        }
+      }
       if (inInput) return;
 
       const st = useStudioStore.getState();

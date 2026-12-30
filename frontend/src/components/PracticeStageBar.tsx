@@ -22,6 +22,7 @@ import {
 } from "lucide-react";
 import { masterClock } from "../audio/masterClock";
 import { pianoEngine } from "../audio/pianoEngine";
+import { isMacOSDesktop, subscribeDesktopFullscreen } from "../desktop/tauriBridge";
 import {
   ARRANGEMENT_MODES,
   RHYTHMIC_VARIATIONS,
@@ -38,6 +39,14 @@ import {
 import { StudioSelect } from "./ui/StudioControls";
 
 export const PracticeStageBar: React.FC = () => {
+  const isMacDesktop = isMacOSDesktop();
+  const [isMacFullscreen, setIsMacFullscreen] = useState(false);
+
+  useEffect(() => {
+    if (!isMacDesktop) return;
+    return subscribeDesktopFullscreen(setIsMacFullscreen);
+  }, [isMacDesktop]);
+
   const currentSong = useStudioStore((s) => s.currentSong);
   const isPlaying = useStudioStore((s) => s.isPlaying);
   const speed = useStudioStore((s) => s.speed);
@@ -98,7 +107,12 @@ export const PracticeStageBar: React.FC = () => {
   };
 
   return (
-    <header className="no-print flex items-center justify-between h-[54px] px-3 bg-[#121216] border-b border-[var(--color-border-hairline)] shrink-0 z-20 select-none gap-2 overflow-x-auto">
+    <header
+      data-tauri-drag-region
+      className={`no-print flex items-center justify-between h-[54px] pr-3 ${
+        isMacDesktop && !isMacFullscreen ? "pl-[82px]" : "pl-3"
+      } bg-[#121216] border-b border-[var(--color-border-hairline)] shrink-0 z-20 select-none gap-2 overflow-x-auto`}
+    >
       {/* Left: Exit Stage + Title + Play Along / Spotlight Mode Switch */}
       <div className="flex items-center gap-2 shrink-0">
         <button

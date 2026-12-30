@@ -12,6 +12,19 @@ export function isTauriDesktop(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 }
 
+export function isMacOSPlatform(): boolean {
+  if (typeof navigator === "undefined") return false;
+  const plat =
+    (navigator as Navigator & { userAgentData?: { platform?: string } }).userAgentData?.platform ||
+    navigator.platform ||
+    "";
+  return /mac/i.test(plat) || /macintosh|mac os x/i.test(navigator.userAgent || "");
+}
+
+export function isMacOSDesktop(): boolean {
+  return isTauriDesktop() && isMacOSPlatform();
+}
+
 type TauriInvokeFn = <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
 let cachedInvoke: TauriInvokeFn | null = null;
 let invokeLoader: Promise<TauriInvokeFn> | null = null;
@@ -337,6 +350,56 @@ export async function desktopClose(): Promise<void> {
   if (!isTauriDesktop()) return;
   const { getCurrentWindow } = await import("@tauri-apps/api/window");
   await getCurrentWindow().close();
+}
+
+export async function desktopIsFullscreen(): Promise<boolean> {
+  if (!isTauriDesktop()) return false;
+  try {
+    const { getCurrentWindow } = await import("@tauri-apps/api/window");
+    return await getCurrentWindow().isFullscreen();
+  } catch {
+    return false;
+  }
+}
+
+export function subscribeDesktopFullscreen(onChange: (fullscreen: boolean) => void): () => void {
+  if (!isTauriDesktop()) return () => {};
+  let disposed = false;
+  let unlisten: (() => void) | null = null;
+
+  void (async () => {
+    try {
+      const { getCurrentWindow } = await import("@tauri-apps/api/window");
+      const win = getCurrentWindow();
+      const sync = async () => {
+        try {
+          const fs = await win.isFullscreen();
+          if (!disposed) onChange(fs);
+        } catch {
+          // Ignore transient window queries during teardown
+        }
+      };
+      await sync();
+      if (disposed) return;
+      unlisten = await win.onResized(() => {
+        void sync();
+      });
+      if (disposed && unlisten) {
+        unlisten();
+        unlisten = null;
+      }
+    } catch {
+      // Browser / non-Tauri fallback
+    }
+  })();
+
+  return () => {
+    disposed = true;
+    if (unlisten) {
+      unlisten();
+      unlisten = null;
+    }
+  };
 }
 
 // --- Lightweight GitHub Releases Update Notifier ---

@@ -47,15 +47,15 @@ function escapePrintHtml(s: string): string {
 }
 
 /**
- * Render MusicXML into true portrait print pages (`2100 × 2720` tenths of mm — fits both
- * A4 and US Letter cleanly with generous top margin for chord symbols & zero blank gaps).
+ * Render MusicXML into true portrait print pages (`2100 × 2520` tenths of mm — fits both
+ * A4 and US Letter cleanly alongside title banner & page numbers without `100vh` flex hacks).
  */
 function renderPortraitPrintHtml(vrv: VerovioToolkit, musicxml: string, font: string, title = ""): string {
   vrv.setOptions({
     font,
     scale: 40,
     pageWidth: 2100,
-    pageHeight: 2720,
+    pageHeight: 2520,
     pageMarginTop: 140,
     pageMarginBottom: 120,
     pageMarginLeft: 100,
@@ -77,12 +77,10 @@ function renderPortraitPrintHtml(vrv: VerovioToolkit, musicxml: string, font: st
   const pages: string[] = [];
   const safeTitle = title ? escapePrintHtml(title) : "";
   for (let p = 1; p <= nPages; p++) {
-    const titleBanner =
-      p === 1 && safeTitle
-        ? `<div class="print-title-banner">${safeTitle}</div>`
-        : "";
+    const hasTitle = p === 1 && Boolean(safeTitle);
+    const titleBanner = hasTitle ? `<div class="print-title-banner">${safeTitle}</div>` : "";
     const pageNum = `<div class="print-page-num">${p} / ${nPages}</div>`;
-    pages.push(`<div class="vrv-page">${titleBanner}${vrv.renderToSVG(p)}${pageNum}</div>`);
+    pages.push(`<div class="vrv-page${hasTitle ? " has-title" : ""}">${titleBanner}${vrv.renderToSVG(p)}${pageNum}</div>`);
   }
   return pages.join("");
 }
@@ -131,6 +129,9 @@ export const SheetMusicPane: React.FC = () => {
 
   // Render engraved Grand-Staff SVG pages via Verovio WASM
   useEffect(() => {
+    if (printStageRef.current) {
+      printStageRef.current.innerHTML = "";
+    }
     const stage = stageRef.current;
     if (!stage || !currentSong?.musicxml) {
       if (stage) stage.innerHTML = "";
@@ -249,14 +250,25 @@ export const SheetMusicPane: React.FC = () => {
         const vrv = await getVerovioToolkit();
         const st = useStudioStore.getState();
         pStage.innerHTML = renderPortraitPrintHtml(vrv, xml, st.scoreFont, st.currentSong?.title || "");
+        // Wait for layout & paint to settle (macOS WKWebView snapshots asynchronously)
         await new Promise<void>((resolve) =>
-          window.requestAnimationFrame(() => window.requestAnimationFrame(() => resolve()))
+          window.requestAnimationFrame(() =>
+            window.requestAnimationFrame(() => window.setTimeout(resolve, 60))
+          )
         );
       } catch {
         // Fallback to screen layout if WASM throws
       }
     }
-    window.print();
+    try {
+      // On macOS Tauri v2, window.print() returns a Promise invoking `plugin:webview|print`.
+      await Promise.resolve(window.print());
+    } catch (err) {
+      console.error("[Resona] Print / PDF dialog failed:", err);
+      setRenderError(
+        err instanceof Error ? `Print / PDF failed: ${err.message}` : "Could not open system Print / PDF dialog."
+      );
+    }
   }, []);
 
   // Wire Ctrl+P (`beforeprint`/`afterprint`) and Export-menu print event to portrait A4/Letter Verovio layout

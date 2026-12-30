@@ -376,3 +376,65 @@ pub fn run() {
         }
     });
 }
+
+#[cfg(test)]
+mod tests {
+    use serde_json::Value;
+
+    #[test]
+    fn default_capability_allows_webview_print() {
+        let raw = include_str!("../capabilities/default.json");
+        let parsed: Value = serde_json::from_str(raw).expect("valid default.json");
+        let perms = parsed["permissions"]
+            .as_array()
+            .expect("permissions array");
+        assert!(
+            perms.iter().any(|p| p.as_str() == Some("core:webview:allow-print")),
+            "macOS window.print() requires core:webview:allow-print in capabilities/default.json"
+        );
+    }
+
+    #[test]
+    fn macos_window_config_preserves_base_fields_and_enables_overlay_titlebar() {
+        let base: Value =
+            serde_json::from_str(include_str!("../tauri.conf.json")).expect("valid tauri.conf.json");
+        let macos: Value = serde_json::from_str(include_str!("../tauri.macos.conf.json"))
+            .expect("valid tauri.macos.conf.json");
+
+        assert_eq!(
+            base["bundle"]["macOS"]["minimumSystemVersion"].as_str(),
+            Some("11.0"),
+            "WKWebView printOperationWithPrintInfo requires macOS 11.0+"
+        );
+
+        let base_win = &base["app"]["windows"][0];
+        let mac_win = &macos["app"]["windows"][0];
+
+        assert_eq!(base_win["decorations"].as_bool(), Some(false));
+        assert_eq!(mac_win["decorations"].as_bool(), Some(true));
+        assert_eq!(mac_win["titleBarStyle"].as_str(), Some("Overlay"));
+        assert_eq!(mac_win["hiddenTitle"].as_bool(), Some(true));
+        assert_eq!(mac_win["theme"].as_str(), Some("Dark"));
+        assert!(mac_win["trafficLightPosition"]["x"].as_f64().is_some());
+        assert!(mac_win["trafficLightPosition"]["y"].as_f64().is_some());
+
+        // RFC 7396 replaces app.windows as a whole, so all shared fields must stay synced.
+        for key in [
+            "label",
+            "title",
+            "width",
+            "height",
+            "minWidth",
+            "minHeight",
+            "center",
+            "resizable",
+            "dragDropEnabled",
+            "backgroundColor",
+        ] {
+            assert_eq!(
+                mac_win[key], base_win[key],
+                "tauri.macos.conf.json window field `{key}` drifted from tauri.conf.json"
+            );
+        }
+    }
+}

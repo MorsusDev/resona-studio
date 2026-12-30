@@ -24,7 +24,10 @@ import {
   desktopClose,
   desktopMinimize,
   desktopToggleMaximize,
+  isMacOSDesktop,
+  isMacOSPlatform,
   isTauriDesktop,
+  subscribeDesktopFullscreen,
 } from "../desktop/tauriBridge";
 import { formatTimecode } from "../midi/theory";
 import { useStudioStore, type LayoutMode } from "../store/studioStore";
@@ -33,9 +36,17 @@ import { StudioLogoMark, StudioMenu } from "./ui/StudioControls";
 export const TransportBar: React.FC = () => {
   const timeRef = useRef<HTMLSpanElement>(null);
   const inDesktop = isTauriDesktop();
+  const isMacDesktop = isMacOSDesktop();
+  const isMac = isMacOSPlatform();
   const [isMaximized, setIsMaximized] = useState(false);
+  const [isMacFullscreen, setIsMacFullscreen] = useState(false);
   const [exportNotice, setExportNotice] = useState<{ text: string; isError?: boolean } | null>(null);
   const exportNoticeTimer = useRef<number | null>(null);
+
+  useEffect(() => {
+    if (!isMacDesktop) return;
+    return subscribeDesktopFullscreen(setIsMacFullscreen);
+  }, [isMacDesktop]);
 
   const showExportNotice = (text: string, isError = false) => {
     if (exportNoticeTimer.current !== null) window.clearTimeout(exportNoticeTimer.current);
@@ -112,7 +123,9 @@ export const TransportBar: React.FC = () => {
   return (
     <header
       data-tauri-drag-region
-      className="no-print flex items-center justify-between gap-2 h-[54px] px-3 bg-[var(--color-bg-panel)] border-b border-[var(--color-border-hairline)] shrink-0 z-20 select-none overflow-hidden"
+      className={`no-print flex items-center justify-between gap-2 h-[54px] pr-3 ${
+        isMacDesktop && !isMacFullscreen ? "pl-[82px]" : "pl-3"
+      } bg-[var(--color-bg-panel)] border-b border-[var(--color-border-hairline)] shrink-0 z-20 select-none overflow-hidden`}
     >
       {/* Left: Minimal Brand Mark + Piece Title + Contextual Undo/Redo */}
       <div className="flex items-center gap-2.5 min-w-0 shrink">
@@ -444,7 +457,7 @@ export const TransportBar: React.FC = () => {
                     },
                     {
                       label: "Print / Save Sheet PDF",
-                      shortcut: "Ctrl+P",
+                      shortcut: isMac ? "⌘P" : "Ctrl+P",
                       onClick: () => {
                         if (layout === "waterfall") {
                           setLayout("sheet");
@@ -488,8 +501,8 @@ export const TransportBar: React.FC = () => {
           <MenuIcon className="w-[18px] h-[18px]" />
         </button>
 
-        {/* Native Frameless Desktop Window Controls (Tauri 2 only) */}
-        {inDesktop && (
+        {/* Native Frameless Desktop Window Controls (Windows & Linux; macOS uses native Overlay traffic lights) */}
+        {inDesktop && !isMacDesktop && (
           <div className="flex items-center ml-1 pl-2 border-l border-[var(--color-border-hairline)] gap-0.5">
             <button
               onClick={() => void desktopMinimize()}

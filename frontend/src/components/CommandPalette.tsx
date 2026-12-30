@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { Search } from "lucide-react";
+import { isMacOSPlatform } from "../desktop/tauriBridge";
 import { useStudioStore } from "../store/studioStore";
 
 interface CmdItem {
@@ -52,7 +53,7 @@ export const CommandPalette: React.FC = () => {
     {
       id: "print",
       label: "Print / Save Sheet Music PDF",
-      shortcut: "Ctrl+P",
+      shortcut: isMacOSPlatform() ? "⌘P" : "Ctrl+P",
       run: () => {
         if (st.layout === "waterfall") {
           st.setLayout("sheet");

@@ -234,6 +234,8 @@ input[type="range"].studio-slider::-webkit-slider-thumb:hover {
     margin: 0 !important;
     background: #ffffff !important;
     filter: none !important;
+    print-color-adjust: exact;
+    -webkit-print-color-adjust: exact;
   }
   .no-print {
     display: none !important;
@@ -251,14 +253,11 @@ input[type="range"].studio-slider::-webkit-slider-thumb:hover {
     content-visibility: visible !important;
     contain: none !important;
     contain-intrinsic-size: none !important;
-    display: flex !important;
-    flex-direction: column !important;
-    align-items: center !important;
-    justify-content: space-between !important;
+    display: block !important;
     width: 100% !important;
-    height: 100vh !important;
-    max-height: 100vh !important;
-    overflow: hidden !important;
+    height: auto !important;
+    max-height: none !important;
+    overflow: visible !important;
     margin: 0 auto !important;
     break-inside: avoid !important;
     page-break-inside: avoid !important;
@@ -302,15 +301,18 @@ input[type="range"].studio-slider::-webkit-slider-thumb:hover {
   }
   .print-only-sheet svg {
     display: block !important;
-    flex: 1 1 0% !important;
-    min-height: 0 !important;
     width: 100% !important;
-    height: 100% !important;
+    height: auto !important;
+    max-height: 254mm !important;
+    margin: 0 auto !important;
     color: #111111 !important;
     fill: #111111 !important;
     stroke: #111111 !important;
     shape-rendering: geometricPrecision;
     text-rendering: geometricPrecision;
+  }
+  .print-only-sheet .vrv-page.has-title svg {
+    max-height: 240mm !important;
   }
   .verovio-stage svg {
     display: block !important;
