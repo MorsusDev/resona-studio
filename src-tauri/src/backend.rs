@@ -211,7 +211,14 @@ fn run_backend_lifecycle(
         &url,
     );
     let backend_log = studio_backend_log_path();
-    match spawn_uvicorn(&py_exe, &backend_dir, port, backend_log.as_deref()) {
+    let frontend_dist = locate_frontend_dist_dir(resource_dir.as_deref(), &backend_dir);
+    match spawn_uvicorn(
+        &py_exe,
+        &backend_dir,
+        frontend_dist.as_deref(),
+        port,
+        backend_log.as_deref(),
+    ) {
         Ok(child) => {
             if let Ok(mut guard) = inner.lock() {
                 guard.child = Some(child);
@@ -370,6 +377,42 @@ fn locate_backend_dir(resource_dir: Option<&Path>) -> Option<PathBuf> {
         }
         if r.join("app").join("main.py").exists() {
             return Some(r);
+        }
+    }
+    None
+}
+
+fn locate_frontend_dist_dir(resource_dir: Option<&Path>, backend_dir: &Path) -> Option<PathBuf> {
+    if let Ok(env_dir) = std::env::var("RESONA_STUDIO_FRONTEND_DIR") {
+        let p = PathBuf::from(env_dir);
+        if p.join("index.html").exists() {
+            return Some(p);
+        }
+    }
+
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Some(parent) = backend_dir.parent() {
+        candidates.push(parent.join("frontend").join("dist"));
+    }
+    if let Some(res) = resource_dir {
+        candidates.push(res.join("frontend").join("dist"));
+        candidates.push(res.join("_up_").join("frontend").join("dist"));
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        let mut cur = exe.parent().map(Path::to_path_buf);
+        for _ in 0..4 {
+            if let Some(dir) = cur {
+                candidates.push(dir.join("frontend").join("dist"));
+                cur = dir.parent().map(Path::to_path_buf);
+            } else {
+                break;
+            }
+        }
+    }
+
+    for cand in candidates {
+        if cand.join("index.html").exists() {
+            return Some(cand);
         }
     }
     None
@@ -1077,6 +1120,7 @@ fn resolve_or_bootstrap_python(
 fn spawn_uvicorn(
     py: &Path,
     backend_dir: &Path,
+    frontend_dist_dir: Option<&Path>,
     port: u16,
     log_path: Option<&Path>,
 ) -> std::io::Result<Child> {
@@ -1092,6 +1136,10 @@ fn spawn_uvicorn(
             "--port",
             &port.to_string(),
         ]);
+
+    if let Some(dist) = frontend_dist_dir {
+        cmd.env("RESONA_STUDIO_FRONTEND_DIR", dist);
+    }
 
     // Redirect Python bytecode cache into `~/.resona-studio/pycache` so Python NEVER writes
     // `__pycache__/*.pyc` inside `Program Files` or a code-signed macOS `.app` bundle.
@@ -1236,5 +1284,23 @@ dev = ["pytest>=8.0"]
             filter_appdir_path_list("/tmp/.mount_Resona1234_other/lib", appdir),
             Some("/tmp/.mount_Resona1234_other/lib".to_string())
         );
+    }
+
+    #[test]
+    fn locates_bundled_frontend_dist_alongside_backend() {
+        let tmp = std::env::temp_dir().join(format!(
+            "resona_frontend_dist_test_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&tmp);
+        let backend_dir = tmp.join("backend");
+        let dist_dir = tmp.join("frontend").join("dist");
+        fs::create_dir_all(&backend_dir).unwrap();
+        fs::create_dir_all(&dist_dir).unwrap();
+        fs::write(dist_dir.join("index.html"), "<html></html>").unwrap();
+
+        let found = locate_frontend_dist_dir(Some(&tmp), &backend_dir);
+        assert_eq!(found, Some(dist_dir));
+        let _ = fs::remove_dir_all(&tmp);
     }
 }

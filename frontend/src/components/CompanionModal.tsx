@@ -4,50 +4,44 @@
  * - 1-click Copy URL & Live Preview for OBS Transparent Browser Source (`/overlay`)
  */
 
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import { Check, Copy, ExternalLink, RefreshCw, Tablet, Tv, Wifi, X } from "lucide-react";
+import { renderSVG } from "uqr";
 import { api, type CompanionStatus } from "../api/client";
 import { useStudioStore } from "../store/studioStore";
 import { StudioSwitch } from "./ui/StudioControls";
 
-/** Compact visual matrix badge representing the companion URL + PIN cleanly offline. */
-const CompanionVisualBadge: React.FC<{ url: string; pin: string }> = ({ url, pin }) => {
-  // Deterministic visual 11x11 pattern seeded from URL+PIN with standard finder corners
-  const cells: boolean[][] = Array.from({ length: 11 }, () => Array(11).fill(false));
-  const drawFinder = (r0: number, c0: number) => {
-    for (let r = 0; r < 3; r++) {
-      for (let c = 0; c < 3; c++) {
-        cells[r0 + r][c0 + c] = r === 0 || r === 2 || c === 0 || c === 2 || (r === 1 && c === 1);
-      }
+/** Scannable ISO/IEC 18004 QR code encoding the full tablet URL + PIN offline. */
+const CompanionQrCode: React.FC<{ url: string; pin: string }> = ({ url, pin }) => {
+  const svgMarkup = useMemo(() => {
+    try {
+      return renderSVG(url, {
+        ecc: "M",
+        border: 2,
+        blackColor: "#141416",
+        whiteColor: "#ffffff",
+      });
+    } catch {
+      return "";
     }
-  };
-  drawFinder(0, 0);
-  drawFinder(0, 8);
-  drawFinder(8, 0);
-  let hash = 2166136261;
-  const seed = `${url}#${pin}`;
-  for (let i = 0; i < seed.length; i++) {
-    hash ^= seed.charCodeAt(i);
-    hash = Math.imul(hash, 16777619);
-  }
-  for (let r = 0; r < 11; r++) {
-    for (let c = 0; c < 11; c++) {
-      const inFinder = (r < 4 && c < 4) || (r < 4 && c > 6) || (r > 6 && c < 4);
-      if (inFinder) continue;
-      hash = Math.imul(hash ^ (r * 31 + c * 17), 16777619);
-      cells[r][c] = ((hash >>> 3) & 1) === 1;
-    }
-  }
+  }, [url]);
+
   return (
-    <div className="p-2 rounded-lg bg-white inline-flex flex-col items-center gap-1 shrink-0">
-      <svg viewBox="0 0 11 11" className="w-[82px] h-[82px]" shapeRendering="crispEdges">
-        {cells.map((row, r) =>
-          row.map((on, c) =>
-            on ? <rect key={`${r}_${c}`} x={c} y={r} width={1} height={1} fill="#141416" /> : null
-          )
-        )}
-      </svg>
-      <span className="mono-num text-[10px] font-bold text-[#141416] tracking-[0.2em]">PIN {pin}</span>
+    <div
+      className="p-2 rounded-lg bg-white inline-flex flex-col items-center gap-1 shrink-0"
+      title="Scan with your tablet or phone camera to open Resona Music Stand"
+    >
+      {svgMarkup ? (
+        <div
+          className="w-[108px] h-[108px] [&>svg]:w-full [&>svg]:h-full [&>svg]:block"
+          dangerouslySetInnerHTML={{ __html: svgMarkup }}
+        />
+      ) : (
+        <div className="w-[108px] h-[108px] flex items-center justify-center text-[11px] text-[#555]">
+          QR unavailable
+        </div>
+      )}
+      <span className="mono-num text-[10.5px] font-bold text-[#141416] tracking-[0.2em]">PIN {pin}</span>
     </div>
   );
 };
@@ -149,9 +143,15 @@ export const CompanionModal: React.FC = () => {
               onChange={(v) => void handleToggle(v)}
             />
 
+            {status?.error && (
+              <p className="text-[12px] text-[#f28585] bg-[#df5757]/12 border border-[#df5757]/30 rounded-md px-3 py-2">
+                {status.error}
+              </p>
+            )}
+
             {status?.enabled && status.companion_url && (
               <div className="surface-recessed rounded-lg p-3.5 flex items-center gap-4">
-                <CompanionVisualBadge url={tabletUrlWithPin} pin={status.pin} />
+                <CompanionQrCode url={tabletUrlWithPin} pin={status.pin} />
                 <div className="flex-1 min-w-0 space-y-2">
                   <div className="text-[12px] text-[var(--color-text-muted)]">
                     Open on your iPad / Android tablet (same Wi-Fi):

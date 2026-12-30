@@ -106,11 +106,13 @@ fn native_audio_note_on(
     channel: i32,
     pitch: i32,
     velocity: i32,
+    delay_ms: Option<f32>,
 ) {
     audio_state.send_cmd(SynthCmd::NoteOn {
         ch: channel,
         key: pitch,
         vel: velocity,
+        delay_ms: delay_ms.unwrap_or(0.0),
     });
 }
 
@@ -119,10 +121,12 @@ fn native_audio_note_off(
     audio_state: State<'_, Arc<NativeAudioState>>,
     channel: i32,
     pitch: i32,
+    delay_ms: Option<f32>,
 ) {
     audio_state.send_cmd(SynthCmd::NoteOff {
         ch: channel,
         key: pitch,
+        delay_ms: delay_ms.unwrap_or(0.0),
     });
 }
 
@@ -132,11 +136,13 @@ fn native_audio_cc(
     channel: i32,
     cc: i32,
     value: i32,
+    delay_ms: Option<f32>,
 ) {
     audio_state.send_cmd(SynthCmd::Cc {
         ch: channel,
         cc,
         val: value,
+        delay_ms: delay_ms.unwrap_or(0.0),
     });
 }
 

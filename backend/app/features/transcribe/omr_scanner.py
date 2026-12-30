@@ -9,6 +9,7 @@ License hygiene:
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -23,6 +24,156 @@ SUPPORTED_OMR_EXTS = {".pdf", ".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tif", 
 
 _STEP_TO_PC: Dict[str, int] = {"C": 0, "D": 2, "E": 4, "F": 5, "G": 7, "A": 9, "B": 11}
 _HOMR_ORT_CACHE: Dict[Tuple[str, int], bool] = {}
+
+_NO_STAVES_MARKERS = (
+    "no staffs found",
+    "no staves found",
+    "no staff found",
+    "no systems found",
+    "0 staffs",
+    "0 staves",
+)
+
+
+def _is_no_staves_omr_error(combined_err: str) -> bool:
+    low = (combined_err or "").lower()
+    return any(marker in low for marker in _NO_STAVES_MARKERS)
+
+
+def _musicxml_has_notes(xml_text: str) -> bool:
+    try:
+        root = ET.fromstring(xml_text)
+    except ET.ParseError:
+        return False
+    return any(True for _ in root.iter("note"))
+
+
+def extract_tempo_from_pdf_text(text: str) -> Optional[float]:
+    """Conservatively extract a printed numeric quarter-note BPM from digital PDF text."""
+    if not text or not text.strip():
+        return None
+
+    def _valid_bpm(val: float) -> Optional[float]:
+        if 30.0 <= val <= 240.0:
+            return round(val, 1)
+        return None
+
+    # 1. Explicit dotted-quarter / eighth / half / quarter metronome marks
+    explicit_patterns: List[Tuple[str, float]] = [
+        (r"(?:[♩𝅘𝅥]\s*\.|\bq\.)\s*=\s*(?:ca?\.?\s*)?(\d{2,3})\b", 1.5),
+        (r"[♪𝅘𝅥𝅮]\s*=\s*(?:ca?\.?\s*)?(\d{2,3})\b", 0.5),
+        (r"[𝅗𝅥]\s*=\s*(?:ca?\.?\s*)?(\d{2,3})\b", 2.0),
+        (r"[♩𝅘𝅥]\s*=\s*(?:ca?\.?\s*)?(\d{2,3})\b", 1.0),
+        (r"(?i)(?:tempo|bpm)\s*[:=]\s*(\d{2,3})\b", 1.0),
+        (r"(?i)\b(\d{2,3})\s*bpm\b", 1.0),
+        (r"(?i)(?:^|[\s(\[])q\s*=\s*(?:ca?\.?\s*)?(\d{2,3})\b", 1.0),
+    ]
+    for pat, mult in explicit_patterns:
+        m = re.search(pat, text)
+        if m:
+            bpm = _valid_bpm(float(m.group(1)) * mult)
+            if bpm is not None:
+                return bpm
+
+    # 2. Musicnotes / Maestro / SMuFL embedded font glyphs often decode as private-use chars
+    #    (or a short tempo word + `= 65`) near the top of page 1 of the score.
+    top_lines = [ln.strip() for ln in text.splitlines() if ln.strip()][:18]
+    for ln in top_lines:
+        # Private-use note glyph followed by `= 65`
+        m_pua = re.search(r"[\ue000-\uf8ff]\s*=\s*(?:ca?\.?\s*)?(\d{2,3})\b", ln)
+        if m_pua:
+            bpm = _valid_bpm(float(m_pua.group(1)))
+            if bpm is not None:
+                return bpm
+        # Tempo expression or bare `= 65` line at top of score (ignore URLs / key=val metadata)
+        if "http" in ln.lower() or "www." in ln.lower():
+            continue
+        m_top = re.match(
+            r"^(?:[A-Za-zÀ-ÿ\s,.'\"()\-]{0,42})?(?:[^\w/=]\s*)?=\s*(?:ca?\.?\s*|about\s+)?(\d{2,3})(?:\s*[-–]\s*(\d{2,3}))?\s*$",
+            ln,
+        )
+        if m_top:
+            v1 = float(m_top.group(1))
+            v2 = float(m_top.group(2)) if m_top.group(2) else None
+            val = (v1 + v2) * 0.5 if (v2 is not None and 30.0 <= v2 <= 240.0) else v1
+            bpm = _valid_bpm(val)
+            if bpm is not None:
+                return bpm
+
+    return None
+
+
+def extract_pdf_page_texts(pdf_path: Path, *, max_pages: int = 24) -> List[str]:
+    """Read embedded text per PDF page via `pypdfium2` (best-effort, never raises)."""
+    try:
+        import pypdfium2 as pdfium  # type: ignore
+    except ImportError:
+        return []
+
+    texts: List[str] = []
+    try:
+        doc = pdfium.PdfDocument(str(pdf_path))
+        try:
+            total = min(len(doc), max_pages)
+            for idx in range(total):
+                page = doc[idx]
+                try:
+                    tp = page.get_textpage()
+                    try:
+                        texts.append(tp.get_text_range() or "")
+                    finally:
+                        tp.close()
+                except Exception:
+                    texts.append("")
+                finally:
+                    page.close()
+        finally:
+            doc.close()
+    except Exception:
+        return []
+    return texts
+
+
+def inject_musicxml_tempo_if_missing(xml_text: str, bpm: float) -> str:
+    """Insert a Measure 1 `<metronome>` and `<sound tempo>` when OMR XML lacks any tempo tag."""
+    if not (20.0 <= bpm <= 280.0):
+        return xml_text
+    try:
+        root = ET.fromstring(xml_text)
+    except ET.ParseError:
+        return xml_text
+
+    # Do not overwrite if a tempo marking already exists
+    for el in root.iter():
+        if el.tag.endswith("metronome"):
+            return xml_text
+        if el.tag.endswith("sound") and el.attrib.get("tempo"):
+            return xml_text
+
+    first_part = root.find("part")
+    if first_part is None:
+        return xml_text
+    first_measure = first_part.find("measure")
+    if first_measure is None:
+        return xml_text
+
+    direction = ET.Element("direction", {"placement": "above"})
+    dtype = ET.SubElement(direction, "direction-type")
+    metro = ET.SubElement(dtype, "metronome")
+    ET.SubElement(metro, "beat-unit").text = "quarter"
+    ET.SubElement(metro, "per-minute").text = str(int(round(bpm)))
+    ET.SubElement(direction, "sound", {"tempo": str(round(float(bpm), 1))})
+
+    # Place immediately after <attributes> (or at index 0)
+    insert_idx = 0
+    for idx, child in enumerate(list(first_measure)):
+        if child.tag.endswith("attributes"):
+            insert_idx = idx + 1
+            break
+    first_measure.insert(insert_idx, direction)
+
+    xml_body = ET.tostring(root, encoding="unicode")
+    return '<?xml version="1.0" encoding="UTF-8"?>\n' + xml_body
 
 
 def _clef_signature(clef_el: ET.Element) -> Tuple[str, str, str, str]:
@@ -421,8 +572,14 @@ def scan_sheet_to_musicxml(
     *,
     title: str = "Scanned Sheet Music",
     on_progress: Optional[Callable[[int, str], None]] = None,
+    skipped_pages_out: Optional[List[int]] = None,
 ) -> str:
-    """Scan a PDF or photo of piano sheet music into a single continuous MusicXML string."""
+    """Scan a PDF or photo of piano sheet music into a single continuous MusicXML string.
+
+    Automatically skips non-music pages (cover pages, title pages, blank pages) on multi-page
+    PDFs when `homr` reports no staves found, and reads embedded digital PDF text to recover
+    printed tempo markings (e.g. Musicnotes `= 65` / `65 bpm`) when OMR emits no tempo tag.
+    """
     ext = input_path.suffix.lower()
     if ext not in SUPPORTED_OMR_EXTS:
         raise RuntimeError(f"Unsupported sheet format '{ext}'. Try PDF, PNG, JPG, or WEBP.")
@@ -434,12 +591,14 @@ def scan_sheet_to_musicxml(
             "Open the AI tab -> Local Add-Ons and click 'Install' on PDF & Photo Sheet Scanner first."
         )
 
+    pdf_texts: List[str] = []
     with tempfile.TemporaryDirectory(prefix="resona_omr_") as td:
         tmp_dir = Path(td)
         if ext == ".pdf":
             if on_progress:
                 on_progress(12, "Rendering PDF pages at 300 DPI...")
             page_images = rasterize_pdf_to_images(input_path, tmp_dir / "pages", dpi=300)
+            pdf_texts = extract_pdf_page_texts(input_path, max_pages=len(page_images))
         else:
             img_copy = tmp_dir / f"page_001{ext}"
             shutil.copy2(str(input_path), str(img_copy))
@@ -447,6 +606,8 @@ def scan_sheet_to_musicxml(
 
         total_pages = len(page_images)
         page_xmls: List[str] = []
+        music_page_indices: List[int] = []
+        skipped_pages: List[int] = []
 
         for idx, img_path in enumerate(page_images):
             pct = 18 + int((idx / max(1, total_pages)) * 64)
@@ -471,6 +632,14 @@ def scan_sheet_to_musicxml(
                         f"OMR failed on page {idx + 1}/{total_pages}: {tail}. "
                         "Reinstall 'PDF & Photo Sheet Scanner' in the AI tab so homr[cpu] includes onnxruntime."
                     )
+                if total_pages > 1 and _is_no_staves_omr_error(combined_err):
+                    skipped_pages.append(idx + 1)
+                    if on_progress:
+                        on_progress(
+                            pct,
+                            f"Page {idx + 1}/{total_pages} has no staves (cover/title page) - skipping...",
+                        )
+                    continue
                 raise RuntimeError(f"OMR failed on page {idx + 1}/{total_pages}: {tail}")
 
             # homr writes `<stem>.musicxml` beside the image
@@ -486,11 +655,57 @@ def scan_sheet_to_musicxml(
                 )
                 xml_file = found[0] if found else None
             if xml_file is None:
+                if total_pages > 1:
+                    skipped_pages.append(idx + 1)
+                    continue
                 raise RuntimeError(f"Sheet scanner finished page {idx + 1} without writing a MusicXML file.")
 
-            page_xmls.append(xml_file.read_text(encoding="utf-8", errors="replace"))
+            page_text = xml_file.read_text(encoding="utf-8", errors="replace")
+            if total_pages > 1 and not _musicxml_has_notes(page_text):
+                skipped_pages.append(idx + 1)
+                if on_progress:
+                    on_progress(
+                        pct,
+                        f"Page {idx + 1}/{total_pages} had no music notes - skipping...",
+                    )
+                continue
+
+            page_xmls.append(page_text)
+            music_page_indices.append(idx)
+
+        if skipped_pages_out is not None:
+            skipped_pages_out.clear()
+            skipped_pages_out.extend(skipped_pages)
+
+        if not page_xmls:
+            raise RuntimeError("No sheet music staves were found on any page of this file.")
 
         if on_progress:
-            on_progress(86, f"Stitching {total_pages} scanned page{'s' if total_pages != 1 else ''} into Grand Staff...")
+            scanned_n = len(page_xmls)
+            skip_note = (
+                f" (skipped non-music page{'s' if len(skipped_pages) != 1 else ''} {', '.join(str(p) for p in skipped_pages)})"
+                if skipped_pages
+                else ""
+            )
+            on_progress(
+                86,
+                f"Stitching {scanned_n} scanned page{'s' if scanned_n != 1 else ''} into Grand Staff{skip_note}...",
+            )
 
-        return merge_musicxml_pages(page_xmls, title=title)
+        merged = merge_musicxml_pages(page_xmls, title=title)
+
+        # Recover printed numeric tempo from embedded digital PDF text if OMR omitted tempo
+        if pdf_texts:
+            detected_bpm: Optional[float] = None
+            check_order = list(music_page_indices[:1]) + [
+                i for i in range(len(pdf_texts)) if i not in music_page_indices[:1]
+            ]
+            for p_idx in check_order:
+                if 0 <= p_idx < len(pdf_texts):
+                    detected_bpm = extract_tempo_from_pdf_text(pdf_texts[p_idx])
+                    if detected_bpm is not None:
+                        break
+            if detected_bpm is not None:
+                merged = inject_musicxml_tempo_if_missing(merged, detected_bpm)
+
+        return merged

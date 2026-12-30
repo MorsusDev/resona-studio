@@ -276,6 +276,7 @@ class PianoAudioEngine {
   private schedulerWorkerUrl: string | null = null;
   private countInTimers: number[] = [];
   private scheduledIds = new Set<string>();
+  private waitedNoteIds = new Set<string>();
   private activeSongNoteOffs: Array<{ pitch: number; offSongTime: number }> = [];
   private lastScheduledTime = -1;
   private lastMetroStep = -1;
@@ -284,6 +285,9 @@ class PianoAudioEngine {
   private pendingWaitChord: NoteEvent[] = [];
   private waitTriggeredMidiOutOffs = new Map<number, { channel: number; pitch: number }>();
   private userPressedPitches = new Set<number>();
+  // Edge-triggered fresh key strikes (pitch -> performance.now() ms) consumed 1-for-1 in Wait Mode
+  // so holding a key down can never satisfy repeated occurrences of the same pitch.
+  private unconsumedUserStrikes = new Map<number, number>();
 
   // Play-Along Accuracy & Bar-by-Bar Mastery
   private scoredNoteIds = new Set<string>();
@@ -989,7 +993,7 @@ class PianoAudioEngine {
     );
   }
 
-  sendSustainPedal(value01: number, channel: 0 | 1 | "both" = "both"): void {
+  sendSustainPedal(value01: number, channel: 0 | 1 | "both" = "both", nativeDelayMs = 0): void {
     const midiVal = Math.max(0, Math.min(127, Math.round(value01 * 127)));
     const crossedGate = (midiVal >= 64) !== (this.lastPedalMidi >= 64);
     const significantChange =
@@ -1007,12 +1011,12 @@ class PianoAudioEngine {
     }
 
     if (this.cfg.nativeAudioActive) {
-      if (channel === 0 && significantChange) nativeAudioCc(0, 64, midiVal);
+      if (channel === 0 && significantChange) nativeAudioCc(0, 64, midiVal, nativeDelayMs);
       else if (channel === "both") {
-        nativeAudioCc(0, 64, midiVal);
-        nativeAudioCc(1, 64, midiVal);
+        nativeAudioCc(0, 64, midiVal, nativeDelayMs);
+        nativeAudioCc(1, 64, midiVal, 0);
       } else if (channel === 1) {
-        nativeAudioCc(1, 64, midiVal);
+        nativeAudioCc(1, 64, midiVal, 0);
       }
     }
     if (channel === 0 && !significantChange) return;
@@ -1126,6 +1130,7 @@ class PianoAudioEngine {
     const prevMeasures = this.cfg.measures;
     const prevBpm = this.cfg.bpm;
     const prevTs = this.cfg.timeSignature;
+    const prevWaitMode = this.cfg.waitMode;
     this.cfg = { ...this.cfg, ...partial };
     if (
       prevNotes !== this.cfg.notes ||
@@ -1138,7 +1143,18 @@ class PianoAudioEngine {
       this.rebuildEffectiveNotes();
       if (prevRhythm !== this.cfg.rhythmicVariation || prevArr !== this.cfg.arrangementMode) {
         this.scheduledIds.clear();
+        this.waitedNoteIds.clear();
+        this.unconsumedUserStrikes.clear();
         this.stopAllPianoVoices();
+      }
+    }
+    if (prevWaitMode !== this.cfg.waitMode) {
+      this.waitedNoteIds.clear();
+      this.unconsumedUserStrikes.clear();
+      if (!this.cfg.waitMode && this.waitPausedForTime !== null) {
+        this.waitPausedForTime = null;
+        this.expectedWaitPitches.clear();
+        this.clearWaitTriggerOutputs();
       }
     }
     this.syncOriginalAudioParams();
@@ -1658,6 +1674,10 @@ class PianoAudioEngine {
       }
 
       if (masterClock.getIsPlaying() && this.effectiveNotesCache.length > 0) {
+        if (this.cfg.waitMode) {
+          // Record a single fresh keystroke eligible for early-hit matching in Wait Mode
+          this.unconsumedUserStrikes.set(pitch, performance.now());
+        }
         this.loopRoundAttempted = true;
         const now = masterClock.getTime();
         const win = 0.16;
@@ -1834,8 +1854,10 @@ class PianoAudioEngine {
   private beginActivePlayback(): void {
     this.waitPausedForTime = null;
     this.expectedWaitPitches.clear();
+    this.unconsumedUserStrikes.clear();
     this.clearWaitTriggerOutputs();
     this.scheduledIds.clear();
+    this.waitedNoteIds.clear();
     this.scheduledReviewIds.clear();
     this.activeSongNoteOffs = [];
     this.lastScheduledTime = masterClock.getTime() - 0.01;
@@ -2021,6 +2043,7 @@ class PianoAudioEngine {
     masterClock.pause();
     this.waitPausedForTime = null;
     this.expectedWaitPitches.clear();
+    this.unconsumedUserStrikes.clear();
     this.clearWaitTriggerOutputs();
     this.pauseOriginalAudio();
     this.stopSchedulerLoop();
@@ -2033,11 +2056,13 @@ class PianoAudioEngine {
     this.clearCountIn();
     masterClock.seek(sec);
     this.scheduledIds.clear();
+    this.waitedNoteIds.clear();
     this.scheduledReviewIds.clear();
     this.lastScheduledTime = sec - 0.01;
     this.lastMetroStep = -1;
     this.waitPausedForTime = null;
     this.expectedWaitPitches.clear();
+    this.unconsumedUserStrikes.clear();
     this.clearWaitTriggerOutputs();
     this.stopAllPianoVoices();
     if (masterClock.getIsPlaying()) {
@@ -2080,7 +2105,9 @@ class PianoAudioEngine {
 
     if (nowSong < this.lastScheduledTime - 0.25) {
       this.scheduledIds.clear();
+      this.waitedNoteIds.clear();
       this.scheduledReviewIds.clear();
+      this.unconsumedUserStrikes.clear();
       this.lastScheduledTime = nowSong - 0.01;
       this.lastMetroStep = -1;
       this.stopAllPianoVoices();
@@ -2101,25 +2128,61 @@ class PianoAudioEngine {
       }
     }
 
-    // One-Hand or Two-Hand Wait Mode
+    // One-Hand or Two-Hand Wait Mode (edge-triggered via `unconsumedUserStrikes` & decoupled `waitedNoteIds`)
     if (this.cfg.waitMode && this.waitPausedForTime === null) {
-      const due = this.effectiveNotesCache.filter((n) => {
+      const waitFloor = this.lastScheduledTime - 0.02;
+      const due: NoteEvent[] = [];
+      for (let i = 0; i < this.effectiveNotesCache.length; i++) {
+        const n = this.effectiveNotesCache[i];
+        if (n.onset > nowSong + 0.025) break;
+        if (n.onset < waitFloor) continue;
+        if (this.waitedNoteIds.has(n.id)) continue;
+        if (n.onset < nowSong - 0.2) {
+          this.waitedNoteIds.add(n.id);
+          continue;
+        }
         const handEnabled = n.hand === "L" ? this.cfg.lhEnabled : this.cfg.rhEnabled;
         const matchesWaitTarget = this.cfg.waitHand === "both" || n.hand === this.cfg.waitHand;
-        return (
-          handEnabled &&
-          matchesWaitTarget &&
-          n.onset >= this.lastScheduledTime &&
-          n.onset <= nowSong + 0.025 &&
-          !this.scheduledIds.has(n.id)
-        );
-      });
+        if (handEnabled && matchesWaitTarget) {
+          due.push(n);
+        }
+      }
       if (due.length > 0) {
         const firstOnset = due[0].onset;
-        const chord = due.filter((n) => Math.abs(n.onset - firstOnset) <= 0.035);
-        const unmet = chord
-          .map((n) => this.mapPlayablePitch(n.pitch))
-          .filter((p): p is number => p !== null && !this.userPressedPitches.has(p));
+        // Tight 28ms chord clustering so fast 16th/32nd passages (e.g. Burgmüller L'Orage) never merge sequential notes
+        const chord = due.filter((n) => Math.abs(n.onset - firstOnset) <= 0.028);
+
+        // Expire stale early keystrokes (>160ms old) and consume matching fresh strikes 1-for-1
+        const nowPerf = performance.now();
+        const EARLY_HIT_WINDOW_MS = 160;
+        this.unconsumedUserStrikes.forEach((ts, p) => {
+          if (nowPerf - ts > EARLY_HIT_WINDOW_MS) {
+            this.unconsumedUserStrikes.delete(p);
+          }
+        });
+
+        const requiredPitches = new Set<number>();
+        for (const n of chord) {
+          const mapped = this.mapPlayablePitch(n.pitch);
+          if (mapped !== null) requiredPitches.add(mapped);
+        }
+        const unmet: number[] = [];
+        const preSatisfiedPitches = new Set<number>();
+        requiredPitches.forEach((p) => {
+          if (this.unconsumedUserStrikes.has(p)) {
+            // Consume this keystroke so holding the key can NEVER satisfy a repeated note of the same pitch
+            this.unconsumedUserStrikes.delete(p);
+            preSatisfiedPitches.add(p);
+          } else {
+            unmet.push(p);
+          }
+        });
+
+        chord.forEach((n) => {
+          this.waitedNoteIds.add(n.id);
+          this.scheduledIds.add(n.id);
+        });
+
         if (unmet.length > 0) {
           // When waiting on a single hand (RH or LH), still sound the accompaniment hand at this beat
           if (this.cfg.waitHand !== "both") {
@@ -2128,7 +2191,7 @@ class PianoAudioEngine {
               return (
                 handEnabled &&
                 n.hand !== this.cfg.waitHand &&
-                Math.abs(n.onset - firstOnset) <= 0.035 &&
+                Math.abs(n.onset - firstOnset) <= 0.028 &&
                 !this.scheduledIds.has(n.id)
               );
             });
@@ -2161,16 +2224,23 @@ class PianoAudioEngine {
           masterClock.seek(firstOnset);
           masterClock.pause();
           this.pauseOriginalAudio();
-          chord.forEach((n) => this.scheduledIds.add(n.id));
           return;
-        } else {
-          // User already held/pressed the waited chord before pause: if live audio/MIDI-Thru already
-          // sounded their keystroke, mark these waited notes scheduled so the playback track does not double-flam.
-          const userLiveSoundActive =
-            !this.isExternalPlaybackMuted() ||
-            (this.cfg.midiOutputMode === "playback" && this.cfg.midiOutputConnected && this.cfg.midiThruToOutput);
-          if (userLiveSoundActive) {
-            chord.forEach((n) => this.scheduledIds.add(n.id));
+        } else if (preSatisfiedPitches.size > 0) {
+          // User struck the exact chord just before pause: if external MIDI-Out is active without Thru,
+          // sound the early-hit chord cleanly on external MIDI-Out so Pianoteq stays audible.
+          const wantMidiOutNow = this.cfg.midiOutputMode === "playback" && this.cfg.midiOutputConnected;
+          if (wantMidiOutNow && !this.cfg.midiThruToOutput) {
+            for (const n of chord) {
+              const effPitch = Math.max(21, Math.min(108, n.pitch + this.cfg.transpose));
+              const outCh = n.hand === "L" ? 1 : 0;
+              const vel = this.computeScheduledVelocity(n);
+              midiOutputBridge.sendNoteOn(outCh, effPitch, vel);
+              this.activeMidiOutOffs.push({
+                channel: outCh,
+                pitch: effPitch,
+                offSongTime: Math.max(n.onset + 0.05 * speed, n.offset),
+              });
+            }
           }
         }
       }
@@ -2210,9 +2280,18 @@ class PianoAudioEngine {
 
     const metroWindowEnd = nowSong + 0.14 * speed;
     const spessaWindowEnd = nowSong + 0.006 * speed;
+    const nativeWindowEnd = nowSong + 0.045 * speed;
     const synthGain = this.cfg.crossfade;
     const wantMidiOut = this.cfg.midiOutputMode === "playback" && this.cfg.midiOutputConnected;
     const wantInternalSynth = synthGain > 0.01 && !this.isExternalPlaybackMuted();
+
+    // Compensate WebAudio output latency vs ultra-low-latency cpal (5.8ms) for scheduled playback notes
+    // so Native Audio aligns with the visual strike line & original audio (live keystrokes stay 0ms delay).
+    const webAudioOutMs = masterClock.getAudioLatencyBreakdown().outputMs;
+    const nativeSyncCompMs =
+      this.cfg.nativeAudioActive && webAudioOutMs > 8 && webAudioOutMs < 60
+        ? Math.max(0, Math.min(35, webAudioOutMs - 6))
+        : 0;
 
     // Sync continuous CC64 sustain pedal curve BEFORE releasing noteOffs so notes never cut prematurely
     if (
@@ -2232,7 +2311,7 @@ class PianoAudioEngine {
           hi = mid - 1;
         }
       }
-      this.sendSustainPedal(cc64, 0);
+      this.sendSustainPedal(cc64, 0, nativeSyncCompMs);
     }
 
     // Release finished channel-0 SpessaSynth / Native Rust notes in exact lockstep with masterClock
@@ -2240,9 +2319,11 @@ class PianoAudioEngine {
       let writeIdx = 0;
       for (let i = 0; i < this.activeSongNoteOffs.length; i++) {
         const entry = this.activeSongNoteOffs[i];
-        if (nowSong >= entry.offSongTime) {
-          if (this.cfg.nativeAudioActive) nativeAudioNoteOff(0, entry.pitch);
-          else this.spessa?.noteOff(0, entry.pitch, { time: 0 });
+        if (this.cfg.nativeAudioActive && entry.offSongTime <= nativeWindowEnd) {
+          const offDelayMs = Math.max(0, ((entry.offSongTime - nowSong) / speed) * 1000) + nativeSyncCompMs;
+          nativeAudioNoteOff(0, entry.pitch, offDelayMs);
+        } else if (!this.cfg.nativeAudioActive && nowSong >= entry.offSongTime) {
+          this.spessa?.noteOff(0, entry.pitch, { time: 0 });
         } else {
           this.activeSongNoteOffs[writeIdx++] = entry;
         }
@@ -2254,7 +2335,11 @@ class PianoAudioEngine {
       const notes = this.effectiveNotesCache;
       const playRefScore = this.cfg.reviewPlaybackMode !== "take";
       const useImmediateSpessa = Boolean(this.spessa && this.spessaReady);
-      const noteWindowEnd = useImmediateSpessa || wantMidiOut ? spessaWindowEnd : metroWindowEnd;
+      const noteWindowEnd = this.cfg.nativeAudioActive
+        ? nativeWindowEnd
+        : useImmediateSpessa || wantMidiOut
+        ? spessaWindowEnd
+        : metroWindowEnd;
       // Binary search to first note >= lastScheduledTime - 0.02 (O(log N) per 8ms tick)
       const searchFloor = this.lastScheduledTime - 0.02;
       let startIdx = 0;
@@ -2271,6 +2356,11 @@ class PianoAudioEngine {
         const n = notes[i];
         if (n.onset > noteWindowEnd) break;
         if (this.scheduledIds.has(n.id)) continue;
+        // In Wait Mode, NEVER auto-schedule notes belonging to the waited hand; prevents 140ms
+        // fallback lookaheads from stealing fast 16th notes and auto-playing the piece.
+        if (this.cfg.waitMode && (this.cfg.waitHand === "both" || n.hand === this.cfg.waitHand)) {
+          continue;
+        }
         // Guard against firing stale notes as a chord dump after OS/window sleep
         if (n.onset < nowSong - 0.18) {
           this.scheduledIds.add(n.id);
@@ -2296,7 +2386,15 @@ class PianoAudioEngine {
         }
         if (wantInternalSynth) {
           if (this.cfg.nativeAudioActive) {
-            nativeAudioNoteOn(0, effPitch, vel);
+            const onDelayMs = Math.max(0, ((n.onset - nowSong) / speed) * 1000) + nativeSyncCompMs;
+            // Cleanly retrigger if the same pitch already has a pending release
+            for (let j = this.activeSongNoteOffs.length - 1; j >= 0; j--) {
+              if (this.activeSongNoteOffs[j].pitch === effPitch) {
+                nativeAudioNoteOff(0, effPitch, Math.max(0, onDelayMs - 1));
+                this.activeSongNoteOffs.splice(j, 1);
+              }
+            }
+            nativeAudioNoteOn(0, effPitch, vel, onDelayMs);
             this.activeSongNoteOffs.push({
               pitch: effPitch,
               offSongTime: Math.max(n.onset + 0.05 * speed, n.offset),

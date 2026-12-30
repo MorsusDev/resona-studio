@@ -303,6 +303,7 @@ impl NativeMidiState {
                                 ch: 1,
                                 key: d1 as i32,
                                 vel: vel as i32,
+                                delay_ms: 0.0,
                             });
                         }
                         let _ = tx.send(NativeMidiEvent::NoteOn {
@@ -315,6 +316,7 @@ impl NativeMidiState {
                             audio_ref.send_cmd(SynthCmd::NoteOff {
                                 ch: 1,
                                 key: d1 as i32,
+                                delay_ms: 0.0,
                             });
                         }
                         let _ = tx.send(NativeMidiEvent::NoteOff { pitch: d1 });
@@ -324,6 +326,7 @@ impl NativeMidiState {
                                 ch: 1,
                                 cc: d1 as i32,
                                 val: d2 as i32,
+                                delay_ms: 0.0,
                             });
                         }
                         let _ = tx.send(NativeMidiEvent::Pedal {

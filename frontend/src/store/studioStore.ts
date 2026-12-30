@@ -2276,6 +2276,8 @@ export const useStudioStore = create<StudioState>((set, get) => {
     reEngraveCurrent: async (opts) => {
       const st = get();
       if (!st.currentSong) return;
+      const prevDur = st.currentSong.duration_sec;
+      const prevTime = masterClock.getTime();
       const effTranspose = opts.transpose !== undefined ? opts.transpose : st.transpose;
       set({ busyMessage: "Engraving score..." });
       try {
@@ -2284,7 +2286,24 @@ export const useStudioStore = create<StudioState>((set, get) => {
           transpose: effTranspose,
           preserve_manual_hands: true,
         });
-        set({ currentSong: updated, transpose: effTranspose, busyMessage: null });
+        masterClock.setDuration(updated.duration_sec);
+        let nextLoopStart = st.loopStart;
+        let nextLoopEnd = st.loopEnd;
+        if (!updated.has_audio && prevDur > 0.1 && Math.abs(updated.duration_sec - prevDur) > 0.05) {
+          const ratio = updated.duration_sec / prevDur;
+          nextLoopStart = Math.max(0, Math.min(updated.duration_sec, st.loopStart * ratio));
+          nextLoopEnd = Math.max(nextLoopStart + 0.5, Math.min(updated.duration_sec, st.loopEnd * ratio));
+          const nextTime = Math.max(0, Math.min(updated.duration_sec, prevTime * ratio));
+          masterClock.setLoop(st.loopEnabled, nextLoopStart, nextLoopEnd);
+          pianoEngine.seekTransport(nextTime);
+        }
+        set({
+          currentSong: updated,
+          transpose: effTranspose,
+          loopStart: nextLoopStart,
+          loopEnd: nextLoopEnd,
+          busyMessage: null,
+        });
         await get().refreshSongs();
         syncEngineFromState(get());
       } catch (err) {

@@ -17,12 +17,75 @@ use serde::Serialize;
 #[allow(dead_code)]
 #[derive(Clone, Debug)]
 pub enum SynthCmd {
+    NoteOn { ch: i32, key: i32, vel: i32, delay_ms: f32 },
+    NoteOff { ch: i32, key: i32, delay_ms: f32 },
+    Cc { ch: i32, cc: i32, val: i32, delay_ms: f32 },
+    Program { ch: i32, program: i32 },
+    AllNotesOff,
+    MasterGain(f32),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ImmediateSynthEvent {
     NoteOn { ch: i32, key: i32, vel: i32 },
     NoteOff { ch: i32, key: i32 },
     Cc { ch: i32, cc: i32, val: i32 },
     Program { ch: i32, program: i32 },
-    AllNotesOff,
-    MasterGain(f32),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ScheduledEvent {
+    frames_remaining: usize,
+    seq: u64,
+    event: ImmediateSynthEvent,
+}
+
+#[derive(Default)]
+struct SampleScheduler {
+    queue: Vec<ScheduledEvent>,
+    next_seq: u64,
+}
+
+impl SampleScheduler {
+    fn delay_ms_to_frames(delay_ms: f32, sample_rate: u32) -> usize {
+        if !delay_ms.is_finite() || delay_ms <= 0.0 {
+            return 0;
+        }
+        let clamped = delay_ms.min(2000.0);
+        ((clamped / 1000.0) * (sample_rate.max(8000) as f32)).round() as usize
+    }
+
+    fn enqueue(&mut self, frames_remaining: usize, event: ImmediateSynthEvent) {
+        let seq = self.next_seq;
+        self.next_seq = self.next_seq.wrapping_add(1);
+        self.queue.push(ScheduledEvent {
+            frames_remaining,
+            seq,
+            event,
+        });
+    }
+
+    fn clear(&mut self) {
+        self.queue.clear();
+    }
+
+    /// Pop all events due within `[0, block_frames)` in chronological `(offset, seq)` order,
+    /// and decrement remaining future events by `block_frames`.
+    fn take_due_for_block(&mut self, block_frames: usize) -> Vec<ScheduledEvent> {
+        let mut due = Vec::new();
+        let mut future = Vec::with_capacity(self.queue.len());
+        for mut item in self.queue.drain(..) {
+            if item.frames_remaining < block_frames {
+                due.push(item);
+            } else {
+                item.frames_remaining -= block_frames;
+                future.push(item);
+            }
+        }
+        self.queue = future;
+        due.sort_by_key(|e| (e.frames_remaining, e.seq));
+        due
+    }
 }
 
 #[derive(Clone, Serialize)]
@@ -192,7 +255,7 @@ impl NativeAudioState {
                 }
             };
 
-            let synth_state = Arc::new(Mutex::new((synth, 1.0f32)));
+            let synth_state = Arc::new(Mutex::new((synth, 1.0f32, SampleScheduler::default())));
             let cmd_rx = Arc::new(Mutex::new(cmd_rx));
 
             let build_stream = |cfg: &StreamConfig| -> Result<Stream, cpal::BuildStreamError> {
@@ -205,7 +268,7 @@ impl NativeAudioState {
                     SampleFormat::F32 => device.build_output_stream(
                         cfg,
                         move |data: &mut [f32], _| {
-                            render_block_f32(data, channels, &ss, &rx);
+                            render_block_f32(data, channels, sample_rate, &ss, &rx);
                         },
                         err_fn,
                         None,
@@ -215,7 +278,7 @@ impl NativeAudioState {
                         move |data: &mut [i16], _| {
                             let frames = data.len() / channels;
                             let mut tmp = vec![0.0f32; frames * channels];
-                            render_block_f32(&mut tmp, channels, &ss, &rx);
+                            render_block_f32(&mut tmp, channels, sample_rate, &ss, &rx);
                             for (o, s) in data.iter_mut().zip(tmp.iter()) {
                                 *o = (s.clamp(-1.0, 1.0) * 32767.0) as i16;
                             }
@@ -226,7 +289,7 @@ impl NativeAudioState {
                     _ => device.build_output_stream(
                         cfg,
                         move |data: &mut [f32], _| {
-                            render_block_f32(data, channels, &ss, &rx);
+                            render_block_f32(data, channels, sample_rate, &ss, &rx);
                         },
                         err_fn,
                         None,
@@ -289,10 +352,20 @@ impl NativeAudioState {
     }
 }
 
+fn apply_immediate_event(synth: &mut Synthesizer, event: ImmediateSynthEvent) {
+    match event {
+        ImmediateSynthEvent::NoteOn { ch, key, vel } => synth.note_on(ch, key, vel),
+        ImmediateSynthEvent::NoteOff { ch, key } => synth.note_off(ch, key),
+        ImmediateSynthEvent::Cc { ch, cc, val } => synth.process_midi_message(ch, 0xB0, cc, val),
+        ImmediateSynthEvent::Program { ch, program } => synth.process_midi_message(ch, 0xC0, program, 0),
+    }
+}
+
 fn render_block_f32(
     data: &mut [f32],
     channels: usize,
-    synth_state: &Arc<Mutex<(Synthesizer, f32)>>,
+    sample_rate: u32,
+    synth_state: &Arc<Mutex<(Synthesizer, f32, SampleScheduler)>>,
     cmd_rx: &Arc<Mutex<mpsc::Receiver<SynthCmd>>>,
 ) {
     let frames = data.len() / channels.max(1);
@@ -305,23 +378,54 @@ fn render_block_f32(
         return;
     };
 
+    let (ref mut synth, ref mut gain_ref, ref mut scheduler) = *guard;
+
     if let Ok(rx) = cmd_rx.try_lock() {
         while let Ok(cmd) = rx.try_recv() {
             match cmd {
-                SynthCmd::NoteOn { ch, key, vel } => guard.0.note_on(ch, key, vel),
-                SynthCmd::NoteOff { ch, key } => guard.0.note_off(ch, key),
-                SynthCmd::Cc { ch, cc, val } => guard.0.process_midi_message(ch, 0xB0, cc, val),
-                SynthCmd::Program { ch, program } => guard.0.process_midi_message(ch, 0xC0, program, 0),
-                SynthCmd::AllNotesOff => guard.0.note_off_all(false),
-                SynthCmd::MasterGain(g) => guard.1 = g.clamp(0.0, 2.0),
+                SynthCmd::NoteOn { ch, key, vel, delay_ms } => {
+                    let offset = SampleScheduler::delay_ms_to_frames(delay_ms, sample_rate);
+                    scheduler.enqueue(offset, ImmediateSynthEvent::NoteOn { ch, key, vel });
+                }
+                SynthCmd::NoteOff { ch, key, delay_ms } => {
+                    let offset = SampleScheduler::delay_ms_to_frames(delay_ms, sample_rate);
+                    scheduler.enqueue(offset, ImmediateSynthEvent::NoteOff { ch, key });
+                }
+                SynthCmd::Cc { ch, cc, val, delay_ms } => {
+                    let offset = SampleScheduler::delay_ms_to_frames(delay_ms, sample_rate);
+                    scheduler.enqueue(offset, ImmediateSynthEvent::Cc { ch, cc, val });
+                }
+                SynthCmd::Program { ch, program } => {
+                    scheduler.enqueue(0, ImmediateSynthEvent::Program { ch, program });
+                }
+                SynthCmd::AllNotesOff => {
+                    scheduler.clear();
+                    synth.note_off_all(false);
+                }
+                SynthCmd::MasterGain(g) => *gain_ref = g.clamp(0.0, 2.0),
             }
         }
     }
 
+    let due_events = scheduler.take_due_for_block(frames);
     let mut left = vec![0.0f32; frames];
     let mut right = vec![0.0f32; frames];
-    guard.0.render(&mut left, &mut right);
-    let gain = guard.1;
+
+    // Slice-render the block so scheduled playback notes fire at exact sample offsets
+    // while live MIDI keystrokes (delay_ms = 0) still trigger immediately at sample 0.
+    let mut cursor = 0usize;
+    for item in due_events {
+        let target = item.frames_remaining.min(frames);
+        if target > cursor {
+            synth.render(&mut left[cursor..target], &mut right[cursor..target]);
+            cursor = target;
+        }
+        apply_immediate_event(synth, item.event);
+    }
+    if cursor < frames {
+        synth.render(&mut left[cursor..frames], &mut right[cursor..frames]);
+    }
+    let gain = *gain_ref;
 
     for i in 0..frames {
         let l = (left[i] * gain).tanh();
@@ -372,4 +476,86 @@ fn resolve_sf2_path(explicit: Option<&str>) -> Option<PathBuf> {
         return Some(fallback.to_path_buf());
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sample_scheduler_partitions_across_blocks_and_clears_on_all_notes_off() {
+        let sr = 48_000u32;
+        assert_eq!(SampleScheduler::delay_ms_to_frames(0.0, sr), 0);
+        assert_eq!(SampleScheduler::delay_ms_to_frames(-5.0, sr), 0);
+        assert_eq!(SampleScheduler::delay_ms_to_frames(10.0, sr), 480);
+
+        let mut sched = SampleScheduler::default();
+        sched.enqueue(
+            300,
+            ImmediateSynthEvent::NoteOn {
+                ch: 0,
+                key: 64,
+                vel: 90,
+            },
+        );
+        sched.enqueue(
+            120,
+            ImmediateSynthEvent::NoteOn {
+                ch: 0,
+                key: 60,
+                vel: 100,
+            },
+        );
+        sched.enqueue(
+            0,
+            ImmediateSynthEvent::NoteOn {
+                ch: 1,
+                key: 72,
+                vel: 110,
+            },
+        );
+
+        // First 256-frame block fires immediate live note (offset 0) and scheduled note (offset 120)
+        let block1 = sched.take_due_for_block(256);
+        assert_eq!(block1.len(), 2);
+        assert_eq!(block1[0].frames_remaining, 0);
+        assert_eq!(
+            block1[0].event,
+            ImmediateSynthEvent::NoteOn {
+                ch: 1,
+                key: 72,
+                vel: 110
+            }
+        );
+        assert_eq!(block1[1].frames_remaining, 120);
+        assert_eq!(
+            block1[1].event,
+            ImmediateSynthEvent::NoteOn {
+                ch: 0,
+                key: 60,
+                vel: 100
+            }
+        );
+
+        // Second 256-frame block fires the remaining note at exact offset 300 - 256 = 44
+        let block2 = sched.take_due_for_block(256);
+        assert_eq!(block2.len(), 1);
+        assert_eq!(block2[0].frames_remaining, 44);
+        assert_eq!(
+            block2[0].event,
+            ImmediateSynthEvent::NoteOn {
+                ch: 0,
+                key: 64,
+                vel: 90
+            }
+        );
+
+        // Clear (AllNotesOff) purges queued future events
+        sched.enqueue(
+            600,
+            ImmediateSynthEvent::NoteOff { ch: 0, key: 60 },
+        );
+        sched.clear();
+        assert!(sched.take_due_for_block(256).is_empty());
+    }
 }

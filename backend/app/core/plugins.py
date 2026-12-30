@@ -11,12 +11,14 @@ from __future__ import annotations
 import importlib
 import importlib.util
 import os
+import platform
 import shutil
 import subprocess
 import sys
 import tarfile
 import threading
 import urllib.request
+import zipfile
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -118,6 +120,91 @@ def has_homr_cli() -> bool:
     return find_working_homr_exe() is not None
 
 
+def find_ytdlp_js_runtimes() -> Dict[str, Dict[str, str]]:
+    """Locate available JS runtimes for yt-dlp YouTube challenge solving (Deno -> Node -> QuickJS -> Bun)."""
+    runtimes: Dict[str, Dict[str, str]] = {}
+
+    deno_name = "deno.exe" if sys.platform == "win32" else "deno"
+    local_deno = DATA_DIR / "bin" / deno_name
+    if local_deno.exists():
+        runtimes["deno"] = {"path": str(local_deno)}
+    else:
+        sys_deno = shutil.which("deno")
+        if sys_deno:
+            runtimes["deno"] = {"path": sys_deno}
+
+    sys_node = shutil.which("node")
+    if sys_node:
+        runtimes["node"] = {"path": sys_node}
+
+    for qjs_bin in ("qjs", "quickjs"):
+        found_qjs = shutil.which(qjs_bin)
+        if found_qjs:
+            runtimes["quickjs"] = {"path": found_qjs}
+            break
+
+    sys_bun = shutil.which("bun")
+    if sys_bun:
+        runtimes["bun"] = {"path": sys_bun}
+
+    return runtimes
+
+
+def _deno_download_url() -> Optional[str]:
+    mach = platform.machine().lower()
+    is_arm64 = mach in ("arm64", "aarch64")
+    if sys.platform == "win32":
+        target = "aarch64-pc-windows-msvc" if is_arm64 else "x86_64-pc-windows-msvc"
+    elif sys.platform == "darwin":
+        target = "aarch64-apple-darwin" if is_arm64 else "x86_64-apple-darwin"
+    elif sys.platform.startswith("linux"):
+        target = "aarch64-unknown-linux-gnu" if is_arm64 else "x86_64-unknown-linux-gnu"
+    else:
+        return None
+    return f"https://github.com/denoland/deno/releases/latest/download/deno-{target}.zip"
+
+
+def ensure_deno_runtime_for_ytdlp(on_msg: Any = None) -> Optional[Path]:
+    """Reuse an existing JS runtime if present, else download standalone `deno` into `~/.resona-studio/bin/`."""
+    existing = find_ytdlp_js_runtimes()
+    if existing:
+        first_path = next(iter(existing.values())).get("path")
+        return Path(first_path) if first_path else None
+
+    dl_url = _deno_download_url()
+    if not dl_url:
+        return None
+
+    bin_dir = DATA_DIR / "bin"
+    bin_dir.mkdir(parents=True, exist_ok=True)
+    deno_name = "deno.exe" if sys.platform == "win32" else "deno"
+    dest = bin_dir / deno_name
+    zip_tmp = bin_dir / "deno.zip.part"
+
+    ok, _msg = _download_file_atomic([dl_url], zip_tmp, "Deno JS runtime for YouTube", on_msg)
+    if not ok:
+        return None
+
+    try:
+        if on_msg:
+            on_msg("Extracting Deno JS runtime...")
+        with zipfile.ZipFile(zip_tmp, "r") as zf:
+            member = next((n for n in zf.namelist() if Path(n).name.lower() == deno_name), None)
+            if not member:
+                return None
+            part_bin = bin_dir / f".{deno_name}.tmp"
+            with zf.open(member) as src, part_bin.open("wb") as out:
+                shutil.copyfileobj(src, out, length=1024 * 1024)
+            if sys.platform != "win32":
+                os.chmod(part_bin, 0o755)
+            part_bin.replace(dest)
+        return dest if dest.exists() else None
+    except Exception:
+        return None
+    finally:
+        zip_tmp.unlink(missing_ok=True)
+
+
 def get_plugins_status() -> List[Dict[str, Any]]:
     """Return human-friendly status cards for all core and optional Resona Studio engines."""
     ensure_data_dirs()
@@ -128,6 +215,9 @@ def get_plugins_status() -> List[Dict[str, Any]]:
     has_pm2s_beat = (MODELS_DIR / "pm2s-beat.onnx").exists()
     has_beat_this = _has_module("beat_this")
     has_yt_dlp = _has_module("yt_dlp")
+    has_yt_dlp_ejs = _has_module("yt_dlp_ejs")
+    js_runtimes = find_ytdlp_js_runtimes()
+    has_js_runtime = bool(js_runtimes)
     has_audio_sep = _has_module("audio_separator") and _has_module("audioread")
     has_pypdfium2 = _has_module("pypdfium2")
     has_homr = has_homr_cli()
@@ -223,12 +313,20 @@ def get_plugins_status() -> List[Dict[str, Any]]:
             "category": "Input",
             "description": "Paste a YouTube or SoundCloud link to fetch audio and transcribe it in one click.",
             "status": "ready" if (has_yt_dlp and ffmpeg_exe) else ("needs_ffmpeg" if has_yt_dlp else "not_installed"),
-            "size_label": "~40 MB",
-            "can_install": not (has_yt_dlp and ffmpeg_exe),
+            "size_label": "~45 MB",
+            "can_install": not (has_yt_dlp and ffmpeg_exe and has_yt_dlp_ejs and has_js_runtime),
             "detail": (
-                "yt-dlp + FFmpeg ready"
-                if (has_yt_dlp and ffmpeg_exe)
-                else ("yt-dlp installed, but FFmpeg is missing — click Install to bundle FFmpeg automatically" if has_yt_dlp else "Install yt-dlp + bundled FFmpeg for 1-click link import")
+                f"yt-dlp + FFmpeg + {', '.join(js_runtimes.keys())} ready"
+                if (has_yt_dlp and ffmpeg_exe and has_yt_dlp_ejs and has_js_runtime)
+                else (
+                    "yt-dlp + FFmpeg ready (click Install to add YouTube JS challenge solver for better reliability)"
+                    if (has_yt_dlp and ffmpeg_exe)
+                    else (
+                        "yt-dlp installed, but FFmpeg is missing - click Install to bundle FFmpeg automatically"
+                        if has_yt_dlp
+                        else "Install yt-dlp[default] + bundled FFmpeg & JS runtime for 1-click link import"
+                    )
+                )
             ),
             "help_url": "https://ffmpeg.org/download.html",
         },
@@ -657,7 +755,17 @@ def start_plugin_install(plugin_id: str) -> Dict[str, Any]:
             elif plugin_id == "beat_this":
                 ok, msg = _install_packages(["https://github.com/CPJKU/beat_this/archive/refs/heads/main.zip"])
             elif plugin_id == "url_import":
-                ok, msg = _install_packages(["yt-dlp", "imageio-ffmpeg"])
+                _set_msg("Installing yt-dlp[default] & bundled FFmpeg...")
+                ok, msg = _install_packages(["yt-dlp[default]", "imageio-ffmpeg"], extra_args=["--upgrade"])
+                if not ok:
+                    ok, msg = _install_packages(["yt-dlp", "imageio-ffmpeg"], extra_args=["--upgrade"])
+                if ok:
+                    ensure_ffmpeg_on_path()
+                    if not find_ytdlp_js_runtimes():
+                        ensure_deno_runtime_for_ytdlp(_set_msg)
+                    rt_names = list(find_ytdlp_js_runtimes().keys())
+                    rt_note = f" ({', '.join(rt_names)} JS solver ready)" if rt_names else ""
+                    msg = f"YouTube & Web Link Import ready{rt_note}."
             elif plugin_id == "stem_separator":
                 ok, msg = _install_packages(["audio-separator", "audioread", "imageio-ffmpeg"])
             elif plugin_id == "omr_scanner":

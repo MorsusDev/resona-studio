@@ -223,16 +223,30 @@ export async function stopNativeAudio(): Promise<void> {
   }
 }
 
-export function nativeAudioNoteOn(channel: number, pitch: number, velocity: number): void {
-  fireAndForgetInvoke("native_audio_note_on", { channel, pitch, velocity });
+export function nativeAudioNoteOn(channel: number, pitch: number, velocity: number, delayMs = 0): void {
+  fireAndForgetInvoke("native_audio_note_on", {
+    channel,
+    pitch,
+    velocity,
+    ...(delayMs > 0 ? { delayMs } : {}),
+  });
 }
 
-export function nativeAudioNoteOff(channel: number, pitch: number): void {
-  fireAndForgetInvoke("native_audio_note_off", { channel, pitch });
+export function nativeAudioNoteOff(channel: number, pitch: number, delayMs = 0): void {
+  fireAndForgetInvoke("native_audio_note_off", {
+    channel,
+    pitch,
+    ...(delayMs > 0 ? { delayMs } : {}),
+  });
 }
 
-export function nativeAudioCc(channel: number, cc: number, value: number): void {
-  fireAndForgetInvoke("native_audio_cc", { channel, cc, value });
+export function nativeAudioCc(channel: number, cc: number, value: number, delayMs = 0): void {
+  fireAndForgetInvoke("native_audio_cc", {
+    channel,
+    cc,
+    value,
+    ...(delayMs > 0 ? { delayMs } : {}),
+  });
 }
 
 export function nativeAudioAllNotesOff(): void {

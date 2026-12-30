@@ -216,6 +216,19 @@ export interface CompanionStatus {
   overlay_url: string;
   tablet_count: number;
   overlay_count: number;
+  error?: string | null;
+}
+
+export interface CompanionSongData {
+  id: string;
+  title: string;
+  bpm: number;
+  key_signature: string;
+  time_signature: string;
+  duration_sec: number;
+  measures: MeasureMeta[];
+  beat_grid?: BeatGrid | null;
+  musicxml: string;
 }
 
 export interface SongSummary {
@@ -393,6 +406,10 @@ export const api = {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ pin }),
+    }),
+  getCompanionSong: (id: string, pin: string) =>
+    jsonFetch<CompanionSongData>(`/api/companion/song/${encodeURIComponent(id)}`, {
+      headers: pin ? { "X-Companion-Pin": pin } : undefined,
     }),
   installStarterPack: () =>
     jsonFetch<{ added_count: number; added: Array<{ id: string; title: string }> }>("/api/songs/starter-pack", {

@@ -13,6 +13,7 @@ from app.core import db
 from app.core.config import SCORES_DIR
 from app.features.engrave.beat_tracker import build_tapped_beat_grid, detect_rubato_beat_grid
 from app.features.engrave.cleanup import detect_wrong_notes_in_measures
+from app.features.engrave.musicxml_importer import update_musicxml_tempo
 from app.features.engrave.service import ENGRAVER_VERSION, engrave_piano_score, transpose_key_name
 from app.features.library.starter_pack import install_starter_repertoire
 from app.features.practice.dtw_review import compare_take_against_reference
@@ -298,6 +299,94 @@ def update_song_notes(song_id: str, payload: UpdateNotesRequest) -> Dict[str, An
     return song
 
 
+def _rescale_song_timing_for_bpm(song: Dict[str, Any], old_bpm: float, new_bpm: float) -> None:
+    """Rescale timestamps proportionally when changing BPM on a non-audio score (OMR/MusicXML/MIDI/blank)."""
+    if old_bpm <= 0 or new_bpm <= 0:
+        return
+    scale = float(old_bpm) / float(new_bpm)
+    if abs(scale - 1.0) < 1e-4:
+        return
+
+    for n in song.get("notes") or []:
+        onset = round(max(0.0, float(n["onset"]) * scale), 4)
+        offset = round(max(onset + 0.04, float(n["offset"]) * scale), 4)
+        n["onset"] = onset
+        n["offset"] = offset
+
+    for p in song.get("pedals") or []:
+        if "time" in p:
+            p["time"] = round(max(0.0, float(p["time"]) * scale), 3)
+
+    for bm in song.get("bookmarks") or []:
+        if "time_sec" in bm:
+            bm["time_sec"] = round(max(0.0, float(bm["time_sec"]) * scale), 3)
+
+    bpm_ratio = float(new_bpm) / float(old_bpm)
+    for m in song.get("measures") or []:
+        m_start = round(max(0.0, float(m["start_sec"]) * scale), 4)
+        m_end = round(max(m_start + 0.08, float(m["end_sec"]) * scale), 4)
+        m["start_sec"] = m_start
+        m["end_sec"] = m_end
+        if m.get("bpm") is not None:
+            m["bpm"] = round(max(20.0, min(280.0, float(m["bpm"]) * bpm_ratio)), 2)
+
+    bg = song.get("beat_grid")
+    if isinstance(bg, dict) and bg:
+        if isinstance(bg.get("beats"), list):
+            bg["beats"] = [round(float(t) * scale, 4) for t in bg["beats"]]
+        if isinstance(bg.get("downbeats"), list):
+            bg["downbeats"] = [round(float(t) * scale, 4) for t in bg["downbeats"]]
+        if isinstance(bg.get("measures"), list):
+            for bm in bg["measures"]:
+                bm["start_sec"] = round(max(0.0, float(bm["start_sec"]) * scale), 4)
+                bm["end_sec"] = round(max(bm["start_sec"] + 0.08, float(bm["end_sec"]) * scale), 4)
+                if bm.get("bpm") is not None:
+                    bm["bpm"] = round(max(20.0, min(280.0, float(bm["bpm"]) * bpm_ratio)), 2)
+        if bg.get("median_bpm") is not None:
+            bg["median_bpm"] = round(float(new_bpm), 1)
+
+    max_note_end = max((float(n["offset"]) for n in (song.get("notes") or [])), default=0.0)
+    max_meas_end = max((float(m["end_sec"]) for m in (song.get("measures") or [])), default=0.0)
+    base_end = max(max_note_end, max_meas_end, float(song.get("duration_sec") or 4.0) * scale)
+    song["duration_sec"] = round(max(1.0, base_end + 0.4), 3)
+
+
+def _is_lossless_tempo_only_change(song: Dict[str, Any], payload: ReEngraveRequest, settings: Dict[str, Any]) -> bool:
+    """True when changing ONLY BPM/title on an imported MusicXML/OMR score without layout overrides."""
+    source = str(settings.get("source") or "")
+    if source not in ("musicxml_import", "omr_scan"):
+        return False
+    if bool(song.get("has_audio")):
+        return False
+    if payload.bpm is None or payload.bpm <= 20:
+        return False
+    if int(payload.transpose or 0) != int(settings.get("transpose", 0) or 0):
+        return False
+    if payload.rubato_beat_track != bool(settings.get("rubato_beat_track", False)):
+        return False
+    if payload.time_signature != (song.get("time_signature") or "4/4"):
+        return False
+    if (
+        payload.key_signature
+        and payload.key_signature.lower() != "auto"
+        and payload.key_signature.strip().lower() != str(song.get("key_signature", "")).strip().lower()
+    ):
+        return False
+    if int(payload.quantize_grid) != int(settings.get("quantize_grid", 4)):
+        return False
+    if int(payload.split_point) != int(settings.get("split_point", 60)):
+        return False
+    if str(payload.staff1_clef or "G") != str(settings.get("staff1_clef", "G") or "G"):
+        return False
+    if str(payload.staff2_clef or "auto") != str(settings.get("staff2_clef", "auto") or "auto"):
+        return False
+    if bool(payload.measure_clefs) != bool(settings.get("measure_clefs") or []):
+        return False
+    if bool(payload.measure_split_points) != bool(settings.get("measure_split_points") or []):
+        return False
+    return True
+
+
 @router.post("/{song_id}/engrave")
 def re_engrave_song(song_id: str, payload: ReEngraveRequest) -> Dict[str, Any]:
     song = db.get_song(song_id)
@@ -305,6 +394,39 @@ def re_engrave_song(song_id: str, payload: ReEngraveRequest) -> Dict[str, Any]:
         raise HTTPException(status_code=404, detail="Song not found")
 
     new_title = payload.title.strip() if payload.title else song["title"]
+    settings = dict(song.get("settings", {}))
+    old_bpm = float(song.get("bpm") or 120.0)
+    has_audio = bool(song.get("has_audio"))
+    requested_bpm = float(payload.bpm) if (payload.bpm is not None and payload.bpm > 20) else None
+    bpm_changed = requested_bpm is not None and abs(requested_bpm - old_bpm) >= 0.05
+
+    # Lossless fast path: updating BPM (or title) on a MusicXML / OMR import scales playback timings
+    # and patches `<metronome>` / `<sound tempo>` in place while keeping original beams, slurs & repeats intact.
+    if bpm_changed and requested_bpm is not None and _is_lossless_tempo_only_change(song, payload, settings):
+        _rescale_song_timing_for_bpm(song, old_bpm, requested_bpm)
+        patched_xml = update_musicxml_tempo(
+            song.get("musicxml", ""),
+            requested_bpm,
+            old_bpm=old_bpm,
+            new_title=new_title,
+        )
+        xml_path = Path(song["musicxml_path"]) if song.get("musicxml_path") else (SCORES_DIR / f"{song_id}.musicxml")
+        xml_path.write_text(patched_xml, encoding="utf-8")
+        song["title"] = new_title
+        song["bpm"] = round(requested_bpm, 1)
+        song["musicxml"] = patched_xml
+        song["musicxml_path"] = str(xml_path)
+        db.save_song(song)
+        song.pop("audio_path", None)
+        song.pop("piano_stem_path", None)
+        song.pop("musicxml_path", None)
+        return song
+
+    # On non-audio scores (OMR, MusicXML, MIDI, Blank), changing BPM also rescales playback note timings
+    # so slowing 120 -> 65 BPM actually slows playback instead of only re-bucketing fast notes.
+    if not has_audio and bpm_changed and requested_bpm is not None and not payload.rubato_beat_track:
+        _rescale_song_timing_for_bpm(song, old_bpm, requested_bpm)
+
     beat_grid = None
     if payload.rubato_beat_track:
         cached_bg = song.get("beat_grid")
@@ -319,7 +441,6 @@ def re_engrave_song(song_id: str, payload: ReEngraveRequest) -> Dict[str, Any]:
                 fallback_bpm=float(payload.bpm or song["bpm"]),
             )
 
-    settings = dict(song.get("settings", {}))
     prev_transpose = int(settings.get("transpose", 0) or 0)
     eff_transpose = max(-12, min(12, int(payload.transpose or 0)))
 
@@ -390,6 +511,11 @@ def re_engrave_song(song_id: str, payload: ReEngraveRequest) -> Dict[str, Any]:
     song["note_count"] = sum(1 for n in engraved.notes if not n.get("deactivated"))
     song["measures"] = engraved.measures
     song["beat_grid"] = engraved.beat_grid
+    if not has_audio:
+        max_note_end = max((float(n["offset"]) for n in engraved.notes), default=0.0)
+        max_meas_end = max((float(m["end_sec"]) for m in engraved.measures), default=0.0)
+        if max(max_note_end, max_meas_end) > 0:
+            song["duration_sec"] = round(max(max_note_end, max_meas_end) + 0.4, 3)
     song["settings"] = settings
     song["musicxml"] = engraved.musicxml
     song["musicxml_path"] = str(xml_path)

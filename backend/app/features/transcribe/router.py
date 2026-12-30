@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import importlib.util
+import re
 import shutil
 import subprocess
 import threading
@@ -18,7 +20,12 @@ import soundfile as sf
 from app.core import db
 from app.core.config import AUDIO_DIR, SCORES_DIR, ensure_data_dirs
 from app.core.engine import compute_waveform_peaks, get_transcriber
-from app.core.plugins import ffmpeg_friendly_message, resolve_ffmpeg_exe
+from app.core.plugins import (
+    ensure_ffmpeg_on_path,
+    ffmpeg_friendly_message,
+    find_ytdlp_js_runtimes,
+    resolve_ffmpeg_exe,
+)
 from app.features.engrave.beat_tracker import detect_rubato_beat_grid
 from app.features.engrave.musicxml_importer import import_musicxml_file
 from app.features.engrave.service import ENGRAVER_VERSION, engrave_piano_score
@@ -209,6 +216,7 @@ def _run_transcription_job(
     stem_model: str = "bs_roformer_sw",
 ) -> None:
     try:
+        ensure_ffmpeg_on_path()
         audio_path = _ensure_decodable_audio(audio_path, song_id, job_id)
         amt_audio_path = audio_path
         piano_stem_path: Optional[Path] = None
@@ -341,10 +349,12 @@ def _run_transcription_job(
 
 def _run_omr_scan_job(job_id: str, song_id: str, scan_path: Path, title: str) -> None:
     try:
+        skipped_pages: List[int] = []
         xml_text = scan_sheet_to_musicxml(
             scan_path,
             title=title,
             on_progress=lambda pct, msg: _set_job(job_id, status="transcribing", progress=pct, stage=msg),
+            skipped_pages_out=skipped_pages,
         )
         xml_path = SCORES_DIR / f"{song_id}.musicxml"
         xml_path.write_text(xml_text, encoding="utf-8")
@@ -382,11 +392,16 @@ def _run_omr_scan_job(job_id: str, song_id: str, scan_path: Path, title: str) ->
                 "musicxml_path": str(xml_path),
             }
         )
+        skip_suffix = (
+            f", skipped non-music page{'s' if len(skipped_pages) != 1 else ''} {', '.join(str(p) for p in skipped_pages)}"
+            if skipped_pages
+            else ""
+        )
         _set_job(
             job_id,
             status="done",
             progress=100,
-            stage=f"Scanned sheet music ({len(imported.notes)} notes, {len(imported.measures)} bars)",
+            stage=f"Scanned sheet music ({len(imported.notes)} notes, {len(imported.measures)} bars{skip_suffix})",
             song_id=song_id,
         )
     except Exception as exc:
@@ -645,6 +660,50 @@ async def start_transcription(
     return _jobs[job_id]
 
 
+_ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+
+
+def _strip_ansi(text: str) -> str:
+    return _ANSI_RE.sub("", text or "").strip()
+
+
+def _build_ytdlp_options(
+    out_template: str,
+    ffmpeg_exe: Optional[str],
+    *,
+    player_clients: Optional[List[str]] = None,
+) -> Dict[str, Any]:
+    """Build resilient yt-dlp options that avoid ffprobe dependency and enable local JS runtimes."""
+    opts: Dict[str, Any] = {
+        "format": "bestaudio[ext=m4a]/bestaudio[ext=webm]/bestaudio/best",
+        "outtmpl": out_template,
+        "noplaylist": True,
+        "quiet": True,
+        "no_warnings": True,
+        "retries": 2,
+        "fragment_retries": 2,
+    }
+    if ffmpeg_exe:
+        ff_path = Path(ffmpeg_exe)
+        opts["ffmpeg_location"] = str(ff_path.parent) if ff_path.name.lower() in ("ffmpeg", "ffmpeg.exe") else str(ff_path)
+
+    js_runtimes = find_ytdlp_js_runtimes()
+    if js_runtimes:
+        opts["js_runtimes"] = js_runtimes
+        if importlib.util.find_spec("yt_dlp_ejs") is None:
+            opts["remote_components"] = ["ejs:github"]
+
+    if player_clients:
+        opts["extractor_args"] = {"youtube": {"player_client": list(player_clients)}}
+
+    return opts
+
+
+def _is_youtube_url(url: str) -> bool:
+    low = (url or "").lower()
+    return "youtube.com/" in low or "youtu.be/" in low or "music.youtube.com/" in low
+
+
 def _run_url_import_job(job_id: str, song_id: str, req: UrlImportRequest) -> None:
     try:
         try:
@@ -659,7 +718,7 @@ def _run_url_import_job(job_id: str, song_id: str, req: UrlImportRequest) -> Non
             )
             return
 
-        ffmpeg_exe = resolve_ffmpeg_exe()
+        ffmpeg_exe = ensure_ffmpeg_on_path() or resolve_ffmpeg_exe()
         if not ffmpeg_exe:
             _set_job(
                 job_id,
@@ -670,37 +729,70 @@ def _run_url_import_job(job_id: str, song_id: str, req: UrlImportRequest) -> Non
             )
             return
 
+        url = req.url.strip()
         _set_job(job_id, status="queued", progress=8, stage="Fetching audio stream from link...")
         out_template = str(AUDIO_DIR / f"{song_id}.%(ext)s")
-        ydl_opts: Dict[str, Any] = {
-            "format": "bestaudio/best",
-            "outtmpl": out_template,
-            "noplaylist": True,
-            "quiet": True,
-            "no_warnings": True,
-            "ffmpeg_location": ffmpeg_exe,
-            "postprocessors": [
-                {
-                    "key": "FFmpegExtractAudio",
-                    "preferredcodec": "flac",
-                    "preferredquality": "0",
-                }
-            ],
-        }
-        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-            info = ydl.extract_info(req.url.strip(), download=True)
+
+        # Let yt-dlp download the best audio container directly (no FFmpegExtractAudio postprocessor,
+        # which otherwise requires `ffprobe` that imageio-ffmpeg does not ship). `_ensure_decodable_audio`
+        # inside `_run_transcription_job` then decodes it cleanly to lossless FLAC with pure `ffmpeg`.
+        info: Optional[Dict[str, Any]] = None
+        last_exc: Optional[Exception] = None
+        client_attempts: List[Optional[List[str]]] = [None]
+        if _is_youtube_url(url):
+            client_attempts.append(["android_vr", "tv", "web"])
+
+        for attempt_idx, clients in enumerate(client_attempts):
+            if attempt_idx > 0:
+                _set_job(
+                    job_id,
+                    status="queued",
+                    progress=10,
+                    stage="Retrying YouTube stream with fallback client...",
+                )
+            ydl_opts = _build_ytdlp_options(out_template, ffmpeg_exe, player_clients=clients)
+            try:
+                with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+                    info = ydl.extract_info(url, download=True)
+                last_exc = None
+                break
+            except Exception as exc:
+                last_exc = exc
+                err_low = _strip_ansi(str(exc)).lower()
+                # Only retry with alternate YouTube clients on extraction/challenge/403/format failures
+                retryable = any(
+                    tok in err_low
+                    for tok in (
+                        "403",
+                        "po token",
+                        "challenge",
+                        "js runtime",
+                        "format is not available",
+                        "unable to extract",
+                        "unable to fetch",
+                        "unable to download",
+                        "sign in",
+                    )
+                )
+                if not retryable:
+                    break
+
+        if last_exc is not None:
+            raise last_exc
 
         extracted_title = (
             req.title.strip()
             if (req.title and req.title.strip())
             else str((info or {}).get("title") or "Imported Piano Recording").strip()
         )
-        audio_path = AUDIO_DIR / f"{song_id}.flac"
-        if not audio_path.exists():
-            matches = sorted(AUDIO_DIR.glob(f"{song_id}.*"))
-            if not matches:
-                raise RuntimeError("Audio download finished but no audio file was created.")
-            audio_path = matches[0]
+        matches = sorted(
+            (p for p in AUDIO_DIR.glob(f"{song_id}.*") if not p.name.endswith(".part")),
+            key=lambda p: p.stat().st_size,
+            reverse=True,
+        )
+        if not matches:
+            raise RuntimeError("Audio download finished but no audio file was created.")
+        audio_path = matches[0]
 
         _run_transcription_job(
             job_id,
@@ -720,9 +812,15 @@ def _run_url_import_job(job_id: str, song_id: str, req: UrlImportRequest) -> Non
             stem_model=req.stem_model,
         )
     except Exception as exc:
-        msg = str(exc)
-        if "ffmpeg" in msg.lower() or "ffprobe" in msg.lower():
+        msg = _strip_ansi(str(exc))
+        low = msg.lower()
+        if "ffmpeg" in low or "ffprobe" in low:
             msg = ffmpeg_friendly_message()
+        elif any(tok in low for tok in ("po token", "js runtime", "challenge", "nsig", "requested format is not available")):
+            msg = (
+                f"{msg}. Open AI tab -> Local Add-Ons and click Install/Update on "
+                "'YouTube & Web Link Import' to refresh yt-dlp and its JS challenge solver."
+            )
         _set_job(job_id, status="error", progress=100, stage="Link import failed", error=msg)
 
 

@@ -44,6 +44,9 @@ importers:
       spessasynth_lib:
         specifier: ^4.4.13
         version: 4.4.13
+      uqr:
+        specifier: ^0.1.3
+        version: 0.1.3
       verovio:
         specifier: ^6.5.0
         version: 6.5.0
@@ -1021,9 +1024,9 @@ packages:
   spessasynth_lib@4.4.13:
     resolution: {integrity: sha512-8VYCqSBAsX10dq92P/RtaEgJgHkfpnYjz9M5AI/nWrYUotCEpDFj8rolKzGQ50eNmMOSoeCFs+FjsLNcIay1Tg==}
 
-  stb-vorbis@0.0.8:
-    resolution: {integrity: sha512-Ie2aMUt/su9FkfDefNy0Zmbx1U3/UO8MQU0vpdPfrymgGL4DaWXt17aT6KX7ZjrpLHicij4x+e3pTtGQEP3duw==}
-    engines: {node: '>=18'}
+  stb-vorbis@0.0.9:
+    resolution: {integrity: sha512-yCA/KSil2gg+acFDn+n+5q8GzNGM2eItdvDfpcmhy9Wa7qsm5w6Mpe/k1zI5FSYRucYMHFuCNvqwmqXQcAzMVQ==}
+    engines: {node: '>=20'}
 
   tailwindcss@4.3.5:
     resolution: {integrity: sha512-FcQk9BuffmEHJP2G0XmB2SplU1aLTI7j07Kunk+U74Ny+XiWOtzXz9aujFZ/avntw1e2cOv/3PkgzflQ7gX2vQ==}
@@ -1050,6 +1053,9 @@ packages:
     hasBin: true
     peerDependencies:
       browserslist: '>= 4.21.0'
+
+  uqr@0.1.3:
+    resolution: {integrity: sha512-0rjE8iEJe4YmT9TOhwsZtqCMRLc5DXZUI2UEYUUg63ikBkqqE5EYWaI0etFe/5KUcmcYwLih2RND1kq+hrUJXA==}
 
   use-sync-external-store@1.7.0:
     resolution: {integrity: sha512-6L+EeigHMQhdaIPNIFUKwfWJSwWFQ8gJbJ2DLOs5sDIegTwR9fRxvnM3uciHKjIZhFz+KAv2emhWMRvDmMcY8A==}
@@ -1881,13 +1887,13 @@ snapshots:
   spessasynth_core@4.4.16:
     dependencies:
       fflate: 0.8.3
-      stb-vorbis: 0.0.8
+      stb-vorbis: 0.0.9
 
   spessasynth_lib@4.4.13:
     dependencies:
       spessasynth_core: 4.4.16
 
-  stb-vorbis@0.0.8: {}
+  stb-vorbis@0.0.9: {}
 
   tailwindcss@4.3.5: {}
 
@@ -1907,6 +1913,8 @@ snapshots:
       browserslist: 4.30.0
       escalade: 3.2.0
       picocolors: 1.1.1
+
+  uqr@0.1.3: {}
 
   use-sync-external-store@1.7.0(react@19.3.1):
     dependencies:

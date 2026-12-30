@@ -1850,4 +1850,366 @@ def test_omr_installer_uses_isolated_uv_tool_with_cpu_extra(tmp_path: Path, monk
     assert env["UV_TOOL_BIN_DIR"] == str(tmp_path / "bin")
 
 
+def test_issue7_omr_skips_cover_page_and_recovers_pdf_tempo(tmp_path: Path, monkeypatch) -> None:
+    """Issue #7 regression: multi-page PDF with cover page ('No staffs found on any page') must skip cover & inject PDF tempo."""
+    import types
+    import xml.etree.ElementTree as ET
+    from app.features.transcribe import omr_scanner
+
+    page1 = tmp_path / "page_001.png"
+    page2 = tmp_path / "page_002.png"
+    page1.write_bytes(b"cover")
+    page2.write_bytes(b"music")
+    fake_pdf = tmp_path / "musicnotes_score.pdf"
+    fake_pdf.write_bytes(b"%PDF-1.4")
+
+    music_xml = """<?xml version="1.0" encoding="UTF-8"?>
+<score-partwise version="3.1">
+  <part-list><score-part id="P1"><part-name>Piano</part-name></score-part></part-list>
+  <part id="P1">
+    <measure number="1">
+      <attributes>
+        <divisions>4</divisions>
+        <time><beats>4</beats><beat-type>4</beat-type></time>
+        <staves>2</staves>
+        <clef number="1"><sign>G</sign><line>2</line></clef>
+        <clef number="2"><sign>F</sign><line>4</line></clef>
+      </attributes>
+      <note><pitch><step>C</step><octave>5</octave></pitch><duration>4</duration><type>quarter</type><staff>1</staff></note>
+      <note><pitch><step>E</step><octave>5</octave></pitch><duration>4</duration><type>quarter</type><staff>1</staff></note>
+      <note><pitch><step>G</step><octave>5</octave></pitch><duration>8</duration><type>half</type><staff>1</staff></note>
+    </measure>
+  </part>
+</score-partwise>"""
+
+    monkeypatch.setattr(omr_scanner, "resolve_homr_command", lambda: ["fake-homr"])
+    monkeypatch.setattr(omr_scanner, "rasterize_pdf_to_images", lambda _p, _d, dpi=300: [page1, page2])
+    monkeypatch.setattr(
+        omr_scanner,
+        "extract_pdf_page_texts",
+        lambda _p, max_pages=24: ["Cover Title\nMusicnotes", "Adagio\n\u2669 = 65\nPiano"],
+    )
+
+    def fake_run(cmd, **kwargs):
+        img = Path(cmd[-1])
+        if img.name == "page_001.png":
+            return types.SimpleNamespace(returncode=1, stdout="", stderr="Exception: No staffs found on any page")
+        img.with_suffix(".musicxml").write_text(music_xml, encoding="utf-8")
+        return types.SimpleNamespace(returncode=0, stdout="ok", stderr="")
+
+    monkeypatch.setattr(omr_scanner.subprocess, "run", fake_run)
+
+    skipped: list[int] = []
+    out_xml = omr_scanner.scan_sheet_to_musicxml(fake_pdf, title="Cover Test", skipped_pages_out=skipped)
+    assert skipped == [1]
+    root = ET.fromstring(out_xml)
+    sound_el = root.find(".//sound")
+    metro_pm = root.findtext(".//metronome/per-minute")
+    assert sound_el is not None and float(sound_el.attrib["tempo"]) == 65.0
+    assert metro_pm == "65"
+
+    # Also verify Musicnotes private-use glyph / bare `= 65` text patterns
+    assert omr_scanner.extract_tempo_from_pdf_text("Slowly\n\ue1d5 = 65\n") == 65.0
+    assert omr_scanner.extract_tempo_from_pdf_text("Moderato = 72\n") == 72.0
+    assert omr_scanner.extract_tempo_from_pdf_text("Tempo: 84 bpm") == 84.0
+
+
+def test_issue6_musicxml_default_tempo_consistency_no_110_vs_120_split(tmp_path: Path) -> None:
+    """Issue #6.6 regression: MusicXML without tempo marking must display & play at the exact same tempo (120 BPM)."""
+    from app.features.engrave.musicxml_importer import import_musicxml_file
+
+    no_tempo_xml = """<?xml version="1.0" encoding="UTF-8"?>
+<score-partwise version="3.1">
+  <part-list><score-part id="P1"><part-name>Piano</part-name></score-part></part-list>
+  <part id="P1">
+    <measure number="1">
+      <attributes>
+        <divisions>4</divisions>
+        <time><beats>4</beats><beat-type>4</beat-type></time>
+        <clef number="1"><sign>G</sign><line>2</line></clef>
+      </attributes>
+      <note><pitch><step>C</step><octave>4</octave></pitch><duration>4</duration><type>quarter</type><staff>1</staff></note>
+      <note><pitch><step>D</step><octave>4</octave></pitch><duration>4</duration><type>quarter</type><staff>1</staff></note>
+      <note><pitch><step>E</step><octave>4</octave></pitch><duration>4</duration><type>quarter</type><staff>1</staff></note>
+      <note><pitch><step>F</step><octave>4</octave></pitch><duration>4</duration><type>quarter</type><staff>1</staff></note>
+    </measure>
+  </part>
+</score-partwise>"""
+    p = tmp_path / "no_tempo.musicxml"
+    p.write_text(no_tempo_xml, encoding="utf-8")
+
+    imp = import_musicxml_file(p)
+    assert imp.bpm == 120.0
+    assert len(imp.notes) == 4
+    # At 120 BPM, each quarter note is 0.5s (never 110 vs 120 split)
+    assert abs(imp.notes[1]["onset"] - 0.5) < 1e-3
+    assert abs(imp.notes[2]["onset"] - 1.0) < 1e-3
+    assert abs(imp.measures[0]["end_sec"] - 2.0) < 1e-3
+    assert imp.measures[0]["bpm"] == 120.0
+
+
+def test_issue6_musicxml_importer_expands_repeats_and_voltas(tmp_path: Path) -> None:
+    """Issue #6.4 regression: MusicXML repeat barlines must expand into playback notes & measures while keeping compact SVG XML."""
+    from app.features.engrave.musicxml_importer import import_musicxml_file
+
+    repeat_xml = """<?xml version="1.0" encoding="UTF-8"?>
+<score-partwise version="3.1">
+  <part-list><score-part id="P1"><part-name>Piano</part-name></score-part></part-list>
+  <part id="P1">
+    <measure number="1">
+      <barline location="left"><bar-style>heavy-light</bar-style><repeat direction="forward"/></barline>
+      <attributes>
+        <divisions>1</divisions>
+        <time><beats>4</beats><beat-type>4</beat-type></time>
+        <clef number="1"><sign>G</sign><line>2</line></clef>
+      </attributes>
+      <direction><direction-type><metronome><beat-unit>quarter</beat-unit><per-minute>120</per-minute></metronome></direction-type><sound tempo="120"/></direction>
+      <note><pitch><step>C</step><octave>5</octave></pitch><duration>4</duration><type>whole</type><staff>1</staff></note>
+    </measure>
+    <measure number="2">
+      <note><pitch><step>D</step><octave>5</octave></pitch><duration>4</duration><type>whole</type><staff>1</staff></note>
+      <barline location="right"><bar-style>light-heavy</bar-style><repeat direction="backward"/></barline>
+    </measure>
+    <measure number="3">
+      <note><pitch><step>E</step><octave>5</octave></pitch><duration>4</duration><type>whole</type><staff>1</staff></note>
+    </measure>
+  </part>
+</score-partwise>"""
+    p = tmp_path / "repeat_test.musicxml"
+    p.write_text(repeat_xml, encoding="utf-8")
+
+    imp = import_musicxml_file(p)
+    # Compact original XML keeps repeat barlines for Verovio display
+    assert '<repeat direction="backward"' in imp.musicxml
+    # Expanded playback plays Bar 1, Bar 2, Bar 1, Bar 2, Bar 3 (5 notes, 5 expanded measures)
+    pitches = [n["pitch"] for n in imp.notes]
+    assert pitches == [72, 74, 72, 74, 76]
+    assert [m["number"] for m in imp.measures] == [1, 2, 1, 2, 3]
+    assert abs(imp.notes[2]["onset"] - 4.0) < 1e-3  # Repeated Bar 1 starts at 4.0s
+    assert abs(imp.notes[4]["onset"] - 8.0) < 1e-3  # Bar 3 starts at 8.0s
+
+
+def test_issue7_re_engrave_bpm_rescales_non_audio_playback_and_preserves_audio_songs(tmp_path: Path, monkeypatch) -> None:
+    """Issue #7 regression: changing BPM on OMR/MusicXML rescales playback timings losslessly; audio-backed songs stay audio-locked."""
+    from fastapi.testclient import TestClient
+    from app.core import config as cfg_mod, db as db_mod
+    from app.features.library import router as lib_router
+    from app.main import app
+
+    monkeypatch.setattr(cfg_mod, "DATA_DIR", tmp_path)
+    monkeypatch.setattr(cfg_mod, "DB_PATH", tmp_path / "lib.sqlite3")
+    monkeypatch.setattr(cfg_mod, "SCORES_DIR", tmp_path / "scores")
+    monkeypatch.setattr(db_mod, "DB_PATH", tmp_path / "lib.sqlite3")
+    monkeypatch.setattr(lib_router, "SCORES_DIR", tmp_path / "scores")
+    (tmp_path / "scores").mkdir(parents=True, exist_ok=True)
+    db_mod.init_db()
+
+    orig_xml = """<?xml version="1.0" encoding="UTF-8"?>
+<score-partwise version="3.1">
+  <part-list><score-part id="P1"><part-name>Piano</part-name></score-part></part-list>
+  <part id="P1">
+    <measure number="1">
+      <attributes><divisions>1</divisions><time><beats>4</beats><beat-type>4</beat-type></time><clef number="1"><sign>G</sign><line>2</line></clef></attributes>
+      <note><pitch><step>C</step><octave>5</octave></pitch><duration>2</duration><type>half</type><staff>1</staff></note>
+      <note><pitch><step>G</step><octave>5</octave></pitch><duration>2</duration><type>half</type><staff>1</staff></note>
+    </measure>
+  </part>
+</score-partwise>"""
+    xml_path = tmp_path / "scores" / "omr1.musicxml"
+    xml_path.write_text(orig_xml, encoding="utf-8")
+
+    db_mod.save_song(
+        {
+            "id": "omr1",
+            "title": "OMR Song",
+            "created_at": 1.0,
+            "duration_sec": 2.4,
+            "bpm": 120.0,
+            "key_signature": "C Major",
+            "time_signature": "4/4",
+            "note_count": 2,
+            "has_audio": False,
+            "audio_path": None,
+            "settings": {"source": "omr_scan", "quantize_grid": 4, "split_point": 60, "show_chords": True, "rubato_beat_track": False},
+            "notes": [
+                {"id": "n_0", "pitch": 72, "onset": 0.0, "offset": 1.0, "velocity": 80, "hand": "R"},
+                {"id": "n_1", "pitch": 79, "onset": 1.0, "offset": 2.0, "velocity": 80, "hand": "R"},
+            ],
+            "pedals": [],
+            "measures": [{"number": 1, "start_sec": 0.0, "end_sec": 2.0, "bpm": 120.0}],
+            "waveform": [0.5],
+            "musicxml_path": str(xml_path),
+        }
+    )
+
+    client = TestClient(app)
+    res = client.post(
+        "/api/songs/omr1/engrave",
+        json={
+            "bpm": 60.0,
+            "key_signature": "C Major",
+            "time_signature": "4/4",
+            "quantize_grid": 4,
+            "split_point": 60,
+            "show_chords": True,
+            "show_fingerings": True,
+            "show_dynamics": True,
+            "rubato_beat_track": False,
+            "transpose": 0,
+        },
+    )
+    assert res.status_code == 200
+    body = res.json()
+    assert body["bpm"] == 60.0
+    # Half tempo (120 -> 60) must double note timestamps & measure duration for playback!
+    assert abs(body["notes"][1]["onset"] - 2.0) < 1e-3
+    assert abs(body["notes"][1]["offset"] - 4.0) < 1e-3
+    assert abs(body["measures"][0]["end_sec"] - 4.0) < 1e-3
+    assert body["duration_sec"] >= 4.0
+    assert 'tempo="60.0"' in body["musicxml"]
+
+    # Audio-backed song must NOT rescale note onsets when BPM changes
+    xml_audio = tmp_path / "scores" / "aud1.musicxml"
+    xml_audio.write_text(orig_xml, encoding="utf-8")
+    db_mod.save_song(
+        {
+            "id": "aud1",
+            "title": "Audio Song",
+            "created_at": 2.0,
+            "duration_sec": 2.4,
+            "bpm": 120.0,
+            "key_signature": "C Major",
+            "time_signature": "4/4",
+            "note_count": 2,
+            "has_audio": True,
+            "audio_path": str(tmp_path / "dummy.flac"),
+            "settings": {"quantize_grid": 4, "split_point": 60, "show_chords": True, "rubato_beat_track": False},
+            "notes": [
+                {"id": "n_0", "pitch": 72, "onset": 0.0, "offset": 1.0, "velocity": 80, "hand": "R"},
+                {"id": "n_1", "pitch": 79, "onset": 1.0, "offset": 2.0, "velocity": 80, "hand": "R"},
+            ],
+            "pedals": [],
+            "measures": [{"number": 1, "start_sec": 0.0, "end_sec": 2.0, "bpm": 120.0}],
+            "waveform": [0.5],
+            "musicxml_path": str(xml_audio),
+        }
+    )
+    res2 = client.post(
+        "/api/songs/aud1/engrave",
+        json={"bpm": 60.0, "time_signature": "4/4", "quantize_grid": 4, "split_point": 60, "rubato_beat_track": False},
+    )
+    assert res2.status_code == 200
+    assert abs(res2.json()["notes"][1]["onset"] - 1.0) < 1e-3
+
+
+def test_issue6_lan_companion_app_isolation_pin_enforcement_and_restart_race(tmp_path: Path, monkeypatch) -> None:
+    """Issue #6.1 & #6.8 regression: LAN sub-app must hide /docs & /api/songs, enforce PIN, and survive rapid off->on."""
+    import socket
+    from fastapi.testclient import TestClient
+    from app.core import config as cfg_mod, db as db_mod
+    from app.features.companion.router import CompanionHub, create_lan_companion_app
+
+    monkeypatch.setattr(cfg_mod, "DATA_DIR", tmp_path)
+    monkeypatch.setattr(cfg_mod, "DB_PATH", tmp_path / "comp.sqlite3")
+    monkeypatch.setattr(db_mod, "DB_PATH", tmp_path / "comp.sqlite3")
+    db_mod.init_db()
+
+    xml_p = tmp_path / "s1.musicxml"
+    xml_p.write_text("<score-partwise version='3.1'/>", encoding="utf-8")
+    db_mod.save_song(
+        {
+            "id": "active_song",
+            "title": "Active Piece",
+            "created_at": 1.0,
+            "duration_sec": 10.0,
+            "bpm": 100.0,
+            "key_signature": "C Major",
+            "time_signature": "4/4",
+            "note_count": 0,
+            "has_audio": False,
+            "notes": [],
+            "measures": [],
+            "waveform": [],
+            "musicxml_path": str(xml_p),
+        }
+    )
+
+    dist = tmp_path / "frontend_dist"
+    dist.mkdir()
+    (dist / "index.html").write_text("<html><body>Resona Stand</body></html>", encoding="utf-8")
+
+    test_hub = CompanionHub()
+    test_hub.enabled = True
+    test_hub.pin = "4242"
+    test_hub.latest_state["song_id"] = "active_song"
+
+    lan_app = create_lan_companion_app(dist, test_hub)
+    lan_client = TestClient(lan_app)
+
+    # 1. Static frontend loads (no 404), while /docs and studio CRUD routes are completely absent
+    assert lan_client.get("/").status_code == 200
+    assert "Resona Stand" in lan_client.get("/").text
+    assert lan_client.get("/docs").status_code == 404
+    assert lan_client.get("/openapi.json").status_code == 404
+    assert lan_client.get("/api/songs").status_code == 404
+    assert lan_client.delete("/api/songs/active_song").status_code in (404, 405)
+
+    # 2. Song endpoint requires valid PIN and rejects non-active songs
+    assert lan_client.get("/api/companion/song/active_song").status_code == 401
+    assert lan_client.get("/api/companion/song/active_song", headers={"X-Companion-Pin": "0000"}).status_code == 401
+    assert lan_client.get("/api/companion/song/other_song", headers={"X-Companion-Pin": "4242"}).status_code == 403
+    ok_res = lan_client.get("/api/companion/song/active_song", headers={"X-Companion-Pin": "4242"})
+    assert ok_res.status_code == 200
+    assert ok_res.json()["id"] == "active_song"
+    assert "audio_path" not in ok_res.json()
+
+    # 3. LAN WebSocket rejects role=host and invalid PIN, accepts role=tablet with valid PIN
+    with lan_client.websocket_connect("/ws/companion?role=host") as ws:
+        msg = ws.receive_json()
+        assert msg["type"] == "auth_error"
+    with lan_client.websocket_connect("/ws/companion?role=tablet&pin=9999") as ws:
+        msg = ws.receive_json()
+        assert msg["type"] == "auth_error"
+    with lan_client.websocket_connect("/ws/companion?role=tablet&pin=4242") as ws:
+        msg = ws.receive_json()
+        assert msg["type"] == "state"
+        assert msg["data"]["song_id"] == "active_song"
+
+    # 4. Rapid off -> on lifecycle race test on a free ephemeral port
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(("127.0.0.1", 0))
+        free_port = s.getsockname()[1]
+
+    live_hub = CompanionHub()
+    live_hub.lan_port = free_port
+    try:
+        st1 = live_hub.start_lan_listener(frontend_dist_dir=dist)
+        assert st1["enabled"] is True and st1["error"] is None
+        st_off = live_hub.stop_lan_listener()
+        assert st_off["enabled"] is False
+        # Immediately turn back on -> must cleanly rebind and actually listen!
+        st2 = live_hub.start_lan_listener(frontend_dist_dir=dist)
+        assert st2["enabled"] is True and st2["error"] is None
+        with socket.create_connection(("127.0.0.1", free_port), timeout=1.5):
+            pass
+    finally:
+        live_hub.stop_lan_listener()
+
+
+def test_youtube_url_import_options_js_runtimes_and_no_ffprobe_postprocessor(tmp_path: Path, monkeypatch) -> None:
+    """YouTube import regression: pass detected JS runtimes, omit ffprobe-requiring FFmpegExtractAudio, strip ANSI."""
+    from app.features.transcribe import router as tr_router
+
+    monkeypatch.setattr(tr_router, "find_ytdlp_js_runtimes", lambda: {"node": {"path": "/usr/bin/node"}})
+    fake_ff = tmp_path / "ffmpeg.exe"
+    fake_ff.write_bytes(b"ff")
+
+    opts = tr_router._build_ytdlp_options(str(tmp_path / "out.%(ext)s"), str(fake_ff))
+    assert "postprocessors" not in opts  # conversion happens via _ensure_decodable_audio without ffprobe
+    assert opts["js_runtimes"] == {"node": {"path": "/usr/bin/node"}}
+    assert opts["ffmpeg_location"] == str(tmp_path)
+    assert tr_router._strip_ansi("\x1b[0;31mERROR:\x1b[0m bad link") == "ERROR: bad link"
+
+
+
 

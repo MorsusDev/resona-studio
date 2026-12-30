@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
+import os
 from pathlib import Path
+from typing import Optional
 
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
@@ -103,7 +105,26 @@ def get_piano_soundfont():
     raise HTTPException(status_code=404, detail="Dedicated concert grand soundfont not cached locally yet")
 
 
-# Serve built React frontend automatically in single-server production mode
-_dist_dir = Path(__file__).resolve().parents[2] / "frontend" / "dist"
-if _dist_dir.exists():
+def get_frontend_dist_dir() -> Optional[Path]:
+    """Locate the built React frontend bundle across dev workspaces and packaged Tauri installers."""
+    env_dir = os.environ.get("RESONA_STUDIO_FRONTEND_DIR", "").strip()
+    candidates = []
+    if env_dir:
+        candidates.append(Path(env_dir))
+    resolved = Path(__file__).resolve()
+    # Repo layout: resona-studio/backend/app/main.py -> parents[2] = resona-studio
+    # Installed Tauri layout: <res>/backend/app/main.py -> parents[2] = <res>
+    if len(resolved.parents) >= 3:
+        candidates.append(resolved.parents[2] / "frontend" / "dist")
+    if len(resolved.parents) >= 2:
+        candidates.append(resolved.parents[1] / "frontend" / "dist")
+    for cand in candidates:
+        if (cand / "index.html").exists():
+            return cand
+    return None
+
+
+# Serve built React frontend automatically in single-server production mode (OBS overlay & local browser)
+_dist_dir = get_frontend_dist_dir()
+if _dist_dir is not None:
     app.mount("/", StaticFiles(directory=str(_dist_dir), html=True), name="frontend")
