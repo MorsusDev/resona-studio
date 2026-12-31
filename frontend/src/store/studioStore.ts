@@ -22,6 +22,7 @@ import {
   type TakeCompareResult,
   type TranscribeJob,
   type TranscribeOptions,
+  type ScoreRules,
 } from "../api/client";
 import { masterClock } from "../audio/masterClock";
 import { micFollowerClient } from "../audio/micFollowerClient";
@@ -57,6 +58,18 @@ import {
   type RhythmicVariationMode,
 } from "../midi/songAnalytics";
 import { setActiveNoteNaming } from "../midi/theory";
+import {
+  barOfNote,
+  editReplacesOriginalScore,
+  engravedBarRange,
+  sameScoreRules,
+  snapshotSong,
+  songScoreRules,
+  withBarClef,
+  withBarSplit,
+  type BarRange,
+  type EditSnapshot,
+} from "./scoreRules";
 
 export type LayoutMode = "split" | "sheet" | "waterfall";
 export type LeftTab = "library" | "metronome" | "chords" | "journal";
@@ -183,8 +196,12 @@ interface StudioState {
   currentSong: SongDetail | null;
   selectedNoteId: string | null;
   selectedNoteIds: string[];
-  pastNotes: NoteEvent[][];
-  futureNotes: NoteEvent[][];
+  pastNotes: EditSnapshot[];
+  futureNotes: EditSnapshot[];
+  /** Bars picked by clicking the staff; the Score tab's per-measure tools follow this range. */
+  selectedBars: BarRange | null;
+  /** Set while asking whether an edit may replace an imported score's original engraving. */
+  importEditPrompt: ((proceed: boolean) => void) | null;
 
   // Playback & Practice
   isPlaying: boolean;
@@ -398,6 +415,12 @@ interface StudioState {
   undoNotes: () => Promise<void>;
   redoNotes: () => Promise<void>;
   joinSelectedNotes: () => Promise<void>;
+  selectNotes: (ids: string[]) => void;
+  selectBars: (range: BarRange | null) => void;
+  /** Resolves to false when the user declines to replace an imported score's original engraving. */
+  confirmImportEdit: () => Promise<boolean>;
+  setBarClef: (range: BarRange, staff: 1 | 2, clef: "G" | "F" | null) => Promise<void>;
+  setBarSplit: (range: BarRange, splitPoint: number) => Promise<void>;
   autoJoinChoppedNotes: () => Promise<number>;
   stepThrough: (direction: 1 | -1) => void;
   jumpToUncertainHand: (index: number, loopPassage?: boolean) => void;
@@ -599,6 +622,32 @@ export const useStudioStore = create<StudioState>((set, get) => {
     }
   );
 
+  /** Apply notes + score rules optimistically, then re-engrave them on the backend in one request. */
+  const commitEdit = async (
+    notes: NoteEvent[],
+    rules: ScoreRules,
+    history: Pick<StudioState, "pastNotes" | "futureNotes">
+  ): Promise<void> => {
+    const song = get().currentSong;
+    if (!song) return;
+    const rev = ++noteEditRev;
+    set({
+      ...history,
+      currentSong: {
+        ...song,
+        notes,
+        note_count: notes.filter((n) => !n.deactivated).length,
+        settings: { ...song.settings, ...rules },
+      },
+    });
+    syncEngineFromState(get());
+    const updated = await api.updateNotes(song.id, notes, true, rules);
+    if (rev === noteEditRev && get().currentSong?.id === song.id) {
+      set({ currentSong: updated });
+      syncEngineFromState(get());
+    }
+  };
+
   return {
     system: null,
     plugins: [],
@@ -608,6 +657,8 @@ export const useStudioStore = create<StudioState>((set, get) => {
     selectedNoteIds: [],
     pastNotes: [],
     futureNotes: [],
+    selectedBars: null,
+    importEditPrompt: null,
 
     isPlaying: false,
     speed: 1.0,
@@ -1172,6 +1223,7 @@ export const useStudioStore = create<StudioState>((set, get) => {
         selectedNoteIds: [],
         pastNotes: [],
         futureNotes: [],
+        selectedBars: null,
         isPlaying: false,
         followMode: "off",
         followConfidence: 0,
@@ -1521,6 +1573,7 @@ export const useStudioStore = create<StudioState>((set, get) => {
         selectedNoteIds: [],
         pastNotes: [],
         futureNotes: [],
+        selectedBars: null,
         isPlaying: false,
         countInText: null,
         sessionStartMs: null,
@@ -1760,7 +1813,7 @@ export const useStudioStore = create<StudioState>((set, get) => {
         const updated = await api.applyPedalSustain(song.id, 0.5);
         set({
           currentSong: updated,
-          pastNotes: [...get().pastNotes.slice(-19), song.notes],
+          pastNotes: [...get().pastNotes.slice(-19), snapshotSong(song)],
           futureNotes: [],
         });
         syncEngineFromState(get());
@@ -1780,6 +1833,7 @@ export const useStudioStore = create<StudioState>((set, get) => {
       }),
 
     addNoteAt: async (pitch, onset, duration = 0.35) => {
+      if (!(await get().confirmImportEdit())) return;
       const st = get();
       if (!st.currentSong) return;
       const songId = st.currentSong.id;
@@ -1799,7 +1853,7 @@ export const useStudioStore = create<StudioState>((set, get) => {
       // Optimistic 0ms update so Piano Roll reacts instantaneously
       set({
         currentSong: { ...st.currentSong, notes: next, note_count: next.length },
-        pastNotes: [...st.pastNotes.slice(-24), prev],
+        pastNotes: [...st.pastNotes.slice(-24), snapshotSong(st.currentSong)],
         futureNotes: [],
         selectedNoteId: newNote.id,
         selectedNoteIds: [newNote.id],
@@ -1813,6 +1867,7 @@ export const useStudioStore = create<StudioState>((set, get) => {
     },
 
     flipSelectedNoteHand: async () => {
+      if (!(await get().confirmImportEdit())) return;
       const st = get();
       const targetIds = new Set(st.selectedNoteIds.length > 0 ? st.selectedNoteIds : st.selectedNoteId ? [st.selectedNoteId] : []);
       if (!st.currentSong || targetIds.size === 0) return;
@@ -1824,7 +1879,7 @@ export const useStudioStore = create<StudioState>((set, get) => {
       const rev = ++noteEditRev;
       set({
         currentSong: { ...st.currentSong, notes: next },
-        pastNotes: [...st.pastNotes.slice(-24), prev],
+        pastNotes: [...st.pastNotes.slice(-24), snapshotSong(st.currentSong)],
         futureNotes: [],
       });
       syncEngineFromState(get());
@@ -1836,6 +1891,7 @@ export const useStudioStore = create<StudioState>((set, get) => {
     },
 
     nudgeSelectedNotesPitch: async (deltaSemitones: number) => {
+      if (!(await get().confirmImportEdit())) return;
       const st = get();
       const targetIds = new Set(st.selectedNoteIds.length > 0 ? st.selectedNoteIds : st.selectedNoteId ? [st.selectedNoteId] : []);
       if (!st.currentSong || targetIds.size === 0 || deltaSemitones === 0) return;
@@ -1861,7 +1917,7 @@ export const useStudioStore = create<StudioState>((set, get) => {
       const rev = ++noteEditRev;
       set({
         currentSong: { ...st.currentSong, notes: next },
-        pastNotes: [...st.pastNotes.slice(-24), prev],
+        pastNotes: [...st.pastNotes.slice(-24), snapshotSong(st.currentSong)],
         futureNotes: [],
       });
       syncEngineFromState(get());
@@ -1873,6 +1929,7 @@ export const useStudioStore = create<StudioState>((set, get) => {
     },
 
     setSelectedNoteFinger: async (finger: number) => {
+      if (!(await get().confirmImportEdit())) return;
       const st = get();
       if (!st.currentSong || !st.selectedNoteId) return;
       const songId = st.currentSong.id;
@@ -1881,7 +1938,7 @@ export const useStudioStore = create<StudioState>((set, get) => {
       const rev = ++noteEditRev;
       set({
         currentSong: { ...st.currentSong, notes: next },
-        pastNotes: [...st.pastNotes.slice(-24), prev],
+        pastNotes: [...st.pastNotes.slice(-24), snapshotSong(st.currentSong)],
         futureNotes: [],
       });
       syncEngineFromState(get());
@@ -1893,6 +1950,7 @@ export const useStudioStore = create<StudioState>((set, get) => {
     },
 
     updateNoteTiming: async (noteId, onset, offset, pitch) => {
+      if (!(await get().confirmImportEdit())) return;
       const st = get();
       if (!st.currentSong) return;
       const songId = st.currentSong.id;
@@ -1912,7 +1970,7 @@ export const useStudioStore = create<StudioState>((set, get) => {
       const rev = ++noteEditRev;
       set({
         currentSong: { ...st.currentSong, notes: next },
-        pastNotes: [...st.pastNotes.slice(-24), prev],
+        pastNotes: [...st.pastNotes.slice(-24), snapshotSong(st.currentSong)],
         futureNotes: [],
       });
       syncEngineFromState(get());
@@ -1924,6 +1982,7 @@ export const useStudioStore = create<StudioState>((set, get) => {
     },
 
     deleteSelectedNote: async () => {
+      if (!(await get().confirmImportEdit())) return;
       const st = get();
       const targetIds = new Set(st.selectedNoteIds.length > 0 ? st.selectedNoteIds : st.selectedNoteId ? [st.selectedNoteId] : []);
       if (!st.currentSong || targetIds.size === 0) return;
@@ -1933,7 +1992,7 @@ export const useStudioStore = create<StudioState>((set, get) => {
       const rev = ++noteEditRev;
       set({
         currentSong: { ...st.currentSong, notes: next, note_count: next.filter((n) => !n.deactivated).length },
-        pastNotes: [...st.pastNotes.slice(-24), prev],
+        pastNotes: [...st.pastNotes.slice(-24), snapshotSong(st.currentSong)],
         futureNotes: [],
         selectedNoteId: null,
         selectedNoteIds: [],
@@ -1947,6 +2006,7 @@ export const useStudioStore = create<StudioState>((set, get) => {
     },
 
     toggleSelectedNotesDeactivated: async () => {
+      if (!(await get().confirmImportEdit())) return;
       const st = get();
       const targetIds = new Set(st.selectedNoteIds.length > 0 ? st.selectedNoteIds : st.selectedNoteId ? [st.selectedNoteId] : []);
       if (!st.currentSong || targetIds.size === 0) return;
@@ -1958,7 +2018,7 @@ export const useStudioStore = create<StudioState>((set, get) => {
       const rev = ++noteEditRev;
       set({
         currentSong: { ...st.currentSong, notes: next, note_count: next.filter((n) => !n.deactivated).length },
-        pastNotes: [...st.pastNotes.slice(-24), prev],
+        pastNotes: [...st.pastNotes.slice(-24), snapshotSong(st.currentSong)],
         futureNotes: [],
       });
       syncEngineFromState(get());
@@ -1970,10 +2030,11 @@ export const useStudioStore = create<StudioState>((set, get) => {
     },
 
     cleanupMeasureNotes: async (payload) => {
+      if (payload.action !== "preview" && !(await get().confirmImportEdit())) return null;
       const st = get();
       if (!st.currentSong) return null;
       const songId = st.currentSong.id;
-      const prevNotes = st.currentSong.notes;
+      const prevSong = st.currentSong;
       if (payload.action !== "preview") {
         set({ busyMessage: "Cleaning measure notes..." });
       }
@@ -1982,7 +2043,7 @@ export const useStudioStore = create<StudioState>((set, get) => {
         if (payload.action !== "preview" && res.song && get().currentSong?.id === songId) {
           set({
             currentSong: res.song,
-            pastNotes: [...get().pastNotes.slice(-24), prevNotes],
+            pastNotes: [...get().pastNotes.slice(-24), snapshotSong(prevSong)],
             futureNotes: [],
             busyMessage: null,
           });
@@ -2001,42 +2062,75 @@ export const useStudioStore = create<StudioState>((set, get) => {
     undoNotes: async () => {
       const st = get();
       if (!st.currentSong || st.pastNotes.length === 0) return;
-      const songId = st.currentSong.id;
-      const prev = st.pastNotes[st.pastNotes.length - 1];
-      const rev = ++noteEditRev;
-      set({
-        currentSong: { ...st.currentSong, notes: prev, note_count: prev.length },
+      const target = st.pastNotes[st.pastNotes.length - 1];
+      await commitEdit(target.notes, target.rules, {
         pastNotes: st.pastNotes.slice(0, -1),
-        futureNotes: [st.currentSong.notes, ...st.futureNotes.slice(0, 24)],
+        futureNotes: [snapshotSong(st.currentSong), ...st.futureNotes.slice(0, 24)],
       });
-      syncEngineFromState(get());
-      const updated = await api.updateNotes(songId, prev, true);
-      if (rev === noteEditRev && get().currentSong?.id === songId) {
-        set({ currentSong: updated });
-        syncEngineFromState(get());
-      }
     },
 
     redoNotes: async () => {
       const st = get();
       if (!st.currentSong || st.futureNotes.length === 0) return;
-      const songId = st.currentSong.id;
-      const next = st.futureNotes[0];
-      const rev = ++noteEditRev;
-      set({
-        currentSong: { ...st.currentSong, notes: next, note_count: next.length },
-        pastNotes: [...st.pastNotes.slice(-24), st.currentSong.notes],
+      const target = st.futureNotes[0];
+      await commitEdit(target.notes, target.rules, {
+        pastNotes: [...st.pastNotes.slice(-24), snapshotSong(st.currentSong)],
         futureNotes: st.futureNotes.slice(1),
       });
-      syncEngineFromState(get());
-      const updated = await api.updateNotes(songId, next, true);
-      if (rev === noteEditRev && get().currentSong?.id === songId) {
-        set({ currentSong: updated });
-        syncEngineFromState(get());
-      }
+    },
+
+    selectNotes: (ids) => set({ selectedNoteId: ids[ids.length - 1] ?? null, selectedNoteIds: ids }),
+
+    selectBars: (range) => set({ selectedBars: range }),
+
+    confirmImportEdit: async () => {
+      const st = get();
+      if (!st.currentSong || !editReplacesOriginalScore(st.currentSong)) return true;
+      if (st.importEditPrompt) return false;
+      return new Promise<boolean>((resolve) => {
+        set({
+          importEditPrompt: (proceed) => {
+            set({ importEditPrompt: null });
+            resolve(proceed);
+          },
+        });
+      });
+    },
+
+    setBarClef: async (printedRange, staff, clef) => {
+      if (!(await get().confirmImportEdit())) return;
+      const st = get();
+      if (!st.currentSong) return;
+      const range = engravedBarRange(st.currentSong, printedRange);
+      set({ selectedBars: range });
+      const rules = withBarClef(songScoreRules(st.currentSong), range, staff, clef);
+      await commitEdit(st.currentSong.notes, rules, {
+        pastNotes: [...st.pastNotes.slice(-24), snapshotSong(st.currentSong)],
+        futureNotes: [],
+      });
+    },
+
+    setBarSplit: async (printedRange, splitPoint) => {
+      if (!(await get().confirmImportEdit())) return;
+      const st = get();
+      if (!st.currentSong) return;
+      const range = engravedBarRange(st.currentSong, printedRange);
+      set({ selectedBars: range });
+      const measures = st.currentSong.measures;
+      // Hands change only inside the chosen bars; the stored rule keeps them on later re-engraves
+      const notes = st.currentSong.notes.map((n) => {
+        const bar = barOfNote(n.onset, measures);
+        if (bar < range.start || bar > range.end) return n;
+        return { ...n, hand: (n.pitch < splitPoint ? "L" : "R") as "L" | "R", hand_confidence: 1.0 };
+      });
+      await commitEdit(notes, withBarSplit(songScoreRules(st.currentSong), range, splitPoint), {
+        pastNotes: [...st.pastNotes.slice(-24), snapshotSong(st.currentSong)],
+        futureNotes: [],
+      });
     },
 
     joinSelectedNotes: async () => {
+      if (!(await get().confirmImportEdit())) return;
       const st = get();
       if (!st.currentSong || st.selectedNoteIds.length < 2) return;
       const songId = st.currentSong.id;
@@ -2067,7 +2161,7 @@ export const useStudioStore = create<StudioState>((set, get) => {
       const rev = ++noteEditRev;
       set({
         currentSong: { ...st.currentSong, notes: next, note_count: next.length },
-        pastNotes: [...st.pastNotes.slice(-24), prev],
+        pastNotes: [...st.pastNotes.slice(-24), snapshotSong(st.currentSong)],
         futureNotes: [],
         selectedNoteId: nextSel[0] ?? null,
         selectedNoteIds: nextSel,
@@ -2081,6 +2175,7 @@ export const useStudioStore = create<StudioState>((set, get) => {
     },
 
     autoJoinChoppedNotes: async () => {
+      if (!(await get().confirmImportEdit())) return 0;
       const st = get();
       if (!st.currentSong || st.currentSong.notes.length < 2) return 0;
       const songId = st.currentSong.id;
@@ -2109,7 +2204,7 @@ export const useStudioStore = create<StudioState>((set, get) => {
       const rev = ++noteEditRev;
       set({
         currentSong: { ...st.currentSong, notes: merged, note_count: merged.length },
-        pastNotes: [...st.pastNotes.slice(-24), prev],
+        pastNotes: [...st.pastNotes.slice(-24), snapshotSong(st.currentSong)],
         futureNotes: [],
       });
       syncEngineFromState(get());
@@ -2163,7 +2258,7 @@ export const useStudioStore = create<StudioState>((set, get) => {
       const rev = ++noteEditRev;
       set({
         currentSong: { ...st.currentSong, notes: next },
-        pastNotes: [...st.pastNotes.slice(-24), prev],
+        pastNotes: [...st.pastNotes.slice(-24), snapshotSong(st.currentSong)],
         futureNotes: [],
       });
       syncEngineFromState(get());
@@ -2274,8 +2369,28 @@ export const useStudioStore = create<StudioState>((set, get) => {
     setLiveSustainValue: (liveSustainValue) => set({ liveSustainValue }),
 
     reEngraveCurrent: async (opts) => {
+      const cur = get().currentSong;
+      // A tempo-only change on an imported score patches the original file instead of re-engraving it
+      const tempoOnly =
+        cur !== null &&
+        !cur.has_audio &&
+        Math.abs(Number(opts.bpm ?? cur.bpm) - cur.bpm) >= 0.05 &&
+        opts.time_signature === cur.time_signature &&
+        (!opts.key_signature || opts.key_signature === cur.key_signature) &&
+        opts.quantize_grid === Number(cur.settings?.quantize_grid ?? 4) &&
+        opts.split_point === Number(cur.settings?.split_point ?? 60) &&
+        (opts.transpose ?? get().transpose) === Number(cur.settings?.transpose ?? 0) &&
+        Boolean(opts.rubato_beat_track) === Boolean(cur.settings?.rubato_beat_track ?? false) &&
+        sameScoreRules(songScoreRules(cur), {
+          staff1_clef: opts.staff1_clef ?? "G",
+          staff2_clef: opts.staff2_clef ?? "auto",
+          measure_clefs: opts.measure_clefs ?? [],
+          measure_split_points: opts.measure_split_points ?? [],
+        });
+      if (!tempoOnly && !(await get().confirmImportEdit())) return;
       const st = get();
       if (!st.currentSong) return;
+      const before = snapshotSong(st.currentSong);
       const prevDur = st.currentSong.duration_sec;
       const prevTime = masterClock.getTime();
       const effTranspose = opts.transpose !== undefined ? opts.transpose : st.transpose;
@@ -2297,7 +2412,11 @@ export const useStudioStore = create<StudioState>((set, get) => {
           masterClock.setLoop(st.loopEnabled, nextLoopStart, nextLoopEnd);
           pianoEngine.seekTransport(nextTime);
         }
+        // Undo covers clef & split changes, but not re-timed notes (old timings would no longer fit)
+        const undoable =
+          Math.abs(updated.duration_sec - prevDur) < 0.05 && !sameScoreRules(before.rules, songScoreRules(updated));
         set({
+          ...(undoable ? { pastNotes: [...st.pastNotes.slice(-24), before], futureNotes: [] } : {}),
           currentSong: updated,
           transpose: effTranspose,
           loopStart: nextLoopStart,

@@ -9,13 +9,16 @@ Designed for casual pianists:
 from __future__ import annotations
 
 import importlib
+import importlib.metadata
 import importlib.util
+import json
 import os
 import platform
 import shutil
 import subprocess
 import sys
 import tarfile
+import tempfile
 import threading
 import urllib.request
 import zipfile
@@ -229,6 +232,8 @@ def get_plugins_status() -> List[Dict[str, Any]]:
     has_gm_sf = (SOUNDFONTS_DIR / "MuseScore_General.sf3").exists()
     has_all_sfs = has_salamander_sf and has_gm_sf
 
+    amd_hint = _amd_setup_hint()
+
     with _install_lock:
         jobs_snap = {k: dict(v) for k, v in _install_jobs.items()}
 
@@ -250,14 +255,15 @@ def get_plugins_status() -> List[Dict[str, Any]]:
             "description": "Solo-piano Audio-to-MIDI transcription with 3-pedal & velocity modeling.",
             "status": "ready" if has_resona else "not_installed",
             "size_label": "39 MB + PyTorch",
-            "can_install": not has_resona,
-            "detail": (
+            "can_install": (not has_resona) or amd_hint is not None,
+            "detail": amd_hint
+            or (
                 "Local weights ready"
                 if (has_resona and has_ckpt)
                 else (
                     "Installed — weights download from Hugging Face on first transcription"
                     if has_resona
-                    else "Click Install to add Resona-AMT V1.0 + PyTorch (auto-detects NVIDIA GPU or CPU)"
+                    else "Click Install to add Resona-AMT V1.0 + PyTorch (auto-detects NVIDIA GPU, AMD GPU on Linux, or CPU)"
                 )
             ),
             "help_url": "https://github.com/MorsusDev/resona-amt",
@@ -454,6 +460,176 @@ def _torch_has_cuda() -> bool:
         return False
 
 
+# First `resona-amt` release with chunked attention, which keeps ROCm APUs from running out of memory
+_AMD_MIN_AMT_VERSION = (1, 0, 1)
+_ROCM_INDEX_TAGS = ("rocm7.14", "rocm10.1")
+# Every per-GPU kernel package the ROCm wheels pull in (~8 GB); only the installed GPU's are needed
+_ROCM_DEVICE_TARGETS = (
+    "gfx908", "gfx90a", "gfx942", "gfx950",
+    "gfx1010", "gfx1011", "gfx1012",
+    "gfx1030", "gfx1031", "gfx1032", "gfx1033", "gfx1034", "gfx1035", "gfx1036",
+    "gfx1100", "gfx1101", "gfx1102", "gfx1103",
+    "gfx1150", "gfx1151", "gfx1152", "gfx1153",
+    "gfx1200", "gfx1201", "gfx1250",
+)
+# RX 7000 / RX 9000 / Ryzen AI. Older cards can still use a manual ROCm environment.
+_ROCM_AUTO_PREFIXES = ("gfx110", "gfx115", "gfx120")
+
+
+def detect_amd_gfx_targets(kfd_nodes: Path = Path("/sys/class/kfd/kfd/topology/nodes")) -> List[str]:
+    """ROCm targets (e.g. `gfx1152`) of installed AMD GPUs that 1-click ROCm setup supports.
+
+    Reads the Linux `amdgpu` driver's topology directly, so no ROCm install or `rocminfo` is needed.
+    """
+    if not sys.platform.startswith("linux"):
+        return []
+    found: List[str] = []
+    try:
+        for props in sorted(kfd_nodes.glob("*/properties")):
+            for line in props.read_text(encoding="utf-8", errors="ignore").splitlines():
+                key, _, raw = line.partition(" ")
+                if key != "gfx_target_version" or not raw.strip().isdigit():
+                    continue
+                ver = int(raw)  # major * 10000 + minor * 100 + stepping; 0 for CPU nodes
+                target = f"gfx{ver // 10000}{ver // 100 % 100:x}{ver % 100:x}"
+                if target in _ROCM_DEVICE_TARGETS and target.startswith(_ROCM_AUTO_PREFIXES):
+                    if target not in found:
+                        found.append(target)
+    except OSError:
+        return found
+    return found
+
+
+def _can_access_amd_driver(kfd: Path = Path("/dev/kfd")) -> bool:
+    return os.access(kfd, os.R_OK | os.W_OK)
+
+
+def _rocm_failure_marker() -> Path:
+    return DATA_DIR / "rocm_setup_failed.json"
+
+
+def _rocm_setup_failed(targets: List[str]) -> bool:
+    try:
+        data = json.loads(_rocm_failure_marker().read_text(encoding="utf-8"))
+        return data.get("targets") == targets and data.get("tags") == list(_ROCM_INDEX_TAGS)
+    except (OSError, ValueError, AttributeError):
+        return False
+
+
+def _torch_gpu_smoke_test() -> tuple[bool, str]:
+    """Run real GPU work in a subprocess, since an unsupported AMD GPU can crash the interpreter."""
+    code = (
+        "import torch, torch.nn.functional as F\n"
+        "assert torch.cuda.is_available(), 'PyTorch cannot see the GPU'\n"
+        "x = torch.randn(2, 4, 64, 32, device='cuda')\n"
+        "y = F.scaled_dot_product_attention(x, x, x)\n"
+        "z = F.conv2d(y, torch.randn(4, 4, 3, 3, device='cuda'))\n"
+        "assert torch.isfinite(torch.fft.rfft(z.float())).all().item(), 'GPU returned invalid results'\n"
+    )
+    kwargs: Dict[str, Any] = {"capture_output": True, "text": True, "timeout": 180}
+    if sys.platform == "win32":
+        kwargs["creationflags"] = 0x08000000
+    try:
+        proc = subprocess.run([sys.executable, "-c", code], **kwargs)
+    except (OSError, subprocess.SubprocessError) as exc:
+        return False, str(exc)
+    if proc.returncode == 0:
+        return True, "GPU test passed."
+    err = (proc.stderr or "").strip().splitlines()
+    return False, err[-1] if err else f"GPU test exited with code {proc.returncode}"
+
+
+def _install_rocm_torch(targets: List[str], *, replace: bool, on_msg: Any) -> tuple[bool, str]:
+    """Install PyTorch for ROCm and prove it works, otherwise fall back to CPU PyTorch."""
+    label = ", ".join(targets)
+    last_err = ""
+    installed = False
+    if not _can_access_amd_driver():
+        msg = (
+            "Using CPU: this user cannot access the AMD GPU driver. "
+            "Run: sudo usermod -aG render,video $USER, then log out, log back in and click Install."
+        )
+        if replace:
+            return True, msg
+        ok, err = _install_packages(["torch"], extra_args=["--index-url", "https://download.pytorch.org/whl/cpu"])
+        return ok, msg if ok else err
+    with tempfile.TemporaryDirectory() as tmp:
+        overrides = Path(tmp) / "rocm-overrides.txt"
+        overrides.write_text(
+            "".join(
+                f"rocm-sdk-device-{t} ; sys_platform == 'never'\n" for t in _ROCM_DEVICE_TARGETS if t not in targets
+            ),
+            encoding="utf-8",
+        )
+        # `--overrides` is uv-only; plain pip still works but downloads kernels for every AMD GPU
+        slim = ["--overrides", str(overrides)] if _find_uv() else []
+        for tag in _ROCM_INDEX_TAGS:
+            on_msg(f"Installing PyTorch for AMD GPUs ({label}, {tag}, about 2.5 GB)...")
+            installed, last_err = _install_packages(
+                ["torch"],
+                extra_args=[
+                    *(["--force-reinstall"] if (replace or last_err) else []),
+                    *slim,
+                    "--index-url",
+                    f"https://download.pytorch.org/whl/{tag}",
+                ],
+                timeout=3600,
+            )
+            if not installed:
+                continue
+            on_msg(f"Testing your AMD GPU ({label})...")
+            ok, last_err = _torch_gpu_smoke_test()
+            if ok:
+                _rocm_failure_marker().unlink(missing_ok=True)
+                return True, "PyTorch for AMD GPUs ready."
+
+    # Only a failed GPU test is remembered; a failed download should be retried next time
+    if installed:
+        _rocm_failure_marker().write_text(
+            json.dumps({"targets": targets, "tags": list(_ROCM_INDEX_TAGS), "error": last_err}), encoding="utf-8"
+        )
+    on_msg("AMD GPU setup did not work, installing CPU PyTorch...")
+    ok, msg = _install_packages(
+        ["torch"],
+        extra_args=["--force-reinstall", "--index-url", "https://download.pytorch.org/whl/cpu"],
+    )
+    return ok, (f"Using CPU. AMD GPU setup failed: {last_err}" if ok else msg)
+
+
+def _amt_version() -> tuple[int, ...]:
+    try:
+        parts = importlib.metadata.version("resona-amt").split(".")[:3]
+        return tuple(int(p) for p in parts)
+    except (importlib.metadata.PackageNotFoundError, ValueError):
+        return ()
+
+
+def _amd_setup_hint() -> Optional[str]:
+    """Explain what clicking Install would improve on an AMD Linux system, or None if nothing would."""
+    targets = detect_amd_gfx_targets()
+    if not targets or not _has_module("resona_amt"):
+        return None
+    if _is_rocm_torch_installed():
+        if _amt_version() < _AMD_MIN_AMT_VERSION:
+            return "Update available: lower GPU memory use on AMD. Click Install to update."
+        return None
+    if _has_nvidia_gpu():
+        return None
+    if _rocm_setup_failed(targets):
+        return "Running on CPU: the AMD GPU test failed on this system. Click Install to try again."
+    return f"AMD GPU found ({', '.join(targets)}). Click Install to add GPU acceleration (about 2.5 GB)."
+
+
+def _is_rocm_torch_installed() -> bool:
+    """Check installed package metadata, without importing torch into the server process."""
+    if not _has_module("torch"):
+        return False
+    try:
+        return "rocm" in importlib.metadata.version("torch")
+    except importlib.metadata.PackageNotFoundError:
+        return False
+
+
 def _find_uv() -> Optional[str]:
     return find_uv_exe()
 
@@ -523,14 +699,16 @@ def _install_isolated_homr(on_msg: Any = None) -> tuple[bool, str]:
     return False, err[-1] if err else f"Failed to install {homr_spec}."
 
 
-def _install_packages(packages: List[str], extra_args: Optional[List[str]] = None) -> tuple[bool, str]:
+def _install_packages(
+    packages: List[str], extra_args: Optional[List[str]] = None, timeout: int = 900
+) -> tuple[bool, str]:
     uv_exe = _find_uv()
     extra = extra_args or []
     if uv_exe:
         cmd = [uv_exe, "pip", "install", "--python", sys.executable, *extra, *packages]
     else:
         cmd = [sys.executable, "-m", "pip", "install", *extra, *packages]
-    kwargs: Dict[str, Any] = {"capture_output": True, "text": True, "timeout": 900}
+    kwargs: Dict[str, Any] = {"capture_output": True, "text": True, "timeout": timeout}
     if sys.platform == "win32":
         kwargs["creationflags"] = 0x08000000
     proc = subprocess.run(cmd, **kwargs)
@@ -634,8 +812,22 @@ def start_plugin_install(plugin_id: str) -> Dict[str, Any]:
                 has_nv = _has_nvidia_gpu()
                 has_torch = _has_module("torch")
                 needs_cuda_upgrade = has_nv and has_torch and not _torch_has_cuda()
+                amd_targets = [] if has_nv else detect_amd_gfx_targets()
+                amt_was_installed = _has_module("resona_amt")
+                needs_rocm = bool(amd_targets) and not (has_torch and _torch_has_cuda())
+                if has_torch and not amt_was_installed and _rocm_setup_failed(amd_targets):
+                    needs_rocm = False  # automatic first-run retry: don't download ROCm again
+                done_msg = "Resona-AMT V1.0 installed and ready."
 
-                if (not has_torch) or needs_cuda_upgrade:
+                if needs_rocm:
+                    # A running server keeps its old PyTorch in memory until it restarts
+                    torch_loaded = "torch" in sys.modules
+                    ok, msg = _install_rocm_torch(amd_targets, replace=has_torch, on_msg=_set_msg)
+                    if ok:
+                        done_msg = msg if msg.startswith("Using CPU") else "Resona-AMT V1.0 ready on your AMD GPU."
+                        if torch_loaded:
+                            done_msg += " Restart Resona Studio to finish."
+                elif (not has_torch) or needs_cuda_upgrade:
                     if has_nv:
                         ok = False
                         force_flags = ["--force-reinstall"] if needs_cuda_upgrade else []
@@ -678,7 +870,15 @@ def start_plugin_install(plugin_id: str) -> Dict[str, Any]:
                         amt_spec = str(sibling_amt)
                     else:
                         amt_spec = "https://github.com/MorsusDev/resona-amt/archive/refs/heads/main.zip"
-                    ok, msg = _install_packages([amt_spec], extra_args=["--no-deps"])
+                    amt_flags = ["--no-deps"]
+                    if amt_was_installed:
+                        # The archive URL never changes, so force a fresh copy instead of a cached build
+                        amt_flags += (
+                            ["--reinstall-package", "resona-amt", "--refresh-package", "resona-amt"]
+                            if _find_uv()
+                            else ["--force-reinstall", "--no-cache-dir"]
+                        )
+                    ok, msg = _install_packages([amt_spec], extra_args=amt_flags)
                 if ok:
                     _set_msg("Caching Resona-AMT V1.0 weights (39 MB)...")
                     try:
@@ -690,7 +890,7 @@ def start_plugin_install(plugin_id: str) -> Dict[str, Any]:
                             hf_hub_download(repo_id="Morsus/resona-amt", filename=fname, local_dir=str(ckpt_dir))
                     except Exception:
                         pass
-                    ok, msg = True, "Resona-AMT V1.0 installed and ready."
+                    ok, msg = True, done_msg
             elif plugin_id == "piano_soundfonts":
                 ensure_data_dirs()
 

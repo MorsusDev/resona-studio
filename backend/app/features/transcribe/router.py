@@ -19,7 +19,12 @@ import soundfile as sf
 
 from app.core import db
 from app.core.config import AUDIO_DIR, SCORES_DIR, ensure_data_dirs
-from app.core.engine import compute_waveform_peaks, get_transcriber
+from app.core.engine import (
+    compute_waveform_peaks,
+    get_transcriber,
+    transcribe_with_fallback,
+    transcriber_session,
+)
 from app.core.plugins import (
     ensure_ffmpeg_on_path,
     ffmpeg_friendly_message,
@@ -197,7 +202,7 @@ def _parse_midi_notes_and_pedals(midi_path: Path):
         return notes, pedals
 
 
-def _run_transcription_job(
+def _run_transcription_job_inner(
     job_id: str,
     song_id: str,
     audio_path: Path,
@@ -259,13 +264,14 @@ def _run_transcription_job(
             progress=54 if isolate_piano else 45,
             stage=f"Transcribing {src_label} ({mode_label} on {transcriber.device})...",
         )
-        res = transcriber.transcribe(
+        res, transcriber = transcribe_with_fallback(
+            transcriber,
             amt_audio_path,
+            on_retry=lambda msg: _set_job(job_id, stage=msg),
             output_midi=None,
             tta=tta,
             note_bias=note_bias,
             extend_pedal=extend_pedal,
-            batch_size=2,
         )
 
         pedals_compact = _downsample_pedals(res.pedals, dt=transcriber.cfg.audio.frame_duration_sec, stride=2)
@@ -345,6 +351,11 @@ def _run_transcription_job(
         )
     except Exception as exc:
         _set_job(job_id, status="error", progress=100, stage="Transcription failed", error=str(exc))
+
+
+def _run_transcription_job(*args: Any, **kwargs: Any) -> None:
+    with transcriber_session():
+        _run_transcription_job_inner(*args, **kwargs)
 
 
 def _run_omr_scan_job(job_id: str, song_id: str, scan_path: Path, title: str) -> None:

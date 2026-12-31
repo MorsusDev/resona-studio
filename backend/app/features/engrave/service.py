@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import bisect
 import math
+import re
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 import xml.etree.ElementTree as ET
@@ -32,7 +33,10 @@ from app.features.engrave.notation import (
 )
 
 # Bumped whenever MusicXML engraving output improves (triggers auto-upgrade of cached scores)
-ENGRAVER_VERSION = 6
+ENGRAVER_VERSION = 7
+
+# Song note ids that can be written as MusicXML `id` attributes (`.` is reserved, see `score_note_xml_id`)
+_XML_SAFE_ID = re.compile(r"[A-Za-z_][A-Za-z0-9_-]*")
 
 
 # Krumhansl-Schmuckler tonal hierarchy profiles
@@ -1457,7 +1461,7 @@ def engrave_piano_score(
     assigned_notes = assign_piano_fingerings_dp(assigned_notes, hand_size=hand_size, preserve_manual=preserve_manual_hands)
 
     # Bucket quantized notes into per-measure, per-hand attack maps (tracking fractional ticks for clean rubato snap)
-    buckets: List[Dict[str, Dict[int, List[Tuple[int, int, Optional[int], bool]]]]] = [
+    buckets: List[Dict[str, Dict[int, List[Tuple[int, int, Optional[int], bool, Optional[str]]]]]] = [
         {"R": {}, "L": {}} for _ in range(n_measures)
     ]
     frac_sums: List[Dict[str, Dict[int, List[float]]]] = [
@@ -1475,6 +1479,7 @@ def engrave_piano_score(
         sec_per_tick=sec_per_tick,
     )
 
+    seen_note_ids: set[str] = set()
     for note_idx, n in enumerate(assigned_notes):
         hand = "L" if n.get("hand") == "L" else "R"
         onset_s = quant_onsets[note_idx]
@@ -1516,7 +1521,13 @@ def engrave_piano_score(
         local_dur = min(dur_ticks, cur_m_ticks - local_s)
         finger = int(n["finger"]) if n.get("finger") in (1, 2, 3, 4, 5) else None
         finger_locked = bool(n.get("finger_locked"))
-        buckets[m_idx][hand].setdefault(local_s, []).append((int(n["pitch"]), local_dur, finger, finger_locked))
+        note_id = str(n.get("id") or "")
+        if note_id in seen_note_ids or not _XML_SAFE_ID.fullmatch(note_id):
+            note_id = ""
+        seen_note_ids.add(note_id)
+        buckets[m_idx][hand].setdefault(local_s, []).append(
+            (int(n["pitch"]), local_dur, finger, finger_locked, note_id or None)
+        )
         frac_sums[m_idx][hand].setdefault(local_s, []).append(local_s_f)
         measure_note_dicts[m_idx].append(n)
         measure_vels[m_idx].append(float(n.get("velocity", 80)))
@@ -1564,8 +1575,8 @@ def engrave_piano_score(
     rh_ranges: List[Optional[Tuple[int, int]]] = []
     lh_ranges: List[Optional[Tuple[int, int]]] = []
     for m_i in range(n_measures):
-        rh_ps = [p for items in buckets[m_i]["R"].values() for p, _, _, _ in items]
-        lh_ps = [p for items in buckets[m_i]["L"].values() for p, _, _, _ in items]
+        rh_ps = [p for items in buckets[m_i]["R"].values() for p, *_ in items]
+        lh_ps = [p for items in buckets[m_i]["L"].values() for p, *_ in items]
         rh_ranges.append((min(rh_ps), max(rh_ps)) if rh_ps else None)
         lh_ranges.append((min(lh_ps), max(lh_ps)) if lh_ps else None)
 

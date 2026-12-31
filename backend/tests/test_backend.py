@@ -2213,3 +2213,265 @@ def test_youtube_url_import_options_js_runtimes_and_no_ffprobe_postprocessor(tmp
 
 
 
+
+
+def _score_note_ids(musicxml: str) -> list[str]:
+    return [n.get("id") for n in ET.fromstring(musicxml).iter("note") if n.find("rest") is None]
+
+
+def test_staff_editing_note_ids_link_every_notehead_to_a_song_note() -> None:
+    """Every printed notehead carries its song note id: unique, tie-aware, and merge-aware."""
+    notes = [
+        {"id": "n_0", "pitch": 72, "onset": 0.0, "offset": 0.48, "velocity": 80, "hand": "R"},
+        # Off-beat dotted-half: engraved as tied noteheads
+        {"id": "n_1", "pitch": 76, "onset": 0.5, "offset": 1.75, "velocity": 80, "hand": "R"},
+        # Two detections of the same key on one tick collapse into a single notehead
+        {"id": "n_2", "pitch": 48, "onset": 0.0, "offset": 0.98, "velocity": 70, "hand": "L"},
+        {"id": "ed_x9", "pitch": 48, "onset": 0.01, "offset": 0.98, "velocity": 60, "hand": "L"},
+        {"id": "n_3", "pitch": 50, "onset": 1.0, "offset": 1.98, "velocity": 70, "hand": "L"},
+        {"id": "n_4", "pitch": 52, "onset": 1.5, "offset": 1.98, "velocity": 70, "hand": "L", "deactivated": True},
+    ]
+    res = engrave_piano_score(notes, bpm=120.0, time_signature="4/4", preserve_manual_hands=True, skip_hand_split=True)
+    ids = _score_note_ids(res.musicxml)
+    assert None not in ids
+    assert len(ids) == len(set(ids)), "MusicXML ids must be unique"
+    assert "n_2..ed_x9" in ids
+    assert "n_4" not in ids
+    linked = {part for i in ids for part in i.split(".s")[0].split("..")}
+    assert linked == {"n_0", "n_1", "n_2", "ed_x9", "n_3"}
+    tied = [i for i in ids if i.startswith("n_1")]
+    assert len(tied) >= 2 and tied[0] == "n_1" and all(".s" in t for t in tied[1:])
+
+    # Duplicate or XML-unsafe ids are left off instead of producing an invalid document
+    odd = [dict(notes[0], id="1 bad id"), dict(notes[2], id="dup"), dict(notes[4], id="dup")]
+    odd_ids = _score_note_ids(engrave_piano_score(odd, bpm=120.0, time_signature="4/4").musicxml)
+    assert [i for i in odd_ids if i] == ["dup"]
+
+
+def _isolated_library(tmp_path: Path, monkeypatch):
+    import app.core.db as db_mod
+    import app.features.library.router as lib_mod
+
+    for name in ("SCORES_DIR", "AUDIO_DIR"):
+        d = tmp_path / name.lower()
+        d.mkdir()
+        if hasattr(lib_mod, name):
+            monkeypatch.setattr(lib_mod, name, d)
+    monkeypatch.setattr(db_mod, "DB_PATH", tmp_path / "library.sqlite3")
+    db_mod.init_db()
+    from app.main import app
+
+    return db_mod, TestClient(app)
+
+
+def _save_scale_song(db_mod, song_id: str, **settings) -> list[dict]:
+    notes = [
+        {"id": f"n_{i}", "pitch": 48 + i, "onset": i * 0.5, "offset": i * 0.5 + 0.45, "velocity": 80,
+         "hand": "L" if i < 12 else "R", "hand_locked": False}
+        for i in range(24)
+    ]
+    res = engrave_piano_score(notes, bpm=120.0, time_signature="4/4", preserve_manual_hands=True, skip_hand_split=True)
+    xml_path = Path(db_mod.DB_PATH).parent / f"{song_id}.musicxml"
+    xml_path.write_text(res.musicxml, encoding="utf-8")
+    db_mod.save_song(
+        {
+            "musicxml_path": str(xml_path),
+            "id": song_id, "title": song_id, "created_at": 1.0, "duration_sec": 12.0, "bpm": 120.0,
+            "key_signature": res.key_signature, "time_signature": "4/4", "note_count": len(notes),
+            "has_audio": False, "settings": {"quantize_grid": 4, "split_point": 60, **settings},
+            "notes": res.notes, "pedals": [], "measures": res.measures, "waveform": [],
+        }
+    )
+    return res.notes
+
+
+def test_note_edit_saves_clef_and_split_rules_so_undo_restores_both(tmp_path: Path, monkeypatch) -> None:
+    db_mod, client = _isolated_library(tmp_path, monkeypatch)
+    notes = _save_scale_song(db_mod, "rules1")
+    default_rules = {"staff1_clef": "G", "staff2_clef": "auto", "measure_clefs": [], "measure_split_points": []}
+    base = client.put("/api/songs/rules1/notes", json={"notes": notes, "rules": default_rules}).json()
+
+    edited = [dict(n, hand="R") if n["id"] in ("n_8", "n_9") else n for n in base["notes"]]
+    rules = {
+        **default_rules,
+        "measure_clefs": [{"start_bar": 2, "end_bar": 2, "staff": 2, "clef": "G"}],
+        "measure_split_points": [{"start_bar": 3, "end_bar": 3, "split_point": 56}],
+    }
+    changed = client.put("/api/songs/rules1/notes", json={"notes": edited, "rules": rules}).json()
+    assert changed["settings"]["measure_clefs"] == rules["measure_clefs"]
+    assert changed["settings"]["measure_split_points"] == rules["measure_split_points"]
+    bar2 = ET.fromstring(changed["musicxml"]).findall(".//measure")[1]
+    assert any(c.get("number") == "2" and c.findtext("sign") == "G" for c in bar2.iter("clef"))
+    assert {n["id"]: n["hand"] for n in changed["notes"]}["n_8"] == "R"
+
+    # A plain note edit must not drop saved rules
+    kept = client.put("/api/songs/rules1/notes", json={"notes": changed["notes"]}).json()
+    assert kept["settings"]["measure_clefs"] == rules["measure_clefs"]
+
+    undone = client.put("/api/songs/rules1/notes", json={"notes": base["notes"], "rules": default_rules}).json()
+    assert undone["musicxml"] == base["musicxml"]
+    assert [n["hand"] for n in undone["notes"]] == [n["hand"] for n in base["notes"]]
+
+
+def test_import_bpm_change_keeps_edited_clef_rule(tmp_path: Path, monkeypatch) -> None:
+    """Changing BPM and an existing clef rule together must not silently drop the clef change."""
+    db_mod, client = _isolated_library(tmp_path, monkeypatch)
+    old = [{"start_bar": 1, "end_bar": 1, "staff": 2, "clef": "G"}]
+    new = [{"start_bar": 2, "end_bar": 3, "staff": 2, "clef": "G"}]
+    _save_scale_song(db_mod, "imp1", source="musicxml_import", measure_clefs=old)
+    out = client.post(
+        "/api/songs/imp1/engrave",
+        json={"bpm": 90.0, "time_signature": "4/4", "quantize_grid": 4, "split_point": 60, "measure_clefs": new},
+    ).json()
+    assert out["settings"]["measure_clefs"] == new
+    assert abs(out["bpm"] - 90.0) < 0.1
+
+
+class _FakeDevice:
+    def __init__(self, kind: str) -> None:
+        self.type = kind
+
+
+class _FakeTranscriber:
+    def __init__(self, kind: str, fail_at: tuple = (), error: str = "CUDA out of memory. Tried to allocate 5.69 GiB") -> None:
+        self.device = _FakeDevice(kind)
+        self.fail_at = fail_at
+        self.error = error
+        self.batches: list[int] = []
+
+    def transcribe(self, _path, *, batch_size: int, **_kw):
+        self.batches.append(batch_size)
+        if batch_size in self.fail_at:
+            raise RuntimeError(self.error)
+        return f"{self.device.type}:{batch_size}"
+
+
+def test_issue9_out_of_memory_steps_down_to_smaller_batch_then_cpu(monkeypatch) -> None:
+    import pytest
+
+    from app.core import engine
+
+    cpu = _FakeTranscriber("cpu")
+    low_memory: list[bool] = []
+    monkeypatch.setattr(engine, "get_transcriber", lambda device=None: cpu)
+    monkeypatch.setattr(engine, "release_gpu_transcriber", lambda: None)
+    monkeypatch.setattr(engine, "_set_low_memory_attention", low_memory.append)
+
+    ok = _FakeTranscriber("cuda")
+    assert engine.transcribe_with_fallback(ok, Path("a.wav")) == ("cuda:2", ok)
+    assert low_memory == []
+
+    msgs: list[str] = []
+    tight = _FakeTranscriber("cuda", fail_at=(2,))
+    assert engine.transcribe_with_fallback(tight, Path("a.wav"), on_retry=msgs.append) == ("cuda:1", tight)
+    assert tight.batches == [2, 1] and low_memory == [True, False] and len(msgs) == 1
+
+    msgs.clear()
+    full = _FakeTranscriber("cuda", fail_at=(2, 1), error="HIP out of memory")
+    assert engine.transcribe_with_fallback(full, Path("a.wav"), on_retry=msgs.append) == ("cpu:1", cpu)
+    assert len(msgs) == 2 and "CPU" in msgs[-1]
+
+    # Real bugs still surface instead of being retried
+    broken = _FakeTranscriber("cuda", fail_at=(2,), error="shape mismatch")
+    with pytest.raises(RuntimeError, match="shape mismatch"):
+        engine.transcribe_with_fallback(broken, Path("a.wav"))
+    assert broken.batches == [2]
+
+
+def test_issue9_idle_model_unloads_but_never_during_a_job(monkeypatch) -> None:
+    import time
+
+    from app.core import engine
+
+    monkeypatch.setattr(engine, "IDLE_RELEASE_SEC", 0.05)
+    monkeypatch.setattr(engine, "_empty_gpu_cache", lambda: None)
+    monkeypatch.setattr(engine, "_transcribers", {"cuda": object()})
+    with engine.transcriber_session():
+        with engine.transcriber_session():
+            pass
+        time.sleep(0.15)
+        assert engine._transcribers, "must stay loaded while another job runs"
+    deadline = time.time() + 3
+    while engine._transcribers and time.time() < deadline:
+        time.sleep(0.02)
+    assert not engine._transcribers
+
+
+def _fake_kfd(tmp_path: Path, *versions: int) -> Path:
+    root = tmp_path / "nodes"
+    for i, ver in enumerate(versions):
+        (root / str(i)).mkdir(parents=True)
+        (root / str(i) / "properties").write_text(f"cpu_cores_count 0\ngfx_target_version {ver}\nvendor_id 4098\n")
+    return root
+
+
+def test_issue9_detects_supported_amd_gpus_on_linux_only(tmp_path: Path, monkeypatch) -> None:
+    from app.core import plugins
+
+    # CPU node, Radeon 860M, RX 9070 XT, RX 6800 (manual setup only)
+    nodes = _fake_kfd(tmp_path, 0, 110502, 120001, 100300)
+    monkeypatch.setattr(plugins.sys, "platform", "linux")
+    assert plugins.detect_amd_gfx_targets(nodes) == ["gfx1152", "gfx1201"]
+    assert plugins.detect_amd_gfx_targets(tmp_path / "missing") == []
+    monkeypatch.setattr(plugins.sys, "platform", "win32")
+    assert plugins.detect_amd_gfx_targets(nodes) == []
+
+
+def test_issue9_rocm_install_is_slim_tested_and_falls_back_to_cpu(tmp_path: Path, monkeypatch) -> None:
+    from app.core import plugins
+
+    calls: list[list[str]] = []
+    overrides: list[str] = []
+
+    def _fake_install(packages, extra_args=None, timeout=900):
+        args = list(extra_args or [])
+        calls.append(args)
+        if "--overrides" in args:
+            overrides.append(Path(args[args.index("--overrides") + 1]).read_text(encoding="utf-8"))
+        return True, "ok"
+
+    gpu_ok = {"value": True}
+    monkeypatch.setattr(plugins, "DATA_DIR", tmp_path)
+    monkeypatch.setattr(plugins, "_install_packages", _fake_install)
+    monkeypatch.setattr(plugins, "_find_uv", lambda: "uv")
+    monkeypatch.setattr(plugins, "_can_access_amd_driver", lambda: True)
+    monkeypatch.setattr(plugins, "_torch_gpu_smoke_test", lambda: (gpu_ok["value"], "invalid device function"))
+
+    ok, msg = plugins._install_rocm_torch(["gfx1152"], replace=False, on_msg=lambda _m: None)
+    assert ok and "AMD" in msg and len(calls) == 1
+    assert calls[0][-1] == "https://download.pytorch.org/whl/rocm7.14"
+    assert "rocm-sdk-device-gfx942 ;" in overrides[0] and "gfx1152" not in overrides[0]
+
+    calls.clear()
+    gpu_ok["value"] = False
+    ok, msg = plugins._install_rocm_torch(["gfx1152"], replace=False, on_msg=lambda _m: None)
+    assert ok and msg.startswith("Using CPU") and "invalid device function" in msg
+    assert [c[-1].rsplit("/", 1)[-1] for c in calls] == ["rocm7.14", "rocm10.1", "cpu"]
+    assert plugins._rocm_setup_failed(["gfx1152"]) and not plugins._rocm_setup_failed(["gfx1201"])
+
+    # Without driver access, never replace a working environment
+    calls.clear()
+    monkeypatch.setattr(plugins, "_can_access_amd_driver", lambda: False)
+    ok, msg = plugins._install_rocm_torch(["gfx1152"], replace=True, on_msg=lambda _m: None)
+    assert ok and "render" in msg and calls == []
+
+
+def test_engraver_human_timing_random_pieces_keep_unique_note_ids() -> None:
+    """Dense rubato material exercises every quantization branch that carries note ids."""
+    import random
+
+    for seed in range(6):
+        rng = random.Random(seed)
+        t, raw = 0.0, []
+        for k in range(200):
+            t += 0.3 * rng.choice([0.25, 0.5, 0.5, 1, 1]) * (1 + rng.uniform(-0.06, 0.06))
+            raw += [(p, t, t + rng.uniform(0.08, 0.9)) for p in rng.sample(range(60, 90), rng.choice([1, 2, 3]))]
+            if k % 4 == 0:
+                raw.append((rng.randrange(28, 58), t, t + rng.uniform(0.3, 1.8)))
+        notes = [
+            {"id": f"n_{i}", "pitch": p, "onset": on, "offset": off, "velocity": 80}
+            for i, (p, on, off) in enumerate(raw)
+        ]
+        for grid in (4, 8, 16):
+            ids = _score_note_ids(engrave_piano_score(notes, time_signature="auto", quantize_grid=grid).musicxml)
+            assert None not in ids and len(ids) == len(set(ids))

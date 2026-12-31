@@ -27,6 +27,13 @@ export interface MeasureSplitRule {
   split_point: number;
 }
 
+export interface ScoreRules {
+  staff1_clef: "G" | "F";
+  staff2_clef: "auto" | "F" | "G";
+  measure_clefs: MeasureClefRule[];
+  measure_split_points: MeasureSplitRule[];
+}
+
 export type CleanupNotesMode = "stem_ghosts" | "stem_monophonic" | "quiet_notes";
 export type CleanupNotesAction = "preview" | "deactivate" | "delete" | "restore" | "delete_deactivated";
 
@@ -263,6 +270,7 @@ export interface SongDetail extends SongSummary {
 export interface SystemInfo {
   cuda_available: boolean;
   gpu_name: string | null;
+  gpu_backend?: "cuda" | "rocm" | null;
   default_device: "cuda" | "cpu";
   checkpoint_local: string | null;
   model_version: string;
@@ -537,11 +545,11 @@ export const api = {
 
   pollJob: (jobId: string) => jsonFetch<TranscribeJob>(`/api/transcribe/${jobId}`),
 
-  updateNotes: (songId: string, notes: NoteEvent[], reEngrave = true) =>
+  updateNotes: (songId: string, notes: NoteEvent[], reEngrave = true, rules?: ScoreRules) =>
     jsonFetch<SongDetail>(`/api/songs/${songId}/notes`, {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ notes, re_engrave: reEngrave }),
+      body: JSON.stringify({ notes, re_engrave: reEngrave, rules }),
     }),
 
   reEngrave: (songId: string, opts: ReEngraveOptions) =>

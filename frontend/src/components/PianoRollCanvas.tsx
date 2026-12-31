@@ -9,14 +9,15 @@
  *   • Right-click -> clean desktop context menu (Flip Hand, Finger 1-5, Loop Bar, Delete)
  */
 
-import React, { useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { Application, Container, Graphics, NineSliceSprite, Sprite, Texture } from "pixi.js";
-import { ArrowLeftRight, Eye, EyeOff, Merge, Repeat, Trash2, X } from "lucide-react";
+import { ArrowLeftRight, Eye, EyeOff, Merge, Trash2, X } from "lucide-react";
 import { masterClock } from "../audio/masterClock";
 import { pianoEngine } from "../audio/pianoEngine";
 import { getHandPalette } from "../midi/midiSettings";
 import { midiToName } from "../midi/theory";
 import { useStudioStore } from "../store/studioStore";
+import { NoteContextMenu } from "./NoteContextMenu";
 import { KEY_BY_PITCH, PIANO_GEOMETRY } from "./pianoGeometry";
 
 interface VisibleRect {
@@ -197,9 +198,6 @@ interface ContextMenuState {
   x: number;
   y: number;
   noteId: string;
-  pitch: number;
-  hand: "L" | "R";
-  onset: number;
 }
 
 export const PianoRollCanvas: React.FC = () => {
@@ -235,21 +233,8 @@ export const PianoRollCanvas: React.FC = () => {
   const deleteSelectedNote = useStudioStore((s) => s.deleteSelectedNote);
   const updateNoteTiming = useStudioStore((s) => s.updateNoteTiming);
   const setRollLookaheadSec = useStudioStore((s) => s.setRollLookaheadSec);
-  const setLoop = useStudioStore((s) => s.setLoop);
 
-  useEffect(() => {
-    if (!ctxMenu) return;
-    const close = () => setCtxMenu(null);
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setCtxMenu(null);
-    };
-    window.addEventListener("pointerdown", close);
-    window.addEventListener("keydown", onKey);
-    return () => {
-      window.removeEventListener("pointerdown", close);
-      window.removeEventListener("keydown", onKey);
-    };
-  }, [ctxMenu]);
+  const closeCtxMenu = useCallback(() => setCtxMenu(null), []);
 
   useEffect(() => {
     const host = hostRef.current;
@@ -1181,12 +1166,9 @@ export const PianoRollCanvas: React.FC = () => {
     }
     if (!selectedNoteIds.includes(hit.id)) selectNote(hit.id);
     setCtxMenu({
-      x: Math.min(window.innerWidth - 210, e.clientX),
-      y: Math.min(window.innerHeight - 190, e.clientY),
+      x: e.clientX,
+      y: e.clientY,
       noteId: hit.id,
-      pitch: hit.pitch,
-      hand: hit.hand,
-      onset: hit.onset,
     });
   };
 
@@ -1342,127 +1324,8 @@ export const PianoRollCanvas: React.FC = () => {
         </div>
       )}
 
-      {/* Right-Click Context Menu */}
       {ctxMenu && (
-        <div
-          onPointerDown={(e) => e.stopPropagation()}
-          style={{ left: ctxMenu.x, top: ctxMenu.y }}
-          className="surface-popover fixed z-50 w-[230px] rounded-md py-1 text-[13.5px]"
-        >
-          <div className="px-3 py-1.5 border-b border-[var(--color-border-hairline)] flex items-center justify-between text-[12.5px] text-[var(--color-text-muted)]">
-            <span className="mono-num text-[var(--color-text-primary)] font-semibold">{midiToName(ctxMenu.pitch)}</span>
-            <span>{ctxMenu.hand === "L" ? "Left Hand" : "Right Hand"}</span>
-          </div>
-          <button
-            onClick={() => {
-              setCtxMenu(null);
-              void flipSelectedNoteHand();
-            }}
-            className="w-full flex items-center justify-between px-3 py-2 hover:bg-[var(--color-bg-hover)] text-[var(--color-text-primary)] cursor-pointer"
-          >
-            <span className="flex items-center gap-2">
-              <ArrowLeftRight className="w-4 h-4 text-[var(--color-text-secondary)]" />
-              Flip Hand
-            </span>
-            <span className="mono-num text-[12px] text-[var(--color-text-muted)]">H</span>
-          </button>
-          <button
-            onClick={() => {
-              setCtxMenu(null);
-              void toggleSelectedNotesDeactivated();
-            }}
-            className="w-full flex items-center justify-between px-3 py-2 hover:bg-[var(--color-bg-hover)] text-[var(--color-text-primary)] cursor-pointer"
-          >
-            <span className="flex items-center gap-2">
-              {selectedNote?.deactivated ? (
-                <Eye className="w-4 h-4 text-[var(--color-text-secondary)]" />
-              ) : (
-                <EyeOff className="w-4 h-4 text-[var(--color-text-secondary)]" />
-              )}
-              {selectedNote?.deactivated ? "Reactivate in Score" : "Deactivate (Hide in Score)"}
-            </span>
-          </button>
-          {selectedNoteIds.length >= 2 && (
-            <button
-              onClick={() => {
-                setCtxMenu(null);
-                void joinSelectedNotes();
-              }}
-              className="w-full flex items-center justify-between px-3 py-2 hover:bg-[var(--color-bg-hover)] text-[var(--color-text-primary)] cursor-pointer"
-            >
-              <span className="flex items-center gap-2">
-                <Merge className="w-4 h-4 text-[var(--color-text-secondary)]" />
-                Join Selected Notes
-              </span>
-              <span className="mono-num text-[12px] text-[var(--color-text-muted)]">J</span>
-            </button>
-          )}
-          <button
-            onClick={() => {
-              setCtxMenu(null);
-              const m = currentSong?.measures.find((x) => ctxMenu.onset >= x.start_sec && ctxMenu.onset < x.end_sec);
-              if (m) setLoop(true, m.start_sec, m.end_sec);
-            }}
-            className="w-full flex items-center justify-between px-3 py-2 hover:bg-[var(--color-bg-hover)] text-[var(--color-text-primary)] cursor-pointer"
-          >
-            <span className="flex items-center gap-2">
-              <Repeat className="w-4 h-4 text-[var(--color-text-secondary)]" />
-              Loop This Bar
-            </span>
-          </button>
-          <div className="px-3 py-2 flex items-center justify-between border-t border-[var(--color-border-hairline)]">
-            <span className="text-[12.5px] text-[var(--color-text-muted)]">Pitch</span>
-            <div className="flex gap-1">
-              {[
-                { d: -12, lbl: "-8va" },
-                { d: -1, lbl: "-1" },
-                { d: 1, lbl: "+1" },
-                { d: 12, lbl: "+8va" },
-              ].map((p) => (
-                <button
-                  key={p.lbl}
-                  onClick={() => {
-                    setCtxMenu(null);
-                    void nudgeSelectedNotesPitch(p.d);
-                  }}
-                  className="px-1.5 h-6 rounded mono-num text-[11.5px] bg-[var(--color-bg-canvas)] hover:bg-[#eceae4] hover:text-[#141416] text-[var(--color-text-secondary)] cursor-pointer"
-                >
-                  {p.lbl}
-                </button>
-              ))}
-            </div>
-          </div>
-          <div className="px-3 py-2 flex items-center justify-between border-t border-[var(--color-border-hairline)]">
-            <span className="text-[12.5px] text-[var(--color-text-muted)]">Finger</span>
-            <div className="flex gap-1">
-              {[1, 2, 3, 4, 5].map((f) => (
-                <button
-                  key={f}
-                  onClick={() => {
-                    setCtxMenu(null);
-                    void setSelectedNoteFinger(f);
-                  }}
-                  className="w-6 h-6 rounded mono-num text-[12.5px] bg-[var(--color-bg-canvas)] hover:bg-[#eceae4] hover:text-[#141416] text-[var(--color-text-secondary)] cursor-pointer"
-                >
-                  {f}
-                </button>
-              ))}
-            </div>
-          </div>
-          <button
-            onClick={() => {
-              setCtxMenu(null);
-              void deleteSelectedNote();
-            }}
-            className="w-full flex items-center justify-between px-3 py-2 border-t border-[var(--color-border-hairline)] hover:bg-rose-500/12 text-[var(--color-midi-miss)] cursor-pointer"
-          >
-            <span className="flex items-center gap-2">
-              <Trash2 className="w-4 h-4" />
-              Delete
-            </span>
-            <span className="mono-num text-[12px]">Del</span>
-          </button>
-        </div>
+        <NoteContextMenu x={ctxMenu.x} y={ctxMenu.y} noteId={ctxMenu.noteId} onClose={closeCtxMenu} />
       )}
     </div>
   );

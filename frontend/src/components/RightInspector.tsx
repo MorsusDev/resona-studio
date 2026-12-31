@@ -16,7 +16,7 @@ import {
   RefreshCw,
   Wand2,
 } from "lucide-react";
-import type { FollowMode, MeasureClefRule, MeasureSplitRule, StemModelId } from "../api/client";
+import type { FollowMode, MeasureClefRule, MeasureSplitRule, ScoreRules, StemModelId } from "../api/client";
 import { masterClock } from "../audio/masterClock";
 import { PIANO_TONES, type PianoToneId } from "../audio/pianoEngine";
 import {
@@ -35,6 +35,7 @@ import {
   type ScoreFont,
 } from "../store/studioStore";
 import { MidiHardwarePanel } from "./MidiHardwarePanel";
+import { songScoreRules } from "../store/scoreRules";
 import { MeasureOverridesSection, WrongNoteCleanupCard } from "./ScoreMeasureTools";
 import { StudioSelect, StudioSlider, StudioSwitch } from "./ui/StudioControls";
 
@@ -207,23 +208,20 @@ export const RightInspector: React.FC = () => {
     setScoreDynamics(Boolean(currentSong.settings?.show_dynamics ?? true));
     setScoreRubato(Boolean(currentSong.settings?.rubato_beat_track ?? false));
     setScoreAutoOttava(Boolean(currentSong.settings?.auto_ottava ?? true));
-    const s1 = String(currentSong.settings?.staff1_clef ?? "G").toUpperCase();
-    setStaff1Clef(s1 === "F" ? "F" : "G");
-    const s2 = String(currentSong.settings?.staff2_clef ?? "auto").toLowerCase();
-    setStaff2Clef(s2 === "f" ? "F" : s2 === "g" ? "G" : "auto");
-    setMeasureClefs(
-      Array.isArray(currentSong.settings?.measure_clefs)
-        ? (currentSong.settings.measure_clefs as MeasureClefRule[])
-        : []
-    );
-    setMeasureSplitPoints(
-      Array.isArray(currentSong.settings?.measure_split_points)
-        ? (currentSong.settings.measure_split_points as MeasureSplitRule[])
-        : []
-    );
     const hs = String(currentSong.settings?.hand_size ?? "M");
     setHandSize(hs === "S" || hs === "L" ? hs : "M");
   }, [currentSong?.id, currentSong?.key_signature, currentSong?.bpm, currentSong?.time_signature]);
+
+  // Saved clef & split rules also change from the staff's right-click menu and undo
+  const savedRulesKey = currentSong ? JSON.stringify(songScoreRules(currentSong)) : "";
+  useEffect(() => {
+    if (!savedRulesKey) return;
+    const rules = JSON.parse(savedRulesKey) as ScoreRules;
+    setStaff1Clef(rules.staff1_clef);
+    setStaff2Clef(rules.staff2_clef);
+    setMeasureClefs(rules.measure_clefs);
+    setMeasureSplitPoints(rules.measure_split_points);
+  }, [currentSong?.id, savedRulesKey]);
 
   const engravedTranspose = Number(currentSong?.settings?.transpose ?? 0);
   const transposePendingScore = Boolean(currentSong && transpose !== engravedTranspose);
@@ -1295,7 +1293,7 @@ export const RightInspector: React.FC = () => {
               options={
                 system?.cuda_available
                   ? [
-                      { value: "cuda", label: "NVIDIA GPU" },
+                      { value: "cuda", label: system.gpu_backend === "rocm" ? "AMD GPU" : "NVIDIA GPU" },
                       { value: "cpu", label: "CPU" },
                     ]
                   : [{ value: "cpu", label: "CPU" }]

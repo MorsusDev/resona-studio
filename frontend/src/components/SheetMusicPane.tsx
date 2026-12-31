@@ -4,6 +4,7 @@
  * - MuseScore 4 `Leland` SMuFL engraving (+ Bravura / Petaluma via Score inspector)
  * - Auto Dynamics (pp..ff), Sustain Pedal (Ped./*), Chord Symbols, & Ergonomic Fingerings (1-5)
  * - Exact per-note live SVG highlighting + click-any-note seeking + smooth active-bar scroll
+ * - Click a bar to select it (Shift+click for a range); right-click notes or bars to edit them
  * - Memory Fade (blinds chosen % of measures for active memorization drills; hover to peek)
  */
 
@@ -13,7 +14,11 @@ import { VerovioToolkit } from "verovio/esm";
 import { ChevronDown, ChevronUp, Moon, Pencil, Printer, SplitSquareVertical, Sun, Trash2, X, ZoomIn, ZoomOut } from "lucide-react";
 import { masterClock } from "../audio/masterClock";
 import { pianoEngine } from "../audio/pianoEngine";
+import type { BarRange } from "../store/scoreRules";
 import { useStudioStore } from "../store/studioStore";
+import { BarContextMenu } from "./BarContextMenu";
+import { NoteContextMenu } from "./NoteContextMenu";
+import { decodeScoreNoteId, linkScoreNotes } from "./scoreNoteIds";
 import { StudioSelect } from "./ui/StudioControls";
 import { buildTimemapIntervals, type TimemapEntry, type TimemapNoteInterval } from "./verovioTimemap";
 
@@ -24,6 +29,15 @@ const ANNOT_COLORS: ReadonlyArray<{ id: string | null; label: string; bg: string
   { id: "emerald", label: "Emerald", bg: "rgba(72, 184, 132, 0.16)", border: "rgba(72, 184, 132, 0.65)", swatch: "bg-[#48b884]" },
   { id: "rose", label: "Rose", bg: "rgba(217, 100, 107, 0.16)", border: "rgba(217, 100, 107, 0.65)", swatch: "bg-[#d9646b]" },
 ];
+
+const NOTE_HIT_RADIUS_PX = 7;
+const BAR_HIT_MARGIN_PX = 48;
+
+function distanceToRect(x: number, y: number, r: DOMRect): number {
+  return Math.hypot(Math.max(r.left - x, 0, x - r.right), Math.max(r.top - y, 0, y - r.bottom));
+}
+
+type StaffMenu = { x: number; y: number } & ({ kind: "note"; noteId: string; bar: number | null } | { kind: "bar" });
 
 let vrvPromise: Promise<VerovioToolkit> | null = null;
 let vrvCachedInstance: VerovioToolkit | null = null;
@@ -107,6 +121,10 @@ export const SheetMusicPane: React.FC = () => {
   const noteElByIdRef = useRef<Map<string, Element>>(new Map());
   const timemapEntriesRef = useRef<TimemapNoteInterval[]>([]);
   const measureElByNumRef = useRef<Map<number, SVGGElement>>(new Map());
+  /** SVG note element id -> song note ids it stands for */
+  const noteLinksRef = useRef<Map<string, string[]>>(new Map());
+  const [staffMenu, setStaffMenu] = useState<StaffMenu | null>(null);
+  const closeStaffMenu = useCallback(() => setStaffMenu(null), []);
   const activeNoteElsRef = useRef<Set<Element>>(new Set());
   const nextActivePoolRef = useRef<Set<Element>>(new Set());
   const lastScrolledMeasureRef = useRef<number>(-1);
@@ -126,6 +144,11 @@ export const SheetMusicPane: React.FC = () => {
   const upsertAnnotation = useStudioStore((s) => s.upsertAnnotation);
   const toggleDarkSheetPaper = useStudioStore((s) => s.toggleDarkSheetPaper);
   const seek = useStudioStore((s) => s.seek);
+  const selectedNoteIds = useStudioStore((s) => s.selectedNoteIds);
+  const selectedBars = useStudioStore((s) => s.selectedBars);
+  const selectNote = useStudioStore((s) => s.selectNote);
+  const selectNotes = useStudioStore((s) => s.selectNotes);
+  const selectBars = useStudioStore((s) => s.selectBars);
 
   // Render engraved Grand-Staff SVG pages via Verovio WASM
   useEffect(() => {
@@ -225,6 +248,12 @@ export const SheetMusicPane: React.FC = () => {
 
         timemapEntriesRef.current = intervals;
         noteTimeMapRef.current = idToFirstTime;
+        noteLinksRef.current = linkScoreNotes(
+          elById.keys(),
+          (currentSong.notes ?? []).filter((n) => !n.deactivated),
+          (id) => idToFirstTime.get(id),
+          (id) => (vrv.getMIDIValuesForElement(id) as { pitch?: number } | undefined)?.pitch
+        );
         activeNoteElsRef.current.clear();
         lastScrolledMeasureRef.current = -1;
         setSvgVersion((v) => v + 1);
@@ -514,19 +543,79 @@ export const SheetMusicPane: React.FC = () => {
     setDraftColor(existing?.color ?? (existing ? null : "amber"));
   };
 
+  /** Notehead at (or within a few pixels of) the pointer. */
+  const noteElAt = (measureEl: SVGGElement | null, target: Element, x: number, y: number): Element | null => {
+    const direct = target.closest("g.note");
+    if (direct) return direct;
+    let best: Element | null = null;
+    let bestDist = NOTE_HIT_RADIUS_PX;
+    measureEl?.querySelectorAll("g.note").forEach((el) => {
+      const head = el.querySelector("g.notehead") ?? el;
+      const dist = distanceToRect(x, y, head.getBoundingClientRect());
+      if (dist < bestDist) {
+        best = el;
+        bestDist = dist;
+      }
+    });
+    return best;
+  };
+
+  /**
+   * Bar at the pointer. Blank paper between staff lines hits no SVG shape, so fall back to the
+   * nearest staff lines (a bar's own outline is unreliable: ties and pedal lines spill past it).
+   */
+  const measureElAt = (target: Element, x: number, y: number): SVGGElement | null => {
+    const direct = target.closest("g.measure") as SVGGElement | null;
+    if (direct) return direct;
+    let best: SVGGElement | null = null;
+    let bestDist = BAR_HIT_MARGIN_PX;
+    target.closest(".vrv-page")?.querySelectorAll<SVGGElement>("g.measure").forEach((el) => {
+      const lines = el.querySelectorAll<SVGPathElement>(":scope > g.staff > path");
+      if (lines.length === 0) return;
+      const top = lines[0].getBoundingClientRect();
+      const bottom = lines[lines.length - 1].getBoundingClientRect();
+      if (x < top.left || x > top.right) return;
+      const dist = Math.max(top.top - y, 0, y - bottom.bottom);
+      if (dist < bestDist) {
+        best = el;
+        bestDist = dist;
+      }
+    });
+    return best;
+  };
+
+  const barNumberOf = (measureEl: SVGGElement | null): number | null => {
+    const num = parseInt(measureEl?.dataset.measureNum ?? "", 10);
+    return Number.isNaN(num) ? null : num;
+  };
+
   const handleStageClick = (e: React.MouseEvent<HTMLDivElement>) => {
     if (!currentSong) return;
     const target = e.target as Element | null;
     if (!target) return;
+    const measureEl = measureElAt(target, e.clientX, e.clientY);
+    const bar = barNumberOf(measureEl);
 
     if (annotateMode) {
-      const measureG = target.closest("g.measure") as SVGGElement | null;
-      const mNumStr = measureG?.dataset.measureNum;
-      if (mNumStr) {
-        openMeasureEditor(parseInt(mNumStr, 10));
-      }
+      if (bar !== null) openMeasureEditor(bar);
       return;
     }
+
+    if (e.ctrlKey || e.metaKey) {
+      const el = noteElAt(measureEl, target, e.clientX, e.clientY);
+      (el ? noteLinksRef.current.get(el.id) ?? [] : []).forEach((id) => selectNote(id, true));
+      return;
+    }
+
+    if (e.shiftKey && bar !== null) {
+      const from = selectedBars ?? { start: bar, end: bar };
+      selectBars({ start: Math.min(from.start, bar), end: Math.max(from.end, bar) });
+      return;
+    }
+
+    // A plain click never leaves notes selected, so Delete can't remove one by accident
+    selectNote(null);
+    if (bar !== null) selectBars({ start: bar, end: bar });
 
     const noteG = target.closest("g.note");
     if (noteG?.id) {
@@ -536,15 +625,89 @@ export const SheetMusicPane: React.FC = () => {
         return;
       }
     }
+    const meta = bar !== null ? currentSong.measures.find((m) => m.number === bar) : undefined;
+    if (meta) seek(meta.start_sec);
+  };
 
-    const measureG = target.closest("g.measure") as SVGGElement | null;
-    const mNumStr = measureG?.dataset.measureNum;
-    if (mNumStr) {
-      const mNum = parseInt(mNumStr, 10);
-      const meta = currentSong.measures.find((m) => m.number === mNum);
-      if (meta) seek(meta.start_sec);
+  const openBarMenu = (x: number, y: number, bar: number) => {
+    const inSelection = selectedBars && selectedBars.start <= bar && bar <= selectedBars.end;
+    if (!inSelection) selectBars({ start: bar, end: bar });
+    setStaffMenu({ kind: "bar", x, y });
+  };
+
+  const handleStageContextMenu = (e: React.MouseEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    const target = e.target as Element | null;
+    // Generated sight-reading exercises aren't saved songs, so there is nothing to edit
+    if (!currentSong || !target || currentSong.id.startsWith("exercise_")) return;
+    const { clientX: x, clientY: y } = e;
+    const measureEl = measureElAt(target, x, y);
+    const bar = barNumberOf(measureEl);
+    const noteEl = noteElAt(measureEl, target, x, y);
+    const noteIds = noteEl ? noteLinksRef.current.get(noteEl.id) ?? [] : [];
+
+    if (noteIds.length > 0) {
+      if (!noteIds.every((id) => selectedNoteIds.includes(id))) selectNotes(noteIds);
+      setStaffMenu({ kind: "note", x, y, noteId: noteIds[0], bar });
+    } else if (bar !== null) {
+      openBarMenu(x, y, bar);
+    } else {
+      setStaffMenu(null);
     }
   };
+
+  // Outline selected noteheads
+  useEffect(() => {
+    const selected = new Set(selectedNoteIds);
+    noteElByIdRef.current.forEach((el, elId) => {
+      const ids = noteLinksRef.current.get(elId) ?? decodeScoreNoteId(elId);
+      el.classList.toggle("vrv-selected", selected.size > 0 && ids.some((id) => selected.has(id)));
+    });
+  }, [selectedNoteIds, svgVersion]);
+
+  // Shade selected bars inside the SVG itself, so the shading scales and scrolls with the score
+  useEffect(() => {
+    const stage = stageRef.current;
+    if (!stage) return;
+    stage.querySelectorAll("rect.vrv-bar-selected").forEach((el) => el.remove());
+    if (!selectedBars) return;
+    measureElByNumRef.current.forEach((measureEl, num) => {
+      if (num < selectedBars.start || num > selectedBars.end) return;
+      const page = measureEl.closest<HTMLElement>(".vrv-page");
+      // Off-screen pages skip layout (`content-visibility: auto`) and would measure as empty
+      if (page) page.style.contentVisibility = "visible";
+      let box: { x1: number; y1: number; x2: number; y2: number } | null = null;
+      measureEl.querySelectorAll<SVGGElement>(":scope > g.staff").forEach((staffEl) => {
+        // Direct child paths of a staff are its lines, which span exactly one bar
+        staffEl.querySelectorAll<SVGPathElement>(":scope > path").forEach((line) => {
+          const b = line.getBBox();
+          box = box
+            ? {
+                x1: Math.min(box.x1, b.x),
+                y1: Math.min(box.y1, b.y),
+                x2: Math.max(box.x2, b.x + b.width),
+                y2: Math.max(box.y2, b.y + b.height),
+              }
+            : { x1: b.x, y1: b.y, x2: b.x + b.width, y2: b.y + b.height };
+        });
+      });
+      if (page) page.style.contentVisibility = "";
+      if (!box) return;
+      const { x1, y1, x2, y2 } = box as { x1: number; y1: number; x2: number; y2: number };
+      const pad = (y2 - y1) * 0.06;
+      const rect = document.createElementNS("http://www.w3.org/2000/svg", "rect");
+      rect.setAttribute("class", "vrv-bar-selected");
+      rect.setAttribute("x", String(x1));
+      rect.setAttribute("y", String(y1 - pad));
+      rect.setAttribute("width", String(x2 - x1));
+      rect.setAttribute("height", String(y2 - y1 + pad * 2));
+      measureEl.prepend(rect);
+    });
+  }, [selectedBars, svgVersion]);
+
+  useEffect(() => setStaffMenu(null), [currentSong?.id]);
+
+  const selectedBarsLabel = (r: BarRange) => (r.start === r.end ? `Bar ${r.start}` : `Bars ${r.start}-${r.end}`);
 
   const measureOptions = useMemo(
     () => currentSong?.measures.map((m) => ({ value: String(m.number), label: `Bar ${m.number}` })) ?? [],
@@ -584,6 +747,21 @@ export const SheetMusicPane: React.FC = () => {
                   onClick={() => void setFollowMode("off")}
                   className="ml-0.5 p-0.5 rounded opacity-60 hover:opacity-100 cursor-pointer"
                   title="Stop Follow Mode"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            )}
+            {selectedBars && (
+              <div
+                className={`inline-flex items-center gap-1.5 h-[30px] pl-2.5 pr-1.5 rounded-md text-[12.5px] font-medium whitespace-nowrap ${pillCls}`}
+                title="Shift+click another bar to select a range. Right-click for editing options."
+              >
+                <span className="mono-num">{selectedBarsLabel(selectedBars)}</span>
+                <button
+                  onClick={() => selectBars(null)}
+                  className="p-0.5 rounded opacity-60 hover:opacity-100 cursor-pointer"
+                  title="Clear bar selection"
                 >
                   <X className="w-3.5 h-3.5" />
                 </button>
@@ -738,6 +916,11 @@ export const SheetMusicPane: React.FC = () => {
               <div
                 ref={stageRef}
                 onClick={handleStageClick}
+                onContextMenu={handleStageContextMenu}
+                onMouseDown={(e) => {
+                  // Shift+click extends the bar range, not a text selection
+                  if (e.shiftKey) e.preventDefault();
+                }}
                 className={`verovio-stage ${annotateMode ? "cursor-crosshair" : ""} ${
                   darkSheetPaper ? "vrv-dark-paper" : ""
                 }`}
@@ -863,6 +1046,35 @@ export const SheetMusicPane: React.FC = () => {
           </div>
         )}
       </div>
+
+      {staffMenu?.kind === "note" && (
+        <NoteContextMenu
+          x={staffMenu.x}
+          y={staffMenu.y}
+          noteId={staffMenu.noteId}
+          onClose={closeStaffMenu}
+          barMenu={
+            staffMenu.bar !== null
+              ? {
+                  label: `Bar ${staffMenu.bar} Options`,
+                  onOpen: () => openBarMenu(staffMenu.x, staffMenu.y, staffMenu.bar as number),
+                }
+              : undefined
+          }
+        />
+      )}
+      {staffMenu?.kind === "bar" && selectedBars && (
+        <BarContextMenu
+          x={staffMenu.x}
+          y={staffMenu.y}
+          range={selectedBars}
+          onClose={closeStaffMenu}
+          onAnnotate={(bar) => {
+            setAnnotateMode(true);
+            openMeasureEditor(bar);
+          }}
+        />
+      )}
     </div>
   );
 };

@@ -159,6 +159,19 @@ input[type="range"].studio-slider::-webkit-slider-thumb:hover {
   stroke: #2e9968 !important;
 }
 
+.verovio-stage svg g.note.vrv-selected,
+.verovio-stage svg g.note.vrv-selected * {
+  fill: #c2410c !important;
+  stroke: #c2410c !important;
+}
+
+.verovio-stage svg rect.vrv-bar-selected {
+  fill: var(--color-rh);
+  fill-opacity: 0.16;
+  stroke: none;
+  pointer-events: none;
+}
+
 .verovio-stage svg g.fing text {
   font-family: var(--font-sans) !important;
   font-style: normal !important;
@@ -200,6 +213,12 @@ input[type="range"].studio-slider::-webkit-slider-thumb:hover {
   stroke: #48b884 !important;
 }
 
+.vrv-dark-paper svg g.note.vrv-selected,
+.vrv-dark-paper svg g.note.vrv-selected * {
+  fill: #ff9d5c !important;
+  stroke: #ff9d5c !important;
+}
+
 .print-only-sheet {
   display: none;
 }
@@ -237,7 +256,8 @@ input[type="range"].studio-slider::-webkit-slider-thumb:hover {
     print-color-adjust: exact;
     -webkit-print-color-adjust: exact;
   }
-  .no-print {
+  .no-print,
+  .verovio-stage svg rect.vrv-bar-selected {
     display: none !important;
   }
   /* Hide widescreen screen-layout stage whenever the portrait print stage is populated */

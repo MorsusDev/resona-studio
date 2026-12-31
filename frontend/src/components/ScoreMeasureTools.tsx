@@ -77,6 +77,15 @@ export const MeasureOverridesSection: React.FC<MeasureOverridesSectionProps> = (
     setClEnd("1");
   }, [song?.id]);
 
+  const selectedBars = useStudioStore((s) => s.selectedBars);
+  useEffect(() => {
+    if (!selectedBars) return;
+    setSpStart(String(selectedBars.start));
+    setSpEnd(String(selectedBars.end));
+    setClStart(String(selectedBars.start));
+    setClEnd(String(selectedBars.end));
+  }, [selectedBars]);
+
   const addSplitRule = () => {
     const sb = Math.max(1, Math.min(maxBar, parseInt(spStart, 10) || 1));
     const eb = Math.max(sb, Math.min(maxBar, parseInt(spEnd, 10) || sb));
@@ -360,6 +369,13 @@ export const WrongNoteCleanupCard: React.FC<WrongNoteCleanupCardProps> = ({ song
     setPreview(null);
     setNotice(null);
   }, [song.id, maxBar]);
+
+  const selectedBars = useStudioStore((s) => s.selectedBars);
+  useEffect(() => {
+    if (!selectedBars) return;
+    setStartBar(String(selectedBars.start));
+    setEndBar(String(selectedBars.end));
+  }, [selectedBars]);
 
   const parsedRange = useMemo(() => {
     const sb = Math.max(1, Math.min(maxBar, parseInt(startBar, 10) || 1));

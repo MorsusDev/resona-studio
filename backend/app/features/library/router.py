@@ -35,11 +35,6 @@ class NotePatch(BaseModel):
     deactivated: bool = False
 
 
-class UpdateNotesRequest(BaseModel):
-    notes: List[NotePatch]
-    re_engrave: bool = True
-
-
 class MeasureClefRule(BaseModel):
     start_bar: int
     end_bar: int
@@ -51,6 +46,21 @@ class MeasureSplitRule(BaseModel):
     start_bar: int
     end_bar: int
     split_point: int = 60
+
+
+class ScoreRules(BaseModel):
+    """Clef and hand-split overrides that travel with a note edit, so undo restores both together."""
+
+    staff1_clef: str = "G"
+    staff2_clef: str = "auto"
+    measure_clefs: List[MeasureClefRule] = []
+    measure_split_points: List[MeasureSplitRule] = []
+
+
+class UpdateNotesRequest(BaseModel):
+    notes: List[NotePatch]
+    re_engrave: bool = True
+    rules: Optional[ScoreRules] = None
 
 
 class ReEngraveRequest(BaseModel):
@@ -258,7 +268,9 @@ def update_song_notes(song_id: str, payload: UpdateNotesRequest) -> Dict[str, An
         raise HTTPException(status_code=404, detail="Song not found")
 
     notes_dicts = [n.model_dump() for n in payload.notes]
-    settings = song.get("settings", {})
+    settings = dict(song.get("settings") or {})
+    if payload.rules is not None:
+        settings.update(payload.rules.model_dump())
 
     if payload.re_engrave:
         engraved = engrave_piano_score(
@@ -281,7 +293,6 @@ def update_song_notes(song_id: str, payload: UpdateNotesRequest) -> Dict[str, An
         )
         xml_path = Path(song["musicxml_path"]) if song.get("musicxml_path") else (SCORES_DIR / f"{song_id}.musicxml")
         xml_path.write_text(engraved.musicxml, encoding="utf-8")
-        settings = dict(settings)
         settings["engraver_version"] = ENGRAVER_VERSION
         song["notes"] = engraved.notes
         song["measures"] = engraved.measures
@@ -380,9 +391,9 @@ def _is_lossless_tempo_only_change(song: Dict[str, Any], payload: ReEngraveReque
         return False
     if str(payload.staff2_clef or "auto") != str(settings.get("staff2_clef", "auto") or "auto"):
         return False
-    if bool(payload.measure_clefs) != bool(settings.get("measure_clefs") or []):
+    if [r.model_dump() for r in payload.measure_clefs] != list(settings.get("measure_clefs") or []):
         return False
-    if bool(payload.measure_split_points) != bool(settings.get("measure_split_points") or []):
+    if [r.model_dump() for r in payload.measure_split_points] != list(settings.get("measure_split_points") or []):
         return False
     return True
 

@@ -579,14 +579,14 @@ def detect_weighted_chord_label(
 
 
 def clean_hand_events(
-    attack_map: Dict[int, List[Tuple[int, int, Optional[int], bool]]],
+    attack_map: Dict[int, List[Tuple[int, int, Optional[int], bool, Optional[str]]]],
     measure_ticks: int,
     divisions: int,
     prefer_eighth_grid: bool = False,
     *,
     is_human_timing: bool = False,
     frac_ticks: Optional[Dict[int, float]] = None,
-) -> List[Tuple[int, int, int, List[Tuple[int, Optional[int], bool]]]]:
+) -> List[Tuple[int, int, int, List[Tuple[int, Optional[int], bool, Optional[str]]]]]:
     """Convert quantized tick attacks into clean musical events `(start, clipped_end, raw_end, pf_list)`.
 
     - On human rubato performances (`is_human_timing=True`), snaps isolated odd-16th jitter
@@ -622,7 +622,7 @@ def clean_hand_events(
             d_hi += 0.45
         return cand_lo if d_lo <= d_hi else cand_hi
 
-    working: Dict[int, List[Tuple[int, int, Optional[int], bool]]] = {}
+    working: Dict[int, List[Tuple[int, int, Optional[int], bool, Optional[str]]]] = {}
     if divisions in (4, 8) and (prefer_eighth_grid or is_human_timing):
         orig_keys = set(attack_map.keys())
         for st in sorted(orig_keys):
@@ -643,7 +643,7 @@ def clean_hand_events(
                             and st == measure_ticks - 1
                             and (st - 3) in orig_keys
                             and raw_t >= (float(st) - 0.25)
-                            and any(d >= 2 for _, d, _, _ in attack_map[st - 3])
+                            and any(d >= 2 for _, d, *_ in attack_map[st - 3])
                         )
                         if not is_tight_pickup:
                             snapped = _pick_even_target(st, orig_keys, raw_t)
@@ -652,8 +652,8 @@ def clean_hand_events(
             shift = snapped - st
             if shift != 0:
                 adj_items = [
-                    (p, max(1, min(measure_ticks - snapped, d - shift)), f, fl)
-                    for p, d, f, fl in items
+                    (p, max(1, min(measure_ticks - snapped, d - shift)), f, fl, nid)
+                    for p, d, f, fl, nid in items
                 ]
                 working.setdefault(snapped, []).extend(adj_items)
             else:
@@ -662,12 +662,12 @@ def clean_hand_events(
         working = attack_map
 
     starts = sorted(working.keys())
-    events: List[Tuple[int, int, int, List[Tuple[int, Optional[int], bool]]]] = []
+    events: List[Tuple[int, int, int, List[Tuple[int, Optional[int], bool, Optional[str]]]]] = []
 
     for idx, st in enumerate(starts):
         items = working[st]
-        pf_list = [(p, f, fl) for p, _, f, fl in items]
-        durs = sorted(d for _, d, _, _ in items)
+        pf_list = [(p, f, fl, nid) for p, _, f, fl, nid in items]
+        durs = sorted(d for _, d, *_ in items)
         # Upper-quartile duration represents the true chord hold (not the earliest finger lift)
         rep_dur = durs[min(len(durs) - 1, int(len(durs) * 0.75))]
         if prefer_eighth_grid and divisions in (4, 8) and rep_dur == 1:
@@ -752,15 +752,15 @@ def clean_hand_events(
 
 
 def split_polyphonic_voices(
-    events: List[Tuple[int, int, int, List[Tuple[int, Optional[int], bool]]]],
+    events: List[Tuple[int, int, int, List[Tuple[int, Optional[int], bool, Optional[str]]]]],
     measure_ticks: int,
     divisions: int,
     *,
     pedal_active: bool = False,
     staff: int = 1,
 ) -> Tuple[
-    List[Tuple[int, int, List[Tuple[int, Optional[int], bool]]]],
-    List[Tuple[int, int, List[Tuple[int, Optional[int], bool]]]],
+    List[Tuple[int, int, List[Tuple[int, Optional[int], bool, Optional[str]]]]],
+    List[Tuple[int, int, List[Tuple[int, Optional[int], bool, Optional[str]]]]],
 ]:
     """Optionally split a staff's events into `(voice_upper, voice_lower)` when a sustained
     bass/melody note genuinely rings >= 1 beat past an inner accompaniment chord.
@@ -781,12 +781,12 @@ def split_polyphonic_voices(
         #   accompaniment attacks underneath it (gap >= 5 semitones).
         if staff == 2:
             st0, _, raw0, pf0 = events[0]
-            p0 = [p for p, _, _ in pf0]
+            p0 = [p for p, *_ in pf0]
             if not (st0 == 0 and len(p0) <= 2 and max(p0) <= 52 and raw0 >= 2 * divisions):
                 return ([(s, e, pf) for s, e, _, pf in events], [])
             upper_evs = []
             for s, ce, re, pf in events[1:]:
-                ps = [p for p, _, _ in pf]
+                ps = [p for p, *_ in pf]
                 if min(ps) < max(p0) + 5:
                     return ([(es, ee, epf) for es, ee, _, epf in events], [])
                 upper_evs.append((s, ce, pf))
@@ -800,7 +800,7 @@ def split_polyphonic_voices(
         for i, (st, _, raw_end, pf) in enumerate(events):
             if raw_end - st < 2 * divisions:
                 continue
-            p_cur = [p for p, _, _ in pf]
+            p_cur = [p for p, *_ in pf]
             if len(p_cur) > 2:
                 continue
             under_count = 0
@@ -808,7 +808,7 @@ def split_polyphonic_voices(
                 nj_st, _, _, nj_pf = events[j]
                 if nj_st >= raw_end:
                     break
-                p_nxt = [p for p, _, _ in nj_pf]
+                p_nxt = [p for p, *_ in nj_pf]
                 if max(p_nxt) <= min(p_cur) - 5:
                     under_count += 1
             if under_count >= 2:
@@ -823,8 +823,8 @@ def split_polyphonic_voices(
         st, clipped_end, raw_end, pf = events[i]
         next_st, _, _, next_pf = events[i + 1]
         if raw_end - next_st >= divisions:
-            p_cur = [p for p, _, _ in pf]
-            p_nxt = [p for p, _, _ in next_pf]
+            p_cur = [p for p, *_ in pf]
+            p_nxt = [p for p, *_ in next_pf]
             # Clean bass pedal under higher chord (e.g. G2 held under B3-D4-F#4)
             # OR sustained high melody note over lower inner chord
             if max(p_cur) < min(p_nxt) or min(p_cur) > max(p_nxt):
@@ -835,19 +835,19 @@ def split_polyphonic_voices(
         return ([(s, e, pf) for s, e, _, pf in events], [])
 
     # Assign each event to upper or lower voice based on pitch relative to overlapping neighbor
-    upper: List[Tuple[int, int, List[Tuple[int, Optional[int], bool]]]] = []
-    lower: List[Tuple[int, int, List[Tuple[int, Optional[int], bool]]]] = []
+    upper: List[Tuple[int, int, List[Tuple[int, Optional[int], bool, Optional[str]]]]] = []
+    lower: List[Tuple[int, int, List[Tuple[int, Optional[int], bool, Optional[str]]]]] = []
 
     upper_end = 0
     lower_end = 0
     for i, (st, clipped_end, raw_end, pf) in enumerate(events):
-        avg_p = sum(p for p, _, _ in pf) / len(pf)
+        avg_p = sum(p for p, *_ in pf) / len(pf)
         # Look at next event to see if this event is a sustained bass or sustained melody
         go_lower = False
         if i + 1 < len(events):
             n_st, _, _, n_pf = events[i + 1]
             if raw_end - n_st >= divisions:
-                n_avg = sum(p for p, _, _ in n_pf) / len(n_pf)
+                n_avg = sum(p for p, *_ in n_pf) / len(n_pf)
                 if avg_p < n_avg:
                     go_lower = True
         if not go_lower and st < lower_end:
@@ -1120,7 +1120,7 @@ def _beam_group_index(tick: int, divisions: int, beats_num: int, beat_type: int)
 
 
 def _tokenize_voice_events(
-    events: List[Tuple[int, int, List[Tuple[int, Optional[int], bool]]]],
+    events: List[Tuple[int, int, List[Tuple[int, Optional[int], bool, Optional[str]]]]],
     measure_ticks: int,
     divisions: int,
     beats_num: int,
@@ -1180,7 +1180,7 @@ def _resolve_staff_accidentals(
             if kind != "note" or tie_stop or not pf_list:
                 continue
             seen_p = set()
-            for p, _f, _fl in pf_list:
+            for p, *_ in pf_list:
                 if p not in seen_p:
                     seen_p.add(p)
                     items.append((s, p, v_slot, tok_idx))
@@ -1326,7 +1326,7 @@ def _compute_inline_ottava_for_tokens(
         kind, s, _e, _ntype, _dot, pf_list, _ts, _te = tok
         if kind != "note" or not pf_list or s in blocked:
             continue
-        ps = [p for p, _, _ in pf_list]
+        ps = [p for p, *_ in pf_list]
         lo, hi = min(ps), max(ps)
         ranges[idx] = (lo, hi)
         raw[idx] = _want_for_range(lo, hi)
@@ -1381,9 +1381,19 @@ def _compute_inline_ottava_for_tokens(
     return out
 
 
+def score_note_xml_id(note_ids: Sequence[str], tied_segment_tick: Optional[int] = None) -> str:
+    """MusicXML `id` linking a printed notehead back to its song note(s), decoded by `scoreNoteIds.ts`.
+
+    Verovio keeps it as the SVG element id. Same-pitch notes merged into one notehead are joined with
+    `..`, and tied continuations get a `.s<tick>` suffix because ids must stay unique in the document.
+    """
+    base = "..".join(note_ids)
+    return base if tied_segment_tick is None else f"{base}.s{tied_segment_tick}"
+
+
 def emit_voice_measure(
     measure_el: ET.Element,
-    events: List[Tuple[int, int, List[Tuple[int, Optional[int], bool]]]],
+    events: List[Tuple[int, int, List[Tuple[int, Optional[int], bool, Optional[str]]]]],
     measure_ticks: int,
     divisions: int,
     beats_num: int,
@@ -1561,9 +1571,12 @@ def emit_voice_measure(
 
         # Deduplicate pitches while keeping first finger assignment, and fix duplicate chord fingers
         dedup: Dict[int, Tuple[Optional[int], bool]] = {}
-        for p, f, fl in pf_list:
+        ids_by_pitch: Dict[int, List[str]] = {}
+        for p, f, fl, nid in pf_list:
             if p not in dedup:
                 dedup[p] = (f, fl)
+            if nid:
+                ids_by_pitch.setdefault(p, []).append(nid)
         ordered_pf = _sanitize_chord_fingerings(sorted(dedup.items(), key=lambda x: x[0]), staff=staff)
         pitches_tuple = tuple(p for p, _ in ordered_pf)
 
@@ -1620,6 +1633,8 @@ def emit_voice_measure(
 
         for p_idx, (midi_p, (finger, finger_locked)) in enumerate(ordered_pf):
             n_el = ET.SubElement(measure_el, "note")
+            if ids_by_pitch.get(midi_p):
+                n_el.set("id", score_note_xml_id(ids_by_pitch[midi_p], s if tie_stop else None))
             if p_idx > 0:
                 ET.SubElement(n_el, "chord")
             pitch_el = ET.SubElement(n_el, "pitch")
@@ -1679,8 +1694,8 @@ def emit_voice_measure(
 
 def emit_staff_measure_voices(
     measure_el: ET.Element,
-    v1_events: List[Tuple[int, int, List[Tuple[int, Optional[int], bool]]]],
-    v2_events: List[Tuple[int, int, List[Tuple[int, Optional[int], bool]]]],
+    v1_events: List[Tuple[int, int, List[Tuple[int, Optional[int], bool, Optional[str]]]]],
+    v2_events: List[Tuple[int, int, List[Tuple[int, Optional[int], bool, Optional[str]]]]],
     measure_ticks: int,
     divisions: int,
     beats_num: int,

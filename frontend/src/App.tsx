@@ -26,6 +26,7 @@ import { RightInspector } from "./components/RightInspector";
 import { SheetMusicPane } from "./components/SheetMusicPane";
 import { TimelineScrubber } from "./components/TimelineScrubber";
 import { TransportBar } from "./components/TransportBar";
+import { ImportEditModal } from "./components/ImportEditModal";
 import { UpdateModal } from "./components/UpdateModal";
 import { useStudioStore } from "./store/studioStore";
 
@@ -454,6 +455,7 @@ export const App: React.FC = () => {
       <CompanionModal />
       <HandPostureMirrorModal />
       <UpdateModal />
+      <ImportEditModal />
     </div>
   );
 };

@@ -32,7 +32,7 @@ Resona Studio keeps all of it in one desktop window and runs locally on your own
 
 **Import & transcription**
 - Drag and drop `.mp3`, `.wav`, `.flac`, `.m4a`, `.ogg`, `.webm`, `.mid`, or `.musicxml`/`.mxl` files, or load the built-in **Classical Starter Pack** (Bach, Satie, Beethoven, Chopin, Joplin) to start playing in a few seconds.
-- Audio files are transcribed locally with [Resona-AMT V1.0](https://github.com/MorsusDev/resona-amt) (~12x real-time on a 6 GB RTX 3050 laptop GPU, with optional 3-pass TTA, adjustable note sensitivity, and sustain pedal prediction). On first launch, Resona Studio automatically downloads both Resona-AMT V1.0 (with CUDA GPU auto-detection) and the Salamander C5 Concert Grand soundfont in the background.
+- Audio files are transcribed locally with [Resona-AMT V1.0](https://github.com/MorsusDev/resona-amt) (~12x real-time on a 6 GB RTX 3050 laptop GPU, with optional 3-pass TTA, adjustable note sensitivity, and sustain pedal prediction). On first launch, Resona Studio automatically downloads both Resona-AMT V1.0 (with NVIDIA GPU auto-detection, plus AMD on Linux) and the Salamander C5 Concert Grand soundfont in the background.
 - If a track has vocals, drums, or strings alongside the piano, turn on piano stem isolation (`BS-Roformer-SW` or `HTDemucs 6s`) before transcribing and switch between the full mix and isolated piano stem later.
 - You can also paste a YouTube/audio URL, scan a sheet music PDF/photo into a playable score (`pypdfium2` + `homr`), record straight from a USB keyboard or mic, or open a blank track to compose from scratch.
 
@@ -40,6 +40,7 @@ Resona Studio keeps all of it in one desktop window and runs locally on your own
 - Grand staff rendered with Verovio (`Leland`, `Bravura`, or `Petaluma` fonts, ivory or dark paper) with live note highlighting, chord symbols, dynamics, pedal marks, fingerings, and **Half-Page Turns** (forScore-style split horizon that works with Bluetooth foot pedals).
 - Hand separation uses `PM2S` ONNX + two-hand Viterbi DP, and stores per-note confidence so the **Review Uncertain Hands** stepper can jump straight to ambiguous bars for quick `Flip` / `OK` cleanup.
 - Rubato beat-tracking (`beat_this` + `PM2S`) keeps barlines aligned on expressive performances. If the beat grid ever drifts on heavy rubato, **Tap-to-Fix Beat Grid** lets you tap `T` on beats while listening and snaps barlines cleanly to note onsets without touching audio.
+- Edit right on the staff: right-click a note to flip its hand, change its pitch or finger, hide it, or delete it. Click a bar (Shift+click for a range) and right-click to change clefs, move the hand split, hide ghost notes, or loop it. Undo covers all of it.
 - Falling-notes canvas (PixiJS 8) + 88-key keyboard where you can click/drag notes to fix timing, flip hands (`H`), join chopped transcription fragments (`J` or 1-click auto-join), override fingerings, undo/redo, or write bar cues and colored highlights right onto measures in Pencil mode.
 - Automatic **Henle 1-9 / ABRSM difficulty estimate** with a per-bar **Difficulty Heatmap** on the timeline scrubber, plus **Auto-Detect Sections** to drop structural bookmarks (`Intro`, `Section A/B`, `Coda`) automatically.
 
@@ -117,6 +118,18 @@ chmod +x Resona.Studio_*.AppImage
 
 If your distro lacks FUSE2, install `libfuse2t64` (or `libfuse2`) or run with `--appimage-extract-and-run`. NVIDIA DMA-BUF fallback is handled automatically on Linux; if you hit Wayland compositor quirks, launch with `GDK_BACKEND=x11`. AppImages also include embedded `X-AppImage-*` metadata, `gh-releases-zsync` update info, and a companion `.AppImage.zsync` release asset for delta updates via AppManager or AppImageUpdate.
 
+### AMD GPUs (Linux, experimental)
+
+Resona Studio detects RX 7000, RX 9000, and Ryzen AI graphics on Linux and installs the ROCm build of PyTorch (about 2.5 GB). It runs a short GPU test afterwards and goes back to CPU if that test fails. Your user needs access to `/dev/kfd`, which usually means being in the `render` group.
+
+Older cards such as the RX 6000 series are not set up automatically. You can try the ROCm build by hand, then restart the app:
+
+```bash
+uv pip install --python ~/.resona-studio/venv/bin/python --reinstall-package torch torch --index-url https://download.pytorch.org/whl/rocm7.14
+```
+
+AMD GPUs on Windows use the CPU for now.
+
 ### Browser / dev mode
 
 ```bash
@@ -142,7 +155,7 @@ The core piano soundfont (**Salamander C5 Grand + Studio GM bank**) and **Resona
 | Add-On | What it adds | Under the hood |
 | :--- | :--- | :--- |
 | Offline Piano SoundFonts *(auto)* | 16-layer Yamaha C5 Salamander Grand + studio GM tones | `SalamanderGrandPiano.sf3` + `MuseScore_General.sf3` |
-| Resona-AMT V1.0 *(auto)* | Local GPU/CPU solo-piano Audio-to-MIDI transcription | `resona-amt` + PyTorch (CUDA auto-detect) |
+| Resona-AMT V1.0 *(auto)* | Local GPU/CPU solo-piano Audio-to-MIDI transcription | `resona-amt` + PyTorch (CUDA auto-detect, ROCm on Linux) |
 | Rubato Beat-Tracking | Variable-tempo barlines for expressive solo piano | `beat-this` + `PM2S` ONNX |
 | YouTube & Web Link Import | Paste a URL to download and transcribe | `yt-dlp` + `imageio-ffmpeg` |
 | Full-Mix Piano Isolation | Pull piano out of songs with vocals/drums/strings | `audio-separator` (`BS-Roformer-SW`, `HTDemucs 6s`) |
