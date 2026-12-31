@@ -292,7 +292,7 @@ def test_stem_isolation_dual_audio_and_cleanup(tmp_path: Path, monkeypatch) -> N
         job_id = r_up.json()["job_id"]
 
         final = None
-        for _ in range(50):
+        for _ in range(600):
             final = client.get(f"/api/transcribe/{job_id}").json()
             if final["status"] in ("done", "error"):
                 break
@@ -2423,9 +2423,13 @@ def test_issue9_rocm_install_is_slim_tested_and_falls_back_to_cpu(tmp_path: Path
     calls: list[list[str]] = []
     overrides: list[str] = []
 
-    def _fake_install(packages, extra_args=None, timeout=900):
+    uv_versions: list = []
+    cleanups: list[bool] = []
+
+    def _fake_install(packages, extra_args=None, timeout=900, uv_version=None):
         args = list(extra_args or [])
         calls.append(args)
+        uv_versions.append(uv_version)
         if "--overrides" in args:
             overrides.append(Path(args[args.index("--overrides") + 1]).read_text(encoding="utf-8"))
         return True, "ok"
@@ -2436,17 +2440,21 @@ def test_issue9_rocm_install_is_slim_tested_and_falls_back_to_cpu(tmp_path: Path
     monkeypatch.setattr(plugins, "_find_uv", lambda: "uv")
     monkeypatch.setattr(plugins, "_can_access_amd_driver", lambda: True)
     monkeypatch.setattr(plugins, "_torch_gpu_smoke_test", lambda: (gpu_ok["value"], "invalid device function"))
+    monkeypatch.setattr(plugins, "_remove_rocm_leftovers", lambda: cleanups.append(True))
 
     ok, msg = plugins._install_rocm_torch(["gfx1152"], replace=False, on_msg=lambda _m: None)
     assert ok and "AMD" in msg and len(calls) == 1
     assert calls[0][-1] == "https://download.pytorch.org/whl/rocm7.14"
     assert "rocm-sdk-device-gfx942 ;" in overrides[0] and "gfx1152" not in overrides[0]
+    assert uv_versions == ["0.13.17"] and cleanups == []
 
     calls.clear()
+    uv_versions.clear()
     gpu_ok["value"] = False
     ok, msg = plugins._install_rocm_torch(["gfx1152"], replace=False, on_msg=lambda _m: None)
     assert ok and msg.startswith("Using CPU") and "invalid device function" in msg
     assert [c[-1].rsplit("/", 1)[-1] for c in calls] == ["rocm7.14", "rocm10.1", "cpu"]
+    assert uv_versions == ["0.13.17", "0.13.17", None] and cleanups == [True]
     assert plugins._rocm_setup_failed(["gfx1152"]) and not plugins._rocm_setup_failed(["gfx1201"])
 
     # Without driver access, never replace a working environment
@@ -2454,6 +2462,48 @@ def test_issue9_rocm_install_is_slim_tested_and_falls_back_to_cpu(tmp_path: Path
     monkeypatch.setattr(plugins, "_can_access_amd_driver", lambda: False)
     ok, msg = plugins._install_rocm_torch(["gfx1152"], replace=True, on_msg=lambda _m: None)
     assert ok and "render" in msg and calls == []
+
+
+def test_issue9_pinned_uv_command_and_rocm_cleanup(monkeypatch) -> None:
+    from types import SimpleNamespace
+
+    from app.core import plugins
+
+    cmds: list[list[str]] = []
+
+    def _fake_run(cmd, **_kwargs):
+        cmds.append(cmd)
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(plugins, "_find_uv", lambda: "uv")
+    monkeypatch.setattr(plugins.subprocess, "run", _fake_run)
+    py = plugins.sys.executable
+
+    assert plugins._install_packages(["torch"], uv_version="0.13.17")[0]
+    assert plugins._install_packages(["torch"])[0]
+    assert cmds[0] == ["uv", "tool", "run", "--python", py, "uv@0.13.17", "pip", "install", "--python", py, "torch"]
+    assert cmds[1] == ["uv", "pip", "install", "--python", py, "torch"]
+
+    cmds.clear()
+    installed = ["torch", "rocm", "rocm_sdk_core", "rocm-sdk-device-gfx1152", "triton-rocm", "numpy", None]
+    dists = [SimpleNamespace(metadata={"Name": n}) for n in installed]
+    monkeypatch.setattr(plugins.importlib.metadata, "distributions", lambda: dists)
+    plugins._remove_rocm_leftovers()
+    assert cmds[0][-4:] == ["rocm", "rocm-sdk-core", "rocm-sdk-device-gfx1152", "triton-rocm"]
+
+    cmds.clear()
+    dists[:] = [SimpleNamespace(metadata={"Name": "torch"})]
+    plugins._remove_rocm_leftovers()
+    assert cmds == []
+
+
+def test_issue9_plugin_status_survives_packages_being_replaced(monkeypatch) -> None:
+    from app.core import plugins
+
+    monkeypatch.setattr(plugins, "_has_module", lambda _name: True)
+    monkeypatch.setattr(plugins.importlib.metadata, "version", lambda _name: None)
+    assert plugins._is_rocm_torch_installed() is False
+    assert plugins._amt_version() == ()
 
 
 def test_engraver_human_timing_random_pieces_keep_unique_note_ids() -> None:

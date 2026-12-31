@@ -125,7 +125,7 @@ Resona Studio detects RX 7000, RX 9000, and Ryzen AI graphics on Linux and insta
 Older cards such as the RX 6000 series are not set up automatically. You can try the ROCm build by hand, then restart the app:
 
 ```bash
-uv pip install --python ~/.resona-studio/venv/bin/python --reinstall-package torch torch --index-url https://download.pytorch.org/whl/rocm7.14
+uv tool run uv@0.13.17 pip install --python ~/.resona-studio/venv/bin/python --reinstall-package torch torch --index-url https://download.pytorch.org/whl/rocm7.14
 ```
 
 AMD GPUs on Windows use the CPU for now.

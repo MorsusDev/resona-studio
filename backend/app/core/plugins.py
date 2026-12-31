@@ -463,6 +463,9 @@ def _torch_has_cuda() -> bool:
 # First `resona-amt` release with chunked attention, which keeps ROCm APUs from running out of memory
 _AMD_MIN_AMT_VERSION = (1, 0, 1)
 _ROCM_INDEX_TAGS = ("rocm7.14", "rocm10.1")
+# uv 0.14+ rejects AMD's published `rocm-sdk-core` wheels because of their `amdclang++` command
+# (https://github.com/ROCm/TheRock/issues/10863), so ROCm installs run through this uv release
+_ROCM_UV_VERSION = "0.13.17"
 # Every per-GPU kernel package the ROCm wheels pull in (~8 GB); only the installed GPU's are needed
 _ROCM_DEVICE_TARGETS = (
     "gfx908", "gfx90a", "gfx942", "gfx950",
@@ -574,6 +577,7 @@ def _install_rocm_torch(targets: List[str], *, replace: bool, on_msg: Any) -> tu
                     f"https://download.pytorch.org/whl/{tag}",
                 ],
                 timeout=3600,
+                uv_version=_ROCM_UV_VERSION,
             )
             if not installed:
                 continue
@@ -593,12 +597,33 @@ def _install_rocm_torch(targets: List[str], *, replace: bool, on_msg: Any) -> tu
         ["torch"],
         extra_args=["--force-reinstall", "--index-url", "https://download.pytorch.org/whl/cpu"],
     )
+    if ok:
+        _remove_rocm_leftovers()
     return ok, (f"Using CPU. AMD GPU setup failed: {last_err}" if ok else msg)
+
+
+def _remove_rocm_leftovers() -> None:
+    """Free the disk space of ROCm packages that CPU PyTorch does not use. Best effort."""
+    names = {(d.metadata["Name"] or "").lower().replace("_", "-") for d in importlib.metadata.distributions()}
+    leftovers = sorted(n for n in names if n in ("rocm", "triton-rocm") or n.startswith("rocm-sdk-"))
+    if not leftovers:
+        return
+    uv_exe = _find_uv()
+    if uv_exe:
+        cmd = [uv_exe, "pip", "uninstall", "--python", sys.executable, *leftovers]
+    else:
+        cmd = [sys.executable, "-m", "pip", "uninstall", "-y", *leftovers]
+    try:
+        subprocess.run(cmd, capture_output=True, text=True, timeout=300)
+    except (OSError, subprocess.SubprocessError):
+        pass
+    importlib.invalidate_caches()
 
 
 def _amt_version() -> tuple[int, ...]:
     try:
-        parts = importlib.metadata.version("resona-amt").split(".")[:3]
+        # The version is briefly None while the package is being replaced
+        parts = (importlib.metadata.version("resona-amt") or "").split(".")[:3]
         return tuple(int(p) for p in parts)
     except (importlib.metadata.PackageNotFoundError, ValueError):
         return ()
@@ -625,7 +650,8 @@ def _is_rocm_torch_installed() -> bool:
     if not _has_module("torch"):
         return False
     try:
-        return "rocm" in importlib.metadata.version("torch")
+        # The version is briefly None while PyTorch is being replaced
+        return "rocm" in (importlib.metadata.version("torch") or "")
     except importlib.metadata.PackageNotFoundError:
         return False
 
@@ -700,12 +726,17 @@ def _install_isolated_homr(on_msg: Any = None) -> tuple[bool, str]:
 
 
 def _install_packages(
-    packages: List[str], extra_args: Optional[List[str]] = None, timeout: int = 900
+    packages: List[str],
+    extra_args: Optional[List[str]] = None,
+    timeout: int = 900,
+    uv_version: Optional[str] = None,
 ) -> tuple[bool, str]:
     uv_exe = _find_uv()
     extra = extra_args or []
     if uv_exe:
-        cmd = [uv_exe, "pip", "install", "--python", sys.executable, *extra, *packages]
+        # `uv tool run uv@X` fetches and runs that exact uv release without touching the installed one
+        pinned = ["tool", "run", "--python", sys.executable, f"uv@{uv_version}"] if uv_version else []
+        cmd = [uv_exe, *pinned, "pip", "install", "--python", sys.executable, *extra, *packages]
     else:
         cmd = [sys.executable, "-m", "pip", "install", *extra, *packages]
     kwargs: Dict[str, Any] = {"capture_output": True, "text": True, "timeout": timeout}
