@@ -1,212 +1,210 @@
 <p align="center">
-  <img src="frontend/public/resona-icon-192.png" alt="Resona Studio" width="80" height="80" />
+  <img src="frontend/public/resona-icon-192.png" alt="Resona Studio icon" width="80" height="80" />
 </p>
 
 <h1 align="center">Resona Studio</h1>
 
 <p align="center">
-  A local desktop app for transcribing, reading, and practicing piano, built around <a href="https://github.com/MorsusDev/resona-amt">Resona-AMT</a>.
+  Turn a piano recording into sheet music and falling notes, then practice it. Free, open source, and it runs on your own computer.
 </p>
 
 <p align="center">
-  <a href="#what-it-does">What It Does</a> •
-  <a href="#connecting-a-piano">Piano & Hardware</a> •
-  <a href="#running-it">Running It</a> •
-  <a href="#add-ons">Add-Ons</a> •
-  <a href="#shortcuts">Shortcuts</a> •
-  <a href="#project-layout">Layout</a> •
-  <a href="#license-and-credits">Credits</a>
+  <a href="https://github.com/MorsusDev/resona-studio/releases/latest"><b>Download for Windows, macOS and Linux</b></a>
 </p>
 
 <p align="center">
-  <img src="assets/resona_studio_preview.png" alt="Resona Studio split view showing Grand Staff sheet music, falling-notes piano roll, concert-grand keyboard, and playback dock" width="100%" />
+  <img src="assets/resona_studio_preview.png" alt="Resona Studio with sheet music on top, falling notes and a piano keyboard below, and the playback dock at the bottom" width="100%" />
 </p>
 
----
+I made Resona Studio because learning one piano piece kept taking me four apps: a website to transcribe the mp3, MuseScore to read it, Synthesia for the falling notes, and something else to slow down the hard bars. Most of them wanted a subscription or wanted me to upload my audio.
 
-I built Resona Studio so I wouldn't have to bounce between four different apps just to learn a piano piece. Usually you end up using one site to transcribe an mp3, MuseScore to read or fix the sheet music, Synthesia or a video player for falling notes, and another app for sight-reading, slowing down tricky bars, or connecting a keyboard. Most of those either charge a subscription or send your audio to a server.
+This puts it all in one window. Drop in a recording and it gets transcribed on your own GPU or CPU by [Resona-AMT](https://github.com/MorsusDev/resona-amt), a piano transcription model I trained myself. If you just want to look around first, the app comes with five short classical pieces.
 
-Resona Studio keeps all of it in one desktop window and runs locally on your own GPU or CPU. Open the app and you can start playing immediately with the built-in 5-piece classical starter pack, or drop in an audio file, a YouTube link, a MIDI/MusicXML file, or a sheet music PDF to get synced sheet music, falling notes, and full practice tools right away.
+## Download
 
-## What It Does
+Get the latest version from the [releases page](https://github.com/MorsusDev/resona-studio/releases/latest).
 
-**Import & transcription**
-- Drag and drop `.mp3`, `.wav`, `.flac`, `.m4a`, `.ogg`, `.webm`, `.mid`, or `.musicxml`/`.mxl` files, or load the built-in **Classical Starter Pack** (Bach, Satie, Beethoven, Chopin, Joplin) to start playing in a few seconds.
-- Audio files are transcribed locally with [Resona-AMT V1.0](https://github.com/MorsusDev/resona-amt) (~12x real-time on a 6 GB RTX 3050 laptop GPU, with optional 3-pass TTA, adjustable note sensitivity, and sustain pedal prediction). On first launch, Resona Studio automatically downloads both Resona-AMT V1.0 (with NVIDIA GPU auto-detection, plus AMD on Linux) and the Salamander C5 Concert Grand soundfont in the background.
-- If a track has vocals, drums, or strings alongside the piano, turn on piano stem isolation (`BS-Roformer-SW` or `HTDemucs 6s`) before transcribing and switch between the full mix and isolated piano stem later.
-- You can also paste a YouTube/audio URL, scan a sheet music PDF/photo into a playable score (`pypdfium2` + `homr`), record straight from a USB keyboard or mic, or open a blank track to compose from scratch.
+| System | File |
+| :--- | :--- |
+| Windows (64-bit) | `.exe` installer, or `.msi` |
+| macOS 11 or newer (Apple Silicon) | `.dmg` |
+| Linux (64-bit) | `.AppImage`, or `.deb` for Ubuntu, Debian and Mint |
 
-**Sheet music & piano roll**
-- Grand staff rendered with Verovio (`Leland`, `Bravura`, or `Petaluma` fonts, ivory or dark paper) with live note highlighting, chord symbols, dynamics, pedal marks, fingerings, and **Half-Page Turns** (forScore-style split horizon that works with Bluetooth foot pedals).
-- Hand separation uses `PM2S` ONNX + two-hand Viterbi DP, and stores per-note confidence so the **Review Uncertain Hands** stepper can jump straight to ambiguous bars for quick `Flip` / `OK` cleanup.
-- Rubato beat-tracking (`beat_this` + `PM2S`) keeps barlines aligned on expressive performances. If the beat grid ever drifts on heavy rubato, **Tap-to-Fix Beat Grid** lets you tap `T` on beats while listening and snaps barlines cleanly to note onsets without touching audio.
-- Edit right on the staff: right-click a note to flip its hand, change its pitch or finger, hide it, or delete it. Click a bar (Shift+click for a range) and right-click to change clefs, move the hand split, hide ghost notes, or loop it. Undo covers all of it.
-- Falling-notes canvas (PixiJS 8) + 88-key keyboard where you can click/drag notes to fix timing, flip hands (`H`), join chopped transcription fragments (`J` or 1-click auto-join), override fingerings, undo/redo, or write bar cues and colored highlights right onto measures in Pencil mode.
-- Automatic **Henle 1-9 / ABRSM difficulty estimate** with a per-bar **Difficulty Heatmap** on the timeline scrubber, plus **Auto-Detect Sections** to drop structural bookmarks (`Intro`, `Section A/B`, `Coda`) automatically.
+The first launch takes a while. The app sets up its own Python environment in `~/.resona-studio` and downloads the transcription model, PyTorch and a concert grand sound. After that you only need the internet for things like YouTube links, add-ons and update checks.
 
-**Practice stage & musicianship**
-- **Distraction-free Practice Stage:** hides sidebars and editing chrome into a clean stage with a live **"To Play → You Play"** chord/note bar, **Play Along** (hand isolation, Wait Mode, bar-range loops), and **Spotlight** performance tiers (*Rehearsal*, *Interpretation*, *Recital*).
-- **Post-Run Piano Roll Review:** your playing is captured silently during Practice runs. Hit Stop to see every note color-coded directly on the piano roll (*On Time*, *Early*, *Late*, *Missed*, *Extra*), replay **My Take / Score / Both**, read RH/LH voicing balance and sustain pedal cleanliness feedback, and click **Revisit Weak Bars** to loop the roughest measures immediately.
-- **Easy Piano Auto-Simplification:** switch any piece non-destructively between **Original**, **Easy (Chords)** (melody + LH block chords), and **Beginner (Bass)** (melody + simple root bass) at the same measure.
-- **Conservatory drills:** **Backwards Chaining** loops (master the last bar first, then auto-expand 1 bar earlier after each clean pass), **Rhythmic Variation** drills (*Long-Short*, *Short-Long*, *4+1 Pause*), **Clean-Round Auto-Ramp** (+5% speed only after clean passes), **Step-Through (`←`/`→`)** chord walking, **Memory Fade**, and a **FSRS Spaced Repetition** repertoire queue with a 20-minute interleaved session builder.
-- **Trainers:** **SASR-style Adaptive Sight-Reading Benchmark** (20-second silent scan countdown, strict non-pausing tempo, 15 tiers, 3-strike ceiling, and persistent 100-1900 rating chart), Ear Trainer (intervals, chords, progressions playable on MIDI), Circle of Fifths, jazz/classical Voicing Explorer, fingered Scales & Arpeggios, and a Polyrhythm Metronome (`3:2`, `4:3`, `5:4`, `5:3`, `7:4`).
-
-**Make it yours**
-- **Appearance panel:** light, dark, or match your system, with six ready-made looks (*Studio*, *Daylight*, *Midnight*, *Rosewood*, *Conservatory*, *High contrast*). You can also pick hand colors (or your own two), accent, paper, the color behind the falling notes, and how clear the glass is.
-
-<p align="center">
-  <img src="assets/resona_studio_light.png" alt="Resona Studio in light mode with the Appearance panel open" width="100%" />
-</p>
-
-**Second screen, streaming & export**
-- **Wireless Tablet / iPad Music Stand:** opt-in LAN companion mode (`port 8743`, 4-digit PIN) turns an iPad or phone on your piano stand into a live synced Verovio sheet-music reader with large touch half-page turns and remote Play/Restart controls.
-- **OBS Transparent Overlay:** point an OBS Browser Source at `http://127.0.0.1:8742/?mode=overlay` (or `&bg=green` for chroma key) for live alpha-transparent falling notes, glowing keys, and a chord banner.
-- **Local Webcam Hand-Posture Mirror:** private in-app camera view (nothing ever leaves your machine) with mirror flip, adjustable wrist-height guide, and an 88-key overhead alignment grid.
-- **Exports:** `.mid`, `.musicxml`, print-ready `.pdf`, offline `.wav` audio, and **16:9 Landscape** or **9:16 Vertical Shorts/Reels** 1080p60 `.mp4` videos with selectable particle styles (*Embers*, *Comets*, *Ripples*, *Glow*).
-
----
-
-## Connecting a Piano
-
-Plug in any class-compliant USB or Bluetooth MIDI keyboard (88, 73, 61, or 49 keys, like a Casio CT-S300, Yamaha P-series, Roland FP-series, or Kawai ES-series) and open **Keyboard** on the left panel:
-
-- **Compact keyboards (`49 / 61 / 73` keys):** pick a preset or run the 2-key **Learn Range** wizard and turn on **Octave-In Out-of-Range** so Wait Mode never gets stuck on notes outside your physical keybed.
-- **Low-latency sound:** uses a zero-delay soft-clip live WebAudio path by default (skipping Chromium's 6 ms limiter delay) with a live Key → Speaker latency readout. On desktop you can also switch to the built-in **Native Rust Synth** (`cpal` + `rustysynth`) with any `.sf2` soundfont.
-- **MIDI-Out & Local Control (`CC122`):** route playback back out through your digital piano's own speakers, Pianoteq/DAW virtual ports, or lighted-keyboard guide channels, with a 1-click **Local Control Off** toggle that automatically restores Local Control when you quit.
-- **Touch, pedals & accessibility:** Soft/Linear/Heavy touch curves, double-note debounce (fixes aging keybed double-triggers), sustain pedal polarity invert + half-pedal curve + live `CC64` bar, Bluetooth foot-pedal page-turn debounce (`150-500 ms`), **English / German (`H`) / Solfège** note naming, and colorblind-safe hand palettes with optional `L`/`R` badges.
-- **Acoustic uprights:** run the 3-second **Play A4 to Calibrate** mic tuner (`±60 cents`) so both Mic Follow and playback synth detune cleanly to match a slightly flat upright piano.
-- **DIY LED strips:** stream live per-key hand colors over Wi-Fi UDP (`DRGB`, port `21324`) directly to an ESP32 running **WLED**.
-
----
-
-## Running It
-
-### Desktop app (Tauri 2)
-
-To build the native Windows (`.exe` / `.msi`), macOS (`.dmg`), or Linux (`.AppImage` / `.deb`) app from source, you'll need Node + `pnpm`, Rust, and Python 3.10+ (or `uv`). On Ubuntu/Debian Linux, also install `libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev libssl-dev libasound2-dev patchelf`:
-
-```bash
-git clone https://github.com/MorsusDev/resona-studio.git
-cd resona-studio
-
-cd frontend
-pnpm install
-cd ..
-
-# Windows
-.\frontend\node_modules\.bin\tauri.cmd build
-
-# macOS / Linux
-./frontend/node_modules/.bin/tauri build
-```
-
-On first launch, the desktop app sets up an isolated Python venv in `~/.resona-studio/venv` (using `uv` if available, else `python -m venv`), starts the local backend on `127.0.0.1:8742`, and downloads the Salamander C5 Concert Grand soundfont and Resona-AMT V1.0 automatically in the background.
-
-### macOS Gatekeeper note
-
-Prebuilt macOS `.dmg` releases are ad-hoc signed without Apple notarization. On macOS Sequoia and later, after dragging `Resona Studio.app` into `/Applications`, clear the download quarantine flag once in Terminal:
+**On macOS**, the app isn't notarized by Apple, so macOS blocks it the first time. Drag it into Applications, then run this once in Terminal:
 
 ```bash
 xattr -dr com.apple.quarantine "/Applications/Resona Studio.app"
 ```
 
-Alternatively, try opening the app once, click **Done**, then open **System Settings -> Privacy & Security** and click **Open Anyway**.
+You can also try to open it, click **Done**, then go to **System Settings > Privacy & Security** and click **Open Anyway**.
 
-### Linux AppImage and `.deb` note
-
-Prebuilt Linux x64 releases include a universal `.AppImage` (built on Ubuntu 22.04 for broad `glibc 2.35+` compatibility across Ubuntu 22.04+, Debian 12+, Fedora, Arch, and Mint) and a `.deb` package for Debian/Ubuntu distros.
-
-To run the AppImage:
+**On Linux**, make the AppImage executable first:
 
 ```bash
 chmod +x Resona.Studio_*.AppImage
 ./Resona.Studio_*.AppImage
 ```
 
-If your distro lacks FUSE2, install `libfuse2t64` (or `libfuse2`) or run with `--appimage-extract-and-run`. NVIDIA DMA-BUF fallback is handled automatically on Linux; if you hit Wayland compositor quirks, launch with `GDK_BACKEND=x11`. AppImages also include embedded `X-AppImage-*` metadata, `gh-releases-zsync` update info, and a companion `.AppImage.zsync` release asset for delta updates via AppManager or AppImageUpdate.
+It needs glibc 2.35 or newer (Ubuntu 22.04, Debian 12, and recent Fedora, Arch or Mint). If it complains about FUSE, install `libfuse2t64` (or `libfuse2`), or start it with `--appimage-extract-and-run`. If the window misbehaves on Wayland, try `GDK_BACKEND=x11`.
+
+## What you can do with it
+
+### Get a piece in
+
+- Drop in audio (`.mp3`, `.wav`, `.flac`, `.m4a`, `.ogg`, `.webm`), MIDI or MusicXML.
+- Paste a YouTube link, or scan a sheet music PDF or photo.
+- Record from your keyboard or microphone, or start with an empty page.
+- If the song has vocals or drums, the app can pull the piano out first and transcribe only that.
+
+### Read and fix the score
+
+- You get a grand staff with fingerings, chord symbols, dynamics and pedal marks. It follows along as the piece plays.
+- Right-click a note to change its hand, pitch or finger, or to hide or delete it. Right-click a bar to change the clef, move the hand split or loop it.
+- You can also drag notes around on the falling-notes view. Undo works for all of it.
+- **Review Uncertain Hands** takes you through the bars where the app wasn't sure which hand plays what.
+- If the barlines drift on a very free performance, press `T` along with the beat and they line up again.
+- Every piece gets a difficulty estimate, with the hard bars marked on the timeline.
+
+Transcription isn't perfect. Fast passages and heavy pedal are still the hardest parts, so expect to fix a few things on difficult pieces.
+
+### Practice
+
+- **Play along:** loop bars, slow down, practice one hand, or turn on Wait Mode so the music waits for you to hit the right notes.
+- **Spotlight:** play the piece through. When you stop, you see which notes were early, late, missed or extra, and you can jump straight to your weak bars.
+- **Easier versions:** switch any piece to simple chords or a single bass note without losing the original.
+- **Drills:** learn a passage from the last bar backwards, change the rhythm, speed up only after clean rounds, or let the notes fade as you memorize them.
+- **Review schedule:** the app keeps track of which pieces are due for another look.
+- **Trainers:** sight-reading, ear training, scales, chords, and a metronome that does polyrhythms.
+
+### Make it look how you want
+
+Open **Appearance** for light mode, dark mode, or whatever your system uses. There are six ready-made looks, and you can change the hand colors, accent, paper and background yourself.
+
+### Use it with other things
+
+- **Tablet or phone:** put the sheet music on your piano stand over Wi-Fi. It's off by default and protected with a PIN.
+- **OBS:** add `http://127.0.0.1:8742/?mode=overlay` as a browser source for transparent falling notes. Add `&bg=green` if you'd rather use a green screen.
+- **Webcam:** check your hand position in a mirrored view. The video never leaves your computer.
+- **Export:** MIDI, MusicXML, PDF, WAV, and falling-notes videos in landscape or vertical.
+
+## Connecting a piano
+
+Plug in any USB or Bluetooth MIDI keyboard and open **Keyboard** on the left.
+
+- **Smaller keyboards:** choose 49, 61 or 73 keys, or let the app learn your range. It can move notes you don't have into the octaves you do have, so Wait Mode never gets stuck.
+- **Sound from your piano:** send playback to your piano's own speakers, or to software like Pianoteq. If you hear every note twice, turn Local Control off.
+- **Lower delay:** the desktop app has a built-in synth that works with any `.sf2` soundfont.
+- **Feel:** change the touch curve, fix keys that trigger twice, flip a reversed sustain pedal, or turn pages with a Bluetooth pedal.
+- **Acoustic pianos:** the app can follow you through the microphone. Play an A4 first so it can match your tuning. Wait Mode is much more reliable with a MIDI cable.
+- **LED strips:** if you have an ESP32 running WLED, the app can light up the keys over Wi-Fi.
+
+## Graphics cards
+
+Transcription works without a graphics card, just slower. On my laptop's RTX 3050 (6 GB), a 3-minute song takes about 15 seconds. The model on its own takes about 2 minutes for that on the CPU.
+
+- **NVIDIA:** set up automatically.
+- **AMD on Linux (experimental):** RX 6600 series, RX 7000, RX 9000 and Ryzen AI graphics get an Install button under **Transcribe**. It downloads about 1.9 GB, tests your GPU, and goes back to the CPU if the test fails. Your user needs access to `/dev/kfd`, which usually means being in the `render` group.
+- **AMD on Windows:** uses the CPU for now.
 
 ### AMD GPUs (Linux, experimental)
 
-Resona Studio detects RX 6600 series, RX 7000, RX 9000, and Ryzen AI graphics on Linux and installs AMD's ROCm build of PyTorch with the files for your GPU (about 1.9 GB). It runs a short GPU test afterwards and goes back to CPU if that test fails. Your user needs access to `/dev/kfd`, which usually means being in the `render` group.
-
-The RX 6700, RX 6800, and RX 6900 series are not set up automatically yet because nobody has confirmed them. You can try the ROCm build by hand, then restart the app. This example is for the RX 6700 series. Use `gfx1030` for the RX 6800 and RX 6900 series:
+RX 6700, 6800 and 6900 cards aren't set up automatically, because nobody has confirmed them yet. You can try it by hand and then restart the app. This is for the RX 6700 series. For the RX 6800 and 6900 series, use `gfx1030` instead of `gfx1031`:
 
 ```bash
 uv tool run uv@0.13.17 pip install --python ~/.resona-studio/venv/bin/python --index-url https://stable.repo.amd.com/rocm/whl-next/ "torch[device-gfx1031]==2.14.0+rocm10.2.0" "torchvision[device-gfx1031]==0.29.0+rocm10.2.0" "torchaudio==2.11.0.3+rocm10.2.0"
 ```
 
-AMD GPUs on Windows use the CPU for now.
+If it works for you, please [open an issue](https://github.com/MorsusDev/resona-studio/issues) and tell me which card you have, so I can add it.
 
-### Browser / dev mode
+## Add-ons
+
+The piano sound and the transcription model install on their own. The rest is optional. You'll find it under **Transcribe > Local Add-Ons**.
+
+| Add-on | What it's for |
+| :--- | :--- |
+| Rubato beat tracking | Better barlines when the tempo moves around |
+| YouTube and web links | Paste a link instead of a file |
+| Piano isolation | Get the piano out of a full song |
+| PDF and photo scanner | Turn printed sheet music into a playable score |
+
+## Shortcuts
+
+On a Mac, use `Cmd` instead of `Ctrl`.
+
+| Key | What it does |
+| :--- | :--- |
+| `Space` | Play or pause |
+| `←` `→` | Go back or forward one chord |
+| `[` `]` | Set the start and end of a loop |
+| `1` `2` `3` | Split, sheet only, falling notes only |
+| `L` `R` | Mute the left or right hand |
+| `M` | Metronome |
+| `B` | Add a bookmark |
+| `T` | Tap the beat while fixing barlines |
+| `H` | Move the selected notes to the other hand |
+| `J` | Join the selected notes |
+| `Alt` + `1` to `5` | Set the finger for the selected note |
+| `Del` | Delete the selected notes |
+| `PageUp` `PageDown` | Turn half a page |
+| `Ctrl+K` | Find a command or a piece |
+| `Ctrl+B` | Show or hide the left panel |
+| `Ctrl+Z` `Ctrl+Y` | Undo and redo |
+| `Esc` | Leave practice or close a window |
+
+## Building it yourself
+
+You need Node with `pnpm`, Rust, and Python 3.10 or newer (or `uv`). On Ubuntu or Debian, install these too:
 
 ```bash
-# Terminal 1 - backend (install resona-amt in the same venv for audio transcription)
+sudo apt install libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev libssl-dev libasound2-dev patchelf
+```
+
+Then:
+
+```bash
+git clone https://github.com/MorsusDev/resona-studio.git
+cd resona-studio
+pnpm --dir frontend install
+
+# Windows
+.\frontend\node_modules\.bin\tauri.cmd build
+
+# macOS and Linux
+./frontend/node_modules/.bin/tauri build
+```
+
+To work on it in a browser, run the two halves separately. Install `resona-amt` in the same Python environment if you want transcription.
+
+```bash
+# Terminal 1
 cd backend
 pip install -e ".[dev]"
 PYTHONPATH=. uvicorn app.main:app --host 127.0.0.1 --port 8742
 
-# Terminal 2 - frontend
+# Terminal 2
 cd frontend
 pnpm install
 pnpm run dev
 ```
 
-On Windows, once `frontend/` is built (`pnpm run build`), you can also double-click `start_studio.bat`.
+Where things are:
 
----
-
-## Add-Ons
-
-The core piano soundfont (**Salamander C5 Grand + Studio GM bank**) and **Resona-AMT V1.0** install automatically on first launch. Everything else is optional and installable in one click from **AI -> Local Add-Ons**:
-
-| Add-On | What it adds | Under the hood |
-| :--- | :--- | :--- |
-| Offline Piano SoundFonts *(auto)* | 16-layer Yamaha C5 Salamander Grand + studio GM tones | `SalamanderGrandPiano.sf3` + `MuseScore_General.sf3` |
-| Resona-AMT V1.0 *(auto)* | Local GPU/CPU solo-piano Audio-to-MIDI transcription | `resona-amt` + PyTorch (CUDA auto-detect, ROCm on Linux) |
-| Rubato Beat-Tracking | Variable-tempo barlines for expressive solo piano | `beat-this` + `PM2S` ONNX |
-| YouTube & Web Link Import | Paste a URL to download and transcribe | `yt-dlp` + `imageio-ffmpeg` |
-| Full-Mix Piano Isolation | Pull piano out of songs with vocals/drums/strings | `audio-separator` (`BS-Roformer-SW`, `HTDemucs 6s`) |
-| PDF & Photo Sheet Scanner | Convert printed PDFs/photos into playable scores | `pypdfium2` + external `homr` CLI |
-
----
-
-## Shortcuts
-
-| Key | Action |
+| Folder | What's in it |
 | :--- | :--- |
-| `Space` | Play / Pause |
-| `←` / `→` | Step forward / backward one chord at a time |
-| `[` / `]` | Set A-B loop start / end |
-| `B` | Drop bookmark at playhead |
-| `L` / `R` | Mute / unmute Left or Right hand |
-| `M` | Toggle metronome |
-| `H` / `J` / `Del` | Flip hand, join selected notes, or delete note(s) |
-| `Alt + 1..5` | Set fingering on selected note |
-| `T` | Tap beat while Tap-to-Fix Beat Grid is active |
-| `PageUp` / `PageDown` | Half-page turn (keyboard or Bluetooth foot pedal) |
-| `1` / `2` / `3` | Switch view (Split / Sheet / Falling Roll) |
-| `Esc` | Exit Practice Stage or close active modal |
-| `Ctrl+K` / `Ctrl+B` | Command palette / toggle left sidebar |
-| `Ctrl+Z` / `Ctrl+Y` | Undo / Redo note edits |
+| `frontend/` | The interface (React, TypeScript, PixiJS, Verovio) |
+| `backend/` | Transcription, score engraving, practice and the library (Python, FastAPI, SQLite) |
+| `src-tauri/` | The desktop app, MIDI and low-latency audio (Rust, Tauri 2) |
 
----
+## Bugs and ideas
 
-## Project Layout
+Please [open an issue](https://github.com/MorsusDev/resona-studio/issues). A lot of what's in the app now came from people doing that. For a bug, your system, the app version and a screenshot help the most.
 
-```text
-resona-studio/
-├── src-tauri/          # Tauri 2 Rust shell (midir MIDI In/Out, cpal+rustysynth native synth, WLED UDP, backend lifecycle)
-├── frontend/           # React 19, TypeScript, Zustand, PixiJS 8, Verovio 6.5, SpessaSynth 4.4, Signalsmith Stretch
-├── backend/            # FastAPI, SQLite (WAL), Resona-AMT runner, engraving, OLTW/DTW, FSRS, LAN companion & starter pack
-├── packaging/winget/   # Windows Package Manager (winget) manifest
-└── .github/workflows/  # CI checks and Windows/macOS/Linux Tauri release builds
-```
+## License and credits
 
----
+The app is [GPL-3.0](LICENSE). The Resona-AMT model weights it downloads are [CC BY-NC-SA 4.0](https://github.com/MorsusDev/resona-amt/blob/main/LICENSE-WEIGHTS.md), so they're for non-commercial use.
 
-## License and Credits
+The piano sound is the Salamander Grand Piano V3 by Alexander Holm ([CC BY 3.0](https://creativecommons.org/licenses/by/3.0/)).
 
-- **Resona Studio** code is licensed under [GNU GPLv3](LICENSE).
-- Audio-to-MIDI engine: [Resona-AMT V1.0](https://github.com/MorsusDev/resona-amt).
-- **Salamander Grand Piano V3**: sampled by Alexander Holm, licensed under [CC-BY 3.0](https://creativecommons.org/licenses/by/3.0/) (hosted via FreePats / GitHub release).
-- Built with [Tauri](https://tauri.app/), [Verovio](https://www.verovio.org/), [PixiJS](https://pixijs.com/), [SpessaSynth](https://github.com/spessasus/SpessaSynth), [Signalsmith Stretch](https://signalsmith-audio.co.uk/), [`rustysynth`](https://github.com/sinshu/rustysynth), [`cpal`](https://github.com/RustAudio/cpal), and [FastAPI](https://fastapi.tiangolo.com/). The optional sheet-music scanner runs [`homr`](https://github.com/liebharc/homr) as an external CLI subprocess.
+Resona Studio is built on [Tauri](https://tauri.app/), [Verovio](https://www.verovio.org/), [PixiJS](https://pixijs.com/), [SpessaSynth](https://github.com/spessasus/SpessaSynth), [Signalsmith Stretch](https://signalsmith-audio.co.uk/), [rustysynth](https://github.com/sinshu/rustysynth), [cpal](https://github.com/RustAudio/cpal) and [FastAPI](https://fastapi.tiangolo.com/). The sheet music scanner uses [homr](https://github.com/liebharc/homr).
