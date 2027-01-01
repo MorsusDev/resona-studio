@@ -120,12 +120,12 @@ If your distro lacks FUSE2, install `libfuse2t64` (or `libfuse2`) or run with `-
 
 ### AMD GPUs (Linux, experimental)
 
-Resona Studio detects RX 7000, RX 9000, and Ryzen AI graphics on Linux and installs the ROCm build of PyTorch (about 2.5 GB). It runs a short GPU test afterwards and goes back to CPU if that test fails. Your user needs access to `/dev/kfd`, which usually means being in the `render` group.
+Resona Studio detects RX 7000, RX 9000, and Ryzen AI graphics on Linux and installs AMD's ROCm build of PyTorch with the files for your GPU (about 1.9 GB). It runs a short GPU test afterwards and goes back to CPU if that test fails. Your user needs access to `/dev/kfd`, which usually means being in the `render` group.
 
-Older cards such as the RX 6000 series are not set up automatically. You can try the ROCm build by hand, then restart the app:
+Older cards such as the RX 6000 series are not set up automatically. You can try the ROCm build by hand, then restart the app. This example is for the RX 6600. Use `gfx1031` for the RX 6700 series, or `gfx1030` for the RX 6800 and RX 6900 series:
 
 ```bash
-uv tool run uv@0.13.17 pip install --python ~/.resona-studio/venv/bin/python --reinstall-package torch torch --index-url https://download.pytorch.org/whl/rocm7.14
+uv tool run uv@0.13.17 pip install --python ~/.resona-studio/venv/bin/python --index-url https://stable.repo.amd.com/rocm/whl-next/ "torch[device-gfx1032]==2.14.0+rocm10.2.0" "torchvision[device-gfx1032]==0.29.0+rocm10.2.0" "torchaudio==2.11.0.3+rocm10.2.0"
 ```
 
 AMD GPUs on Windows use the CPU for now.

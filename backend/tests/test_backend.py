@@ -2417,54 +2417,104 @@ def test_issue9_detects_supported_amd_gpus_on_linux_only(tmp_path: Path, monkeyp
     assert plugins.detect_amd_gfx_targets(nodes) == []
 
 
-def test_issue9_rocm_install_is_slim_tested_and_falls_back_to_cpu(tmp_path: Path, monkeypatch) -> None:
+def test_issue9_rocm_install_uses_device_kernels_and_falls_back_to_cpu(tmp_path: Path, monkeypatch) -> None:
+    import json
+
     from app.core import plugins
 
-    calls: list[list[str]] = []
-    overrides: list[str] = []
-
-    uv_versions: list = []
-    cleanups: list[bool] = []
+    calls: list[tuple] = []
+    removals: list[int] = []
+    modules = {"torchvision": False, "torchaudio": False}
+    install_ok = {"value": True}
+    gpu_ok = {"value": True}
 
     def _fake_install(packages, extra_args=None, timeout=900, uv_version=None):
-        args = list(extra_args or [])
-        calls.append(args)
-        uv_versions.append(uv_version)
-        if "--overrides" in args:
-            overrides.append(Path(args[args.index("--overrides") + 1]).read_text(encoding="utf-8"))
+        calls.append((list(packages), list(extra_args or []), uv_version))
+        if uv_version and not install_ok["value"]:
+            return False, "network down"
         return True, "ok"
 
-    gpu_ok = {"value": True}
     monkeypatch.setattr(plugins, "DATA_DIR", tmp_path)
     monkeypatch.setattr(plugins, "_install_packages", _fake_install)
-    monkeypatch.setattr(plugins, "_find_uv", lambda: "uv")
+    monkeypatch.setattr(plugins, "_has_module", lambda name: modules.get(name, True))
+    monkeypatch.setattr(plugins, "_is_rocm_torch_installed", lambda: False)
     monkeypatch.setattr(plugins, "_can_access_amd_driver", lambda: True)
-    monkeypatch.setattr(plugins, "_torch_gpu_smoke_test", lambda: (gpu_ok["value"], "invalid device function"))
-    monkeypatch.setattr(plugins, "_remove_rocm_leftovers", lambda: cleanups.append(True))
+    monkeypatch.setattr(plugins, "_torch_gpu_smoke_test", lambda: (gpu_ok["value"], "device kernel image is invalid"))
+    monkeypatch.setattr(plugins, "_remove_rocm_packages", lambda: removals.append(len(calls)))
 
-    ok, msg = plugins._install_rocm_torch(["gfx1152"], replace=False, on_msg=lambda _m: None)
+    def _setup(targets, replace=True):
+        calls.clear()
+        removals.clear()
+        return plugins._install_rocm_torch(targets, replace=replace, on_msg=lambda _m: None)
+
+    # A failed GPU test saved by v1.2.1 must not block the new setup
+    plugins._rocm_failure_marker().write_text(
+        json.dumps({"targets": ["gfx1152"], "tags": ["rocm7.14", "rocm10.1"], "error": "x"}), encoding="utf-8"
+    )
+    assert not plugins._rocm_setup_failed(["gfx1152"])
+
+    ok, msg = _setup(["gfx1152"])
     assert ok and "AMD" in msg and len(calls) == 1
-    assert calls[0][-1] == "https://download.pytorch.org/whl/rocm7.14"
-    assert "rocm-sdk-device-gfx942 ;" in overrides[0] and "gfx1152" not in overrides[0]
-    assert uv_versions == ["0.13.17"] and cleanups == []
+    packages, args, uv_version = calls[0]
+    assert packages == [
+        "torch[device-gfx1152]==2.14.0+rocm10.2.0",
+        "torchvision[device-gfx1152]==0.29.0+rocm10.2.0",
+        "torchaudio==2.11.0.3+rocm10.2.0",
+    ]
+    assert args == ["--index-url", "https://stable.repo.amd.com/rocm/whl-next/"] and uv_version == "0.13.17"
+    assert not plugins._rocm_failure_marker().exists()
 
-    calls.clear()
-    uv_versions.clear()
+    _setup(["gfx1101", "gfx1152"])
+    assert calls[0][0][0].startswith("torch[device-gfx1101,device-gfx1152]==")
+
+    # Failed GPU test: remembered, ROCm removed first, then CPU PyTorch with the add-ons that were there
     gpu_ok["value"] = False
-    ok, msg = plugins._install_rocm_torch(["gfx1152"], replace=False, on_msg=lambda _m: None)
-    assert ok and msg.startswith("Using CPU") and "invalid device function" in msg
-    assert [c[-1].rsplit("/", 1)[-1] for c in calls] == ["rocm7.14", "rocm10.1", "cpu"]
-    assert uv_versions == ["0.13.17", "0.13.17", None] and cleanups == [True]
+    modules["torchvision"] = True
+    ok, msg = _setup(["gfx1152"])
+    assert ok and msg == "Using CPU. AMD GPU setup failed: device kernel image is invalid"
+    assert calls[1] == (["torch", "torchvision"], ["--index-url", "https://download.pytorch.org/whl/cpu"], None)
+    assert removals == [0, 1]
     assert plugins._rocm_setup_failed(["gfx1152"]) and not plugins._rocm_setup_failed(["gfx1201"])
 
+    # Failed download: not remembered, so the next try downloads again
+    plugins._rocm_failure_marker().unlink()
+    install_ok["value"] = False
+    ok, msg = _setup(["gfx1152"])
+    assert ok and "network down" in msg and not plugins._rocm_setup_failed(["gfx1152"])
+
     # Without driver access, never replace a working environment
-    calls.clear()
     monkeypatch.setattr(plugins, "_can_access_amd_driver", lambda: False)
-    ok, msg = plugins._install_rocm_torch(["gfx1152"], replace=True, on_msg=lambda _m: None)
-    assert ok and "render" in msg and calls == []
+    ok, msg = _setup(["gfx1152"])
+    assert ok and "render" in msg and calls == [] and removals == []
 
 
-def test_issue9_pinned_uv_command_and_rocm_cleanup(monkeypatch) -> None:
+def test_issue9_gpu_test_reports_the_real_error(monkeypatch) -> None:
+    from types import SimpleNamespace
+
+    from app.core import plugins
+
+    stderr = {"value": ""}
+    monkeypatch.setattr(
+        plugins.subprocess, "run", lambda *_a, **_k: SimpleNamespace(returncode=1, stdout="", stderr=stderr["value"])
+    )
+    stderr["value"] = (
+        "Traceback (most recent call last):\n"
+        '  File "<string>", line 3, in <module>\n'
+        "torch.AcceleratorError: CUDA error: device kernel image is invalid\n"
+        "Search for `hipErrorInvalidImage' in https://rocm.docs.amd.com/ for more information.\n"
+        "Device-side assertion tracking was not enabled by user.\n\n"
+    )
+    assert plugins._torch_gpu_smoke_test() == (
+        False,
+        "torch.AcceleratorError: CUDA error: device kernel image is invalid",
+    )
+    stderr["value"] = "Segmentation fault\n"
+    assert plugins._torch_gpu_smoke_test() == (False, "Segmentation fault")
+    stderr["value"] = ""
+    assert plugins._torch_gpu_smoke_test() == (False, "GPU test exited with code 1")
+
+
+def test_issue9_pinned_uv_command_and_rocm_removal(monkeypatch) -> None:
     from types import SimpleNamespace
 
     from app.core import plugins
@@ -2484,16 +2534,29 @@ def test_issue9_pinned_uv_command_and_rocm_cleanup(monkeypatch) -> None:
     assert cmds[0] == ["uv", "tool", "run", "--python", py, "uv@0.13.17", "pip", "install", "--python", py, "torch"]
     assert cmds[1] == ["uv", "pip", "install", "--python", py, "torch"]
 
-    cmds.clear()
-    installed = ["torch", "rocm", "rocm_sdk_core", "rocm-sdk-device-gfx1152", "triton-rocm", "numpy", None]
-    dists = [SimpleNamespace(metadata={"Name": n}) for n in installed]
-    monkeypatch.setattr(plugins.importlib.metadata, "distributions", lambda: dists)
-    plugins._remove_rocm_leftovers()
-    assert cmds[0][-4:] == ["rocm", "rocm-sdk-core", "rocm-sdk-device-gfx1152", "triton-rocm"]
+    def _dists(*items):
+        return [SimpleNamespace(metadata={"Name": n, "Version": v}) for n, v in items]
 
     cmds.clear()
-    dists[:] = [SimpleNamespace(metadata={"Name": "torch"})]
-    plugins._remove_rocm_leftovers()
+    installed = _dists(
+        ("torch", "2.14.0+rocm10.2.0"),
+        ("torchvision", "0.29.0+rocm10.2.0"),
+        ("amd_torch_device_gfx115x", "2.14.0+rocm10.2.0"),
+        ("triton", "3.9.0+git0a6e13e6.rocm10.2.0"),
+        ("rocm_sdk_core", "10.2.0"),
+        ("rocm-bootstrap", "0.3.0"),
+        ("numpy", "2.6.0"),
+        (None, None),
+    )
+    monkeypatch.setattr(plugins.importlib.metadata, "distributions", lambda: installed)
+    plugins._remove_rocm_packages()
+    assert cmds[0][5:] == [
+        "amd-torch-device-gfx115x", "rocm-bootstrap", "rocm-sdk-core", "torch", "torchvision", "triton",
+    ]
+
+    cmds.clear()
+    installed[:] = _dists(("torch", "2.16.0+cpu"), ("torchvision", "0.29.2"), ("numpy", "2.6.0"))
+    plugins._remove_rocm_packages()
     assert cmds == []
 
 

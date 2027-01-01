@@ -14,11 +14,11 @@ import importlib.util
 import json
 import os
 import platform
+import re
 import shutil
 import subprocess
 import sys
 import tarfile
-import tempfile
 import threading
 import urllib.request
 import zipfile
@@ -462,21 +462,23 @@ def _torch_has_cuda() -> bool:
 
 # First `resona-amt` release with chunked attention, which keeps ROCm APUs from running out of memory
 _AMD_MIN_AMT_VERSION = (1, 0, 1)
-_ROCM_INDEX_TAGS = ("rocm7.14", "rocm10.1")
+# AMD's own index (https://rocm.docs.amd.com/projects/ai-ecosystem). PyTorch's ROCm wheels have no kernels
+# for some GPUs (gfx1152, gfx1153); AMD's `device-gfx...` extras add exactly the ones a GPU needs.
+_ROCM_INDEX_URL = "https://stable.repo.amd.com/rocm/whl-next/"
+_ROCM_BUILD = "rocm10.2.0"
+# Versions have to match each other. Confirmed on a Radeon 860M in issue #9.
+_ROCM_TORCH_VERSION = "2.14.0"
+_ROCM_TORCHVISION_VERSION = "0.29.0"
+_ROCM_TORCHAUDIO_VERSION = "2.11.0.3"
 # uv 0.14+ rejects AMD's published `rocm-sdk-core` wheels because of their `amdclang++` command
 # (https://github.com/ROCm/TheRock/issues/10863), so ROCm installs run through this uv release
 _ROCM_UV_VERSION = "0.13.17"
-# Every per-GPU kernel package the ROCm wheels pull in (~8 GB); only the installed GPU's are needed
-_ROCM_DEVICE_TARGETS = (
-    "gfx908", "gfx90a", "gfx942", "gfx950",
-    "gfx1010", "gfx1011", "gfx1012",
-    "gfx1030", "gfx1031", "gfx1032", "gfx1033", "gfx1034", "gfx1035", "gfx1036",
+# RX 7000 / RX 9000 / Ryzen AI. Older cards can still use a manual ROCm environment.
+_ROCM_AUTO_TARGETS = (
     "gfx1100", "gfx1101", "gfx1102", "gfx1103",
     "gfx1150", "gfx1151", "gfx1152", "gfx1153",
-    "gfx1200", "gfx1201", "gfx1250",
+    "gfx1200", "gfx1201",
 )
-# RX 7000 / RX 9000 / Ryzen AI. Older cards can still use a manual ROCm environment.
-_ROCM_AUTO_PREFIXES = ("gfx110", "gfx115", "gfx120")
 
 
 def detect_amd_gfx_targets(kfd_nodes: Path = Path("/sys/class/kfd/kfd/topology/nodes")) -> List[str]:
@@ -495,9 +497,8 @@ def detect_amd_gfx_targets(kfd_nodes: Path = Path("/sys/class/kfd/kfd/topology/n
                     continue
                 ver = int(raw)  # major * 10000 + minor * 100 + stepping; 0 for CPU nodes
                 target = f"gfx{ver // 10000}{ver // 100 % 100:x}{ver % 100:x}"
-                if target in _ROCM_DEVICE_TARGETS and target.startswith(_ROCM_AUTO_PREFIXES):
-                    if target not in found:
-                        found.append(target)
+                if target in _ROCM_AUTO_TARGETS and target not in found:
+                    found.append(target)
     except OSError:
         return found
     return found
@@ -514,7 +515,7 @@ def _rocm_failure_marker() -> Path:
 def _rocm_setup_failed(targets: List[str]) -> bool:
     try:
         data = json.loads(_rocm_failure_marker().read_text(encoding="utf-8"))
-        return data.get("targets") == targets and data.get("tags") == list(_ROCM_INDEX_TAGS)
+        return data.get("targets") == targets and data.get("build") == _ROCM_BUILD
     except (OSError, ValueError, AttributeError):
         return False
 
@@ -538,15 +539,16 @@ def _torch_gpu_smoke_test() -> tuple[bool, str]:
         return False, str(exc)
     if proc.returncode == 0:
         return True, "GPU test passed."
-    err = (proc.stderr or "").strip().splitlines()
-    return False, err[-1] if err else f"GPU test exited with code {proc.returncode}"
+    lines = [line.strip() for line in (proc.stderr or "").splitlines() if line.strip()]
+    # HIP errors end with generic hint lines, so prefer the line that names the exception
+    errors = [line for line in lines if re.match(r"[\w.]+(Error|Exception)\b", line)]
+    found = errors or lines
+    return False, found[-1] if found else f"GPU test exited with code {proc.returncode}"
 
 
 def _install_rocm_torch(targets: List[str], *, replace: bool, on_msg: Any) -> tuple[bool, str]:
     """Install PyTorch for ROCm and prove it works, otherwise fall back to CPU PyTorch."""
     label = ", ".join(targets)
-    last_err = ""
-    installed = False
     if not _can_access_amd_driver():
         msg = (
             "Using CPU: this user cannot access the AMD GPU driver. "
@@ -556,63 +558,59 @@ def _install_rocm_torch(targets: List[str], *, replace: bool, on_msg: Any) -> tu
             return True, msg
         ok, err = _install_packages(["torch"], extra_args=["--index-url", "https://download.pytorch.org/whl/cpu"])
         return ok, msg if ok else err
-    with tempfile.TemporaryDirectory() as tmp:
-        overrides = Path(tmp) / "rocm-overrides.txt"
-        overrides.write_text(
-            "".join(
-                f"rocm-sdk-device-{t} ; sys_platform == 'never'\n" for t in _ROCM_DEVICE_TARGETS if t not in targets
-            ),
-            encoding="utf-8",
-        )
-        # `--overrides` is uv-only; plain pip still works but downloads kernels for every AMD GPU
-        slim = ["--overrides", str(overrides)] if _find_uv() else []
-        for tag in _ROCM_INDEX_TAGS:
-            on_msg(f"Installing PyTorch for AMD GPUs ({label}, {tag}, about 2.5 GB)...")
-            installed, last_err = _install_packages(
-                ["torch"],
-                extra_args=[
-                    *(["--force-reinstall"] if (replace or last_err) else []),
-                    *slim,
-                    "--index-url",
-                    f"https://download.pytorch.org/whl/{tag}",
-                ],
-                timeout=3600,
-                uv_version=_ROCM_UV_VERSION,
-            )
-            if not installed:
-                continue
-            on_msg(f"Testing your AMD GPU ({label})...")
-            ok, last_err = _torch_gpu_smoke_test()
-            if ok:
-                _rocm_failure_marker().unlink(missing_ok=True)
-                return True, "PyTorch for AMD GPUs ready."
+    companions = [name for name in ("torchvision", "torchaudio") if _has_module(name)]
+    if not _is_rocm_torch_installed():
+        _remove_rocm_packages()  # left behind by an earlier failed setup
 
-    # Only a failed GPU test is remembered; a failed download should be retried next time
-    if installed:
-        _rocm_failure_marker().write_text(
-            json.dumps({"targets": targets, "tags": list(_ROCM_INDEX_TAGS), "error": last_err}), encoding="utf-8"
-        )
-    on_msg("AMD GPU setup did not work, installing CPU PyTorch...")
-    ok, msg = _install_packages(
-        ["torch"],
-        extra_args=["--force-reinstall", "--index-url", "https://download.pytorch.org/whl/cpu"],
+    extras = ",".join(f"device-{t}" for t in targets)
+    on_msg(f"Installing PyTorch for AMD GPUs ({label}, about 1.9 GB)...")
+    # No `--force-reinstall`: the exact versions already replace CPU PyTorch, and forcing would also
+    # swap shared packages such as numpy for the versions on AMD's index
+    installed, last_err = _install_packages(
+        [
+            f"torch[{extras}]=={_ROCM_TORCH_VERSION}+{_ROCM_BUILD}",
+            f"torchvision[{extras}]=={_ROCM_TORCHVISION_VERSION}+{_ROCM_BUILD}",
+            f"torchaudio=={_ROCM_TORCHAUDIO_VERSION}+{_ROCM_BUILD}",
+        ],
+        extra_args=["--index-url", _ROCM_INDEX_URL],
+        timeout=3600,
+        uv_version=_ROCM_UV_VERSION,
     )
-    if ok:
-        _remove_rocm_leftovers()
+    if installed:
+        on_msg(f"Testing your AMD GPU ({label})...")
+        ok, last_err = _torch_gpu_smoke_test()
+        if ok:
+            _rocm_failure_marker().unlink(missing_ok=True)
+            return True, "PyTorch for AMD GPUs ready."
+        # Only a failed GPU test is remembered; a failed download should be retried next time
+        _rocm_failure_marker().write_text(
+            json.dumps({"targets": targets, "build": _ROCM_BUILD, "error": last_err}), encoding="utf-8"
+        )
+
+    on_msg("AMD GPU setup did not work, installing CPU PyTorch...")
+    _remove_rocm_packages()
+    # torchvision / torchaudio only work with the PyTorch they were built for, so put them back too
+    ok, msg = _install_packages(
+        ["torch", *companions], extra_args=["--index-url", "https://download.pytorch.org/whl/cpu"]
+    )
     return ok, (f"Using CPU. AMD GPU setup failed: {last_err}" if ok else msg)
 
 
-def _remove_rocm_leftovers() -> None:
-    """Free the disk space of ROCm packages that CPU PyTorch does not use. Best effort."""
-    names = {(d.metadata["Name"] or "").lower().replace("_", "-") for d in importlib.metadata.distributions()}
-    leftovers = sorted(n for n in names if n in ("rocm", "triton-rocm") or n.startswith("rocm-sdk-"))
-    if not leftovers:
+def _remove_rocm_packages() -> None:
+    """Uninstall ROCm builds (PyTorch included) and their support packages. Best effort."""
+    found = set()
+    for dist in importlib.metadata.distributions():
+        name = (dist.metadata["Name"] or "").lower().replace("_", "-")
+        is_support = name in ("rocm", "rocm-bootstrap", "triton-rocm") or name.startswith("rocm-sdk-")
+        if name and (is_support or "rocm" in (dist.metadata["Version"] or "")):
+            found.add(name)
+    if not found:
         return
     uv_exe = _find_uv()
     if uv_exe:
-        cmd = [uv_exe, "pip", "uninstall", "--python", sys.executable, *leftovers]
+        cmd = [uv_exe, "pip", "uninstall", "--python", sys.executable, *sorted(found)]
     else:
-        cmd = [sys.executable, "-m", "pip", "uninstall", "-y", *leftovers]
+        cmd = [sys.executable, "-m", "pip", "uninstall", "-y", *sorted(found)]
     try:
         subprocess.run(cmd, capture_output=True, text=True, timeout=300)
     except (OSError, subprocess.SubprocessError):
@@ -642,7 +640,7 @@ def _amd_setup_hint() -> Optional[str]:
         return None
     if _rocm_setup_failed(targets):
         return "Running on CPU: the AMD GPU test failed on this system. Click Install to try again."
-    return f"AMD GPU found ({', '.join(targets)}). Click Install to add GPU acceleration (about 2.5 GB)."
+    return f"AMD GPU found ({', '.join(targets)}). Click Install to add GPU acceleration (about 1.9 GB)."
 
 
 def _is_rocm_torch_installed() -> bool:
