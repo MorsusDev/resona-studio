@@ -233,6 +233,7 @@ def get_plugins_status() -> List[Dict[str, Any]]:
     has_all_sfs = has_salamander_sf and has_gm_sf
 
     amd_hint = _amd_setup_hint()
+    amd_manual_hint = _amd_manual_hint()
 
     with _install_lock:
         jobs_snap = {k: dict(v) for k, v in _install_jobs.items()}
@@ -257,6 +258,7 @@ def get_plugins_status() -> List[Dict[str, Any]]:
             "size_label": "39 MB + PyTorch",
             "can_install": (not has_resona) or amd_hint is not None,
             "detail": amd_hint
+            or amd_manual_hint
             or (
                 "Local weights ready"
                 if (has_resona and has_ckpt)
@@ -267,6 +269,7 @@ def get_plugins_status() -> List[Dict[str, Any]]:
                 )
             ),
             "help_url": "https://github.com/MorsusDev/resona-amt",
+            "setup_guide_url": _AMD_GUIDE_URL if amd_manual_hint else None,
         },
         {
             "id": "piano_soundfonts",
@@ -473,16 +476,24 @@ _ROCM_TORCHAUDIO_VERSION = "2.11.0.3"
 # uv 0.14+ rejects AMD's published `rocm-sdk-core` wheels because of their `amdclang++` command
 # (https://github.com/ROCm/TheRock/issues/10863), so ROCm installs run through this uv release
 _ROCM_UV_VERSION = "0.13.17"
-# RX 7000 / RX 9000 / Ryzen AI. Older cards can still use a manual ROCm environment.
+# RX 6600 series (confirmed on an RX 6600 in issue #9) / RX 7000 / RX 9000 / Ryzen AI
 _ROCM_AUTO_TARGETS = (
+    "gfx1032",
     "gfx1100", "gfx1101", "gfx1102", "gfx1103",
     "gfx1150", "gfx1151", "gfx1152", "gfx1153",
     "gfx1200", "gfx1201",
 )
+# RX 6700 / 6800 / 6900 series: AMD publishes packages, but nobody has confirmed them with the app yet,
+# so the app points to the manual command in the README instead of downloading 1.9 GB on its own
+_ROCM_MANUAL_TARGETS = ("gfx1030", "gfx1031")
+_AMD_GUIDE_URL = "https://github.com/MorsusDev/resona-studio/blob/main/README.md#amd-gpus-linux-experimental"
 
 
-def detect_amd_gfx_targets(kfd_nodes: Path = Path("/sys/class/kfd/kfd/topology/nodes")) -> List[str]:
-    """ROCm targets (e.g. `gfx1152`) of installed AMD GPUs that 1-click ROCm setup supports.
+def detect_amd_gfx_targets(
+    kfd_nodes: Path = Path("/sys/class/kfd/kfd/topology/nodes"),
+    supported: tuple[str, ...] = _ROCM_AUTO_TARGETS,
+) -> List[str]:
+    """ROCm targets (e.g. `gfx1152`) of installed AMD GPUs, by default those 1-click ROCm setup supports.
 
     Reads the Linux `amdgpu` driver's topology directly, so no ROCm install or `rocminfo` is needed.
     """
@@ -497,7 +508,7 @@ def detect_amd_gfx_targets(kfd_nodes: Path = Path("/sys/class/kfd/kfd/topology/n
                     continue
                 ver = int(raw)  # major * 10000 + minor * 100 + stepping; 0 for CPU nodes
                 target = f"gfx{ver // 10000}{ver // 100 % 100:x}{ver % 100:x}"
-                if target in _ROCM_AUTO_TARGETS and target not in found:
+                if target in supported and target not in found:
                     found.append(target)
     except OSError:
         return found
@@ -641,6 +652,18 @@ def _amd_setup_hint() -> Optional[str]:
     if _rocm_setup_failed(targets):
         return "Running on CPU: the AMD GPU test failed on this system. Click Install to try again."
     return f"AMD GPU found ({', '.join(targets)}). Click Install to add GPU acceleration (about 1.9 GB)."
+
+
+def _amd_manual_hint() -> Optional[str]:
+    """Say that an AMD GPU needs the manual README steps, or None if it does not."""
+    if not _has_module("resona_amt") or _is_rocm_torch_installed() or _has_nvidia_gpu():
+        return None
+    if detect_amd_gfx_targets():
+        return None
+    targets = detect_amd_gfx_targets(supported=_ROCM_MANUAL_TARGETS)
+    if not targets:
+        return None
+    return f"Running on CPU. Your AMD GPU ({', '.join(targets)}) needs a manual setup step."
 
 
 def _is_rocm_torch_installed() -> bool:

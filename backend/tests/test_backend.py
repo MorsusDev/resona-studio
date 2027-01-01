@@ -2408,13 +2408,45 @@ def _fake_kfd(tmp_path: Path, *versions: int) -> Path:
 def test_issue9_detects_supported_amd_gpus_on_linux_only(tmp_path: Path, monkeypatch) -> None:
     from app.core import plugins
 
-    # CPU node, Radeon 860M, RX 9070 XT, RX 6800 (manual setup only)
-    nodes = _fake_kfd(tmp_path, 0, 110502, 120001, 100300)
+    # CPU node, Radeon 860M, RX 9070 XT, RX 6800 (manual setup only), RX 6600
+    nodes = _fake_kfd(tmp_path, 0, 110502, 120001, 100300, 100302)
     monkeypatch.setattr(plugins.sys, "platform", "linux")
-    assert plugins.detect_amd_gfx_targets(nodes) == ["gfx1152", "gfx1201"]
+    assert plugins.detect_amd_gfx_targets(nodes) == ["gfx1152", "gfx1201", "gfx1032"]
+    assert plugins.detect_amd_gfx_targets(nodes, plugins._ROCM_MANUAL_TARGETS) == ["gfx1030"]
     assert plugins.detect_amd_gfx_targets(tmp_path / "missing") == []
     monkeypatch.setattr(plugins.sys, "platform", "win32")
     assert plugins.detect_amd_gfx_targets(nodes) == []
+
+
+def test_issue9_manual_amd_cards_get_a_guide_link(monkeypatch) -> None:
+    from app.core import plugins
+
+    gpu = {"target": "gfx1031"}
+    state = {"rocm": False, "nvidia": False}
+    monkeypatch.setattr(
+        plugins,
+        "detect_amd_gfx_targets",
+        lambda supported=plugins._ROCM_AUTO_TARGETS: [gpu["target"]] if gpu["target"] in supported else [],
+    )
+    monkeypatch.setattr(plugins, "_has_module", lambda _name: True)
+    monkeypatch.setattr(plugins, "_is_rocm_torch_installed", lambda: state["rocm"])
+    monkeypatch.setattr(plugins, "_has_nvidia_gpu", lambda: state["nvidia"])
+    monkeypatch.setattr(plugins, "_rocm_setup_failed", lambda _targets: False)
+    monkeypatch.setattr(plugins, "_amt_version", lambda: (1, 0, 1))
+
+    def _amt() -> dict:
+        return next(p for p in plugins.get_plugins_status() if p["id"] == "resona_amt")
+
+    item = _amt()
+    assert "gfx1031" in item["detail"] and item["setup_guide_url"] and not item["can_install"]
+    state["rocm"] = True  # manual setup done
+    assert _amt()["setup_guide_url"] is None
+    state.update(rocm=False, nvidia=True)
+    assert _amt()["setup_guide_url"] is None
+    state["nvidia"] = False
+    gpu["target"] = "gfx1032"  # RX 6600: 1-click setup, no guide
+    item = _amt()
+    assert item["can_install"] and "gfx1032" in item["detail"] and item["setup_guide_url"] is None
 
 
 def test_issue9_rocm_install_uses_device_kernels_and_falls_back_to_cpu(tmp_path: Path, monkeypatch) -> None:
