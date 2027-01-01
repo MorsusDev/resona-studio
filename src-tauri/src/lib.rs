@@ -414,7 +414,10 @@ mod tests {
         assert_eq!(mac_win["decorations"].as_bool(), Some(true));
         assert_eq!(mac_win["titleBarStyle"].as_str(), Some("Overlay"));
         assert_eq!(mac_win["hiddenTitle"].as_bool(), Some(true));
-        assert_eq!(mac_win["theme"].as_str(), Some("Dark"));
+        assert!(
+            mac_win["theme"].is_null(),
+            "a fixed window theme stops Appearance > System from following macOS light mode"
+        );
         assert!(mac_win["trafficLightPosition"]["x"].as_f64().is_some());
         assert!(mac_win["trafficLightPosition"]["y"].as_f64().is_some());
 

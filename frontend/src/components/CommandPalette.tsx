@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { Search } from "lucide-react";
-import { isMacOSPlatform } from "../desktop/tauriBridge";
-import { useStudioStore } from "../store/studioStore";
+import { modKey } from "../desktop/tauriBridge";
+import { useStudioStore, type InspectorTab, type LeftTab } from "../store/studioStore";
 
 interface CmdItem {
   id: string;
@@ -23,6 +23,14 @@ export const CommandPalette: React.FC = () => {
   if (!open) return null;
 
   const st = useStudioStore.getState();
+  const openInspector = (tab: InspectorTab) => {
+    st.setInspectorTab(tab);
+    if (!st.rightOpen) st.toggleRight();
+  };
+  const openTool = (tab: LeftTab) => {
+    st.setLeftTab(tab);
+    if (!st.leftOpen) st.toggleLeft();
+  };
   const commands: CmdItem[] = [
     { id: "play", label: st.isPlaying ? "Pause playback" : "Play active piece", shortcut: "Space", run: () => st.togglePlay() },
     { id: "bm", label: "Drop section bookmark at playhead", shortcut: "B", run: () => void st.addBookmark() },
@@ -30,16 +38,21 @@ export const CommandPalette: React.FC = () => {
     { id: "loop", label: st.loopEnabled ? "Disable A–B loop" : "Enable A–B loop", shortcut: "[ / ]", run: () => st.setLoop(!st.loopEnabled) },
     { id: "wait", label: st.waitMode ? "Disable Wait Mode" : "Enable Wait Mode", run: () => st.setWaitMode(!st.waitMode) },
     { id: "metro", label: st.metronomeEnabled ? "Mute Metronome" : "Enable Song Metronome", shortcut: "M", run: () => st.setMetronome(!st.metronomeEnabled) },
-    { id: "split", label: "Layout: Split Studio", shortcut: "1", run: () => st.setLayout("split") },
-    { id: "sheet", label: "Layout: Grand Staff Focus", shortcut: "2", run: () => st.setLayout("sheet") },
-    { id: "roll", label: "Layout: Falling Piano Roll Focus", shortcut: "3", run: () => st.setLayout("waterfall") },
-    { id: "sidebar", label: st.leftOpen ? "Hide Repertoire Sidebar" : "Show Repertoire Sidebar", shortcut: "Ctrl+B", run: () => st.toggleLeft() },
-    { id: "paper", label: st.darkSheetPaper ? "Sheet Paper: Archival Ivory" : "Sheet Paper: Night Dark", run: () => st.toggleDarkSheetPaper() },
+    { id: "split", label: "View: Split", shortcut: "1", run: () => st.setLayout("split") },
+    { id: "sheet", label: "View: Sheet", shortcut: "2", run: () => st.setLayout("sheet") },
+    { id: "roll", label: "View: Roll", shortcut: "3", run: () => st.setLayout("waterfall") },
+    { id: "sidebar", label: st.leftOpen ? "Hide Repertoire Sidebar" : "Show Repertoire Sidebar", shortcut: modKey("B"), run: () => st.toggleLeft() },
+    { id: "paper", label: st.darkSheetPaper ? "Use light paper" : "Use dark paper", run: () => st.toggleDarkSheetPaper() },
     { id: "rh", label: st.rhEnabled ? "Mute Right Hand" : "Enable Right Hand", shortcut: "R", run: () => st.setHandState("R", !st.rhEnabled) },
     { id: "lh", label: st.lhEnabled ? "Mute Left Hand" : "Enable Left Hand", shortcut: "L", run: () => st.setHandState("L", !st.lhEnabled) },
-    { id: "insp-mix", label: "Inspector: Mix & Practice", run: () => st.setInspectorTab("mix") },
-    { id: "insp-score", label: "Inspector: Score Engraving", run: () => st.setInspectorTab("score") },
-    { id: "insp-ai", label: "Inspector: Resona-AMT AI Settings", run: () => st.setInspectorTab("ai") },
+    { id: "insp-practice", label: "Open Practice Settings", run: () => openInspector("practice") },
+    { id: "insp-mix", label: "Open Sound Settings", run: () => openInspector("mix") },
+    { id: "insp-score", label: "Open Score Settings", run: () => openInspector("score") },
+    { id: "tool-appearance", label: "Open Appearance", run: () => openTool("appearance") },
+    { id: "mode-light", label: "Use light mode", run: () => st.setAppearance({ mode: "light" }) },
+    { id: "mode-dark", label: "Use dark mode", run: () => st.setAppearance({ mode: "dark" }) },
+    { id: "tool-midi", label: "Open MIDI Keyboard Settings", run: () => openTool("midi") },
+    { id: "tool-ai", label: "Open Transcription Settings", run: () => openTool("ai") },
     { id: "mem-50", label: "Memory Fade: 50% Blinded Bars", run: () => st.setMemoryFadePct(50) },
     { id: "mem-0", label: "Memory Fade: Show All Bars", run: () => st.setMemoryFadePct(0) },
     { id: "sr", label: "Open Sight-Reading Studio (Endless Generator)", run: () => st.setTrainerModal("sight_reading") },
@@ -53,7 +66,7 @@ export const CommandPalette: React.FC = () => {
     {
       id: "print",
       label: "Print / Save Sheet Music PDF",
-      shortcut: isMacOSPlatform() ? "⌘P" : "Ctrl+P",
+      shortcut: modKey("P"),
       run: () => {
         if (st.layout === "waterfall") {
           st.setLayout("sheet");
@@ -100,9 +113,9 @@ export const CommandPalette: React.FC = () => {
               }
             }}
             placeholder="Type a command or piece name..."
-            className="flex-1 bg-transparent text-[14.5px] text-[var(--color-text-primary)] outline-none placeholder:text-[var(--color-text-muted)]"
+            className="flex-1 bg-transparent text-[14.5px] text-[var(--color-text-primary)] !outline-none placeholder:text-[var(--color-text-muted)]"
           />
-          <kbd className="mono-num text-[12px] px-2 py-0.5 rounded bg-white/8 text-[var(--color-text-muted)]">
+          <kbd className="mono-num text-[12px] px-2 py-0.5 rounded-sm bg-[var(--fill)] text-[var(--color-text-muted)]">
             Esc
           </kbd>
         </div>
@@ -115,11 +128,11 @@ export const CommandPalette: React.FC = () => {
                 cmd.run();
                 setOpen(false);
               }}
-              className="w-full flex items-center justify-between px-4 py-2.5 text-left text-[14px] text-[var(--color-text-primary)] hover:bg-[var(--color-bg-hover)] cursor-pointer transition-colors"
+              className="w-full flex items-center justify-between px-4 py-2.5 text-left text-[14px] text-[var(--color-text-primary)] hover:bg-[var(--fill-hover)] cursor-pointer transition-colors"
             >
               <span>{cmd.label}</span>
               {cmd.shortcut && (
-                <kbd className="mono-num text-[12px] px-2 py-0.5 rounded bg-white/6 text-[var(--color-text-muted)]">
+                <kbd className="mono-num text-[12px] px-2 py-0.5 rounded-sm bg-[var(--fill)] text-[var(--color-text-muted)]">
                   {cmd.shortcut}
                 </kbd>
               )}

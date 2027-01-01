@@ -105,7 +105,7 @@ export const MeasureOverridesSection: React.FC<MeasureOverridesSectionProps> = (
   return (
     <div className="space-y-2.5">
       {/* Per-Measure Manual Split Points */}
-      <div className="rounded-md border border-[var(--color-border-hairline)] bg-[var(--color-bg-canvas)]/70">
+      <div className="rounded-md border border-[var(--color-border-hairline)] bg-[var(--fill)]">
         <button
           type="button"
           disabled={!song}
@@ -117,7 +117,7 @@ export const MeasureOverridesSection: React.FC<MeasureOverridesSectionProps> = (
             Per-Measure Split Points
           </span>
           {measureSplits.length > 0 && (
-            <span className="mono-num text-[11px] px-1.5 py-0.5 rounded bg-[var(--color-rh)]/18 text-[var(--color-rh)]">
+            <span className="mono-num text-[11px] px-1.5 py-0.5 rounded-sm bg-[var(--color-rh)]/18 text-[var(--color-rh-bright)]">
               {measureSplits.length}
             </span>
           )}
@@ -134,7 +134,7 @@ export const MeasureOverridesSection: React.FC<MeasureOverridesSectionProps> = (
                   setSpStart(b);
                   setSpEnd(b);
                 }}
-                className="text-[var(--color-rh)] hover:underline cursor-pointer"
+                className="text-[var(--color-rh-bright)] hover:underline cursor-pointer"
               >
                 Use current bar
               </button>
@@ -148,7 +148,7 @@ export const MeasureOverridesSection: React.FC<MeasureOverridesSectionProps> = (
                 onChange={(e) => setSpStart(e.target.value)}
                 placeholder="From"
                 title="Start bar"
-                className="h-[28px] px-2 rounded bg-[var(--color-bg-panel)] border border-[var(--color-border-hairline)] mono-num text-[12px] text-[var(--color-text-primary)] outline-none"
+                className="h-[28px] px-2 rounded-sm bg-[var(--fill)] border border-[var(--color-border-hairline)] mono-num text-[12px] text-[var(--color-text-primary)] outline-none"
               />
               <input
                 type="number"
@@ -158,7 +158,7 @@ export const MeasureOverridesSection: React.FC<MeasureOverridesSectionProps> = (
                 onChange={(e) => setSpEnd(e.target.value)}
                 placeholder="To"
                 title="End bar"
-                className="h-[28px] px-2 rounded bg-[var(--color-bg-panel)] border border-[var(--color-border-hairline)] mono-num text-[12px] text-[var(--color-text-primary)] outline-none"
+                className="h-[28px] px-2 rounded-sm bg-[var(--fill)] border border-[var(--color-border-hairline)] mono-num text-[12px] text-[var(--color-text-primary)] outline-none"
               />
               <StudioSelect
                 value={spPitch}
@@ -170,7 +170,7 @@ export const MeasureOverridesSection: React.FC<MeasureOverridesSectionProps> = (
               <button
                 type="button"
                 onClick={addSplitRule}
-                className="surface-raised flex items-center justify-center w-[28px] h-[28px] rounded hover:bg-[var(--color-bg-hover)] text-[var(--color-text-primary)] cursor-pointer"
+                className="key key-sm surface-raised flex items-center justify-center w-[28px] h-[28px] rounded-sm hover:bg-[var(--fill-hover)] text-[var(--color-text-primary)] cursor-pointer"
                 title="Add split rule (click Re-Engrave to apply)"
               >
                 <Plus className="w-3.5 h-3.5" />
@@ -182,13 +182,13 @@ export const MeasureOverridesSection: React.FC<MeasureOverridesSectionProps> = (
                 {measureSplits.map((r, idx) => (
                   <span
                     key={`${r.start_bar}-${r.end_bar}-${r.split_point}-${idx}`}
-                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[var(--color-bg-elevated)] border border-white/10 mono-num text-[11px] text-[var(--color-text-primary)]"
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-sm bg-[var(--fill)] border border-[var(--color-border-hairline)] mono-num text-[11px] text-[var(--color-text-primary)]"
                   >
                     {r.start_bar === r.end_bar ? `B${r.start_bar}` : `B${r.start_bar}–${r.end_bar}`}: {midiToName(r.split_point)}
                     <button
                       type="button"
                       onClick={() => onChangeMeasureSplits(measureSplits.filter((_, i) => i !== idx))}
-                      className="text-[var(--color-text-muted)] hover:text-white cursor-pointer"
+                      className="text-[var(--color-text-muted)] hover:text-[var(--color-text-primary)] cursor-pointer"
                       title="Remove split rule"
                     >
                       <X className="w-3 h-3" />
@@ -202,7 +202,7 @@ export const MeasureOverridesSection: React.FC<MeasureOverridesSectionProps> = (
       </div>
 
       {/* Permanent & Temporary Per-Measure Clefs */}
-      <div className="rounded-md border border-[var(--color-border-hairline)] bg-[var(--color-bg-canvas)]/70">
+      <div className="rounded-md border border-[var(--color-border-hairline)] bg-[var(--fill)]">
         <button
           type="button"
           disabled={!song}
@@ -214,7 +214,7 @@ export const MeasureOverridesSection: React.FC<MeasureOverridesSectionProps> = (
             Clefs &amp; Temp Clefs
           </span>
           {(measureClefs.length > 0 || staff1Clef !== "G" || staff2Clef !== "auto") && (
-            <span className="mono-num text-[11px] px-1.5 py-0.5 rounded bg-[var(--color-lh)]/18 text-[var(--color-lh)]">
+            <span className="mono-num text-[11px] px-1.5 py-0.5 rounded-sm bg-[var(--color-lh)]/18 text-[var(--color-lh-bright)]">
               {measureClefs.length > 0 ? `${measureClefs.length} temp` : "Custom"}
             </span>
           )}
@@ -260,7 +260,7 @@ export const MeasureOverridesSection: React.FC<MeasureOverridesSectionProps> = (
                     setClStart(b);
                     setClEnd(b);
                   }}
-                  className="text-[var(--color-lh)] hover:underline cursor-pointer"
+                  className="text-[var(--color-lh-bright)] hover:underline cursor-pointer"
                 >
                   Use current bar
                 </button>
@@ -273,7 +273,7 @@ export const MeasureOverridesSection: React.FC<MeasureOverridesSectionProps> = (
                   value={clStart}
                   onChange={(e) => setClStart(e.target.value)}
                   title="Start bar"
-                  className="h-[28px] px-1.5 rounded bg-[var(--color-bg-panel)] border border-[var(--color-border-hairline)] mono-num text-[12px] text-[var(--color-text-primary)] outline-none"
+                  className="h-[28px] px-1.5 rounded-sm bg-[var(--fill)] border border-[var(--color-border-hairline)] mono-num text-[12px] text-[var(--color-text-primary)] outline-none"
                 />
                 <input
                   type="number"
@@ -282,7 +282,7 @@ export const MeasureOverridesSection: React.FC<MeasureOverridesSectionProps> = (
                   value={clEnd}
                   onChange={(e) => setClEnd(e.target.value)}
                   title="End bar"
-                  className="h-[28px] px-1.5 rounded bg-[var(--color-bg-panel)] border border-[var(--color-border-hairline)] mono-num text-[12px] text-[var(--color-text-primary)] outline-none"
+                  className="h-[28px] px-1.5 rounded-sm bg-[var(--fill)] border border-[var(--color-border-hairline)] mono-num text-[12px] text-[var(--color-text-primary)] outline-none"
                 />
                 <StudioSelect<"1" | "2">
                   value={clStaff}
@@ -305,7 +305,7 @@ export const MeasureOverridesSection: React.FC<MeasureOverridesSectionProps> = (
                 <button
                   type="button"
                   onClick={addClefRule}
-                  className="surface-raised flex items-center justify-center w-[28px] h-[28px] rounded hover:bg-[var(--color-bg-hover)] text-[var(--color-text-primary)] cursor-pointer"
+                  className="key key-sm surface-raised flex items-center justify-center w-[28px] h-[28px] rounded-sm hover:bg-[var(--fill-hover)] text-[var(--color-text-primary)] cursor-pointer"
                   title="Add temporary clef (click Re-Engrave to apply)"
                 >
                   <Plus className="w-3.5 h-3.5" />
@@ -317,14 +317,14 @@ export const MeasureOverridesSection: React.FC<MeasureOverridesSectionProps> = (
                   {measureClefs.map((r, idx) => (
                     <span
                       key={`${r.start_bar}-${r.end_bar}-${r.staff}-${r.clef}-${idx}`}
-                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[var(--color-bg-elevated)] border border-white/10 mono-num text-[11px] text-[var(--color-text-primary)]"
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-sm bg-[var(--fill)] border border-[var(--color-border-hairline)] mono-num text-[11px] text-[var(--color-text-primary)]"
                     >
                       {r.start_bar === r.end_bar ? `B${r.start_bar}` : `B${r.start_bar}–${r.end_bar}`} ·{" "}
                       {r.staff === 1 ? "RH" : "LH"} {r.clef === "G" ? "Treble" : "Bass"}
                       <button
                         type="button"
                         onClick={() => onChangeMeasureClefs(measureClefs.filter((_, i) => i !== idx))}
-                        className="text-[var(--color-text-muted)] hover:text-white cursor-pointer"
+                        className="text-[var(--color-text-muted)] hover:text-[var(--color-text-primary)] cursor-pointer"
                         title="Remove temporary clef"
                       >
                         <X className="w-3 h-3" />
@@ -431,7 +431,7 @@ export const WrongNoteCleanupCard: React.FC<WrongNoteCleanupCardProps> = ({ song
   };
 
   return (
-    <div className="rounded-md border border-[var(--color-border-hairline)] bg-[var(--color-bg-canvas)]/75">
+    <div className="rounded-md border border-[var(--color-border-hairline)] bg-[var(--fill)]">
       <button
         type="button"
         onClick={() => setOpen((v) => !v)}
@@ -439,11 +439,11 @@ export const WrongNoteCleanupCard: React.FC<WrongNoteCleanupCardProps> = ({ song
       >
         <span className="inline-flex items-center gap-1.5">
           {open ? <ChevronDown className="w-3.5 h-3.5 text-[var(--color-text-muted)]" /> : <ChevronRight className="w-3.5 h-3.5 text-[var(--color-text-muted)]" />}
-          <Scissors className="w-3.5 h-3.5 text-[var(--color-midi-miss)]" />
+          <Scissors className="w-3.5 h-3.5 text-[var(--tone-bad)]" />
           Wrong-Note Cleanup
         </span>
         {totalDeactivated > 0 && (
-          <span className="mono-num text-[11px] px-1.5 py-0.5 rounded bg-white/8 text-[var(--color-text-secondary)]">
+          <span className="mono-num text-[11px] px-1.5 py-0.5 rounded-sm bg-[var(--fill)] text-[var(--color-text-secondary)]">
             {totalDeactivated} hidden
           </span>
         )}
@@ -461,7 +461,7 @@ export const WrongNoteCleanupCard: React.FC<WrongNoteCleanupCardProps> = ({ song
                   setStartBar(b);
                   setEndBar(b);
                 }}
-                className="text-[var(--color-rh)] hover:underline cursor-pointer"
+                className="text-[var(--color-rh-bright)] hover:underline cursor-pointer"
               >
                 Current bar
               </button>
@@ -486,7 +486,7 @@ export const WrongNoteCleanupCard: React.FC<WrongNoteCleanupCardProps> = ({ song
               value={startBar}
               onChange={(e) => setStartBar(e.target.value)}
               title="Start measure"
-              className="h-[28px] px-2 rounded bg-[var(--color-bg-panel)] border border-[var(--color-border-hairline)] mono-num text-[12px] text-[var(--color-text-primary)] outline-none"
+              className="h-[28px] px-2 rounded-sm bg-[var(--fill)] border border-[var(--color-border-hairline)] mono-num text-[12px] text-[var(--color-text-primary)] outline-none"
             />
             <input
               type="number"
@@ -495,7 +495,7 @@ export const WrongNoteCleanupCard: React.FC<WrongNoteCleanupCardProps> = ({ song
               value={endBar}
               onChange={(e) => setEndBar(e.target.value)}
               title="End measure"
-              className="h-[28px] px-2 rounded bg-[var(--color-bg-panel)] border border-[var(--color-border-hairline)] mono-num text-[12px] text-[var(--color-text-primary)] outline-none"
+              className="h-[28px] px-2 rounded-sm bg-[var(--fill)] border border-[var(--color-border-hairline)] mono-num text-[12px] text-[var(--color-text-primary)] outline-none"
             />
             <StudioSelect<"both" | "R" | "L">
               value={staff}
@@ -523,9 +523,9 @@ export const WrongNoteCleanupCard: React.FC<WrongNoteCleanupCardProps> = ({ song
             />
           </div>
 
-          <div className="flex items-center justify-between text-[11.5px] px-2 py-1.5 rounded bg-[var(--color-bg-panel)] border border-[var(--color-border-hairline)]">
+          <div className="flex items-center justify-between text-[11.5px] px-2 py-1.5 rounded-sm bg-[var(--fill)] border border-[var(--color-border-hairline)]">
             <span className="inline-flex items-center gap-1.5 text-[var(--color-text-secondary)]">
-              <Sparkles className="w-3 h-3 text-[var(--color-lh)]" />
+              <Sparkles className="w-3 h-3 text-[var(--color-lh-bright)]" />
               {preview
                 ? `${preview.matched_count} wrong note${preview.matched_count === 1 ? "" : "s"} found`
                 : "Scanning..."}
@@ -542,7 +542,7 @@ export const WrongNoteCleanupCard: React.FC<WrongNoteCleanupCardProps> = ({ song
               type="button"
               disabled={!preview || preview.matched_count === 0 || Boolean(busyMessage)}
               onClick={() => void runAction("deactivate")}
-              className="surface-raised flex items-center justify-center gap-1 h-[30px] rounded text-[11.5px] font-medium text-[var(--color-text-primary)] hover:bg-[var(--color-bg-hover)] disabled:opacity-35 cursor-pointer"
+              className="key surface-raised flex items-center justify-center gap-1 h-[30px] rounded-sm text-[11.5px] font-medium text-[var(--color-text-primary)] hover:bg-[var(--fill-hover)] disabled:opacity-35 cursor-pointer"
               title="Deactivate flagged notes so they are not printed or played (reversible)"
             >
               <EyeOff className="w-3.5 h-3.5" />
@@ -552,7 +552,7 @@ export const WrongNoteCleanupCard: React.FC<WrongNoteCleanupCardProps> = ({ song
               type="button"
               disabled={!preview || preview.matched_count === 0 || Boolean(busyMessage)}
               onClick={() => void runAction("delete")}
-              className="surface-raised flex items-center justify-center gap-1 h-[30px] rounded text-[11.5px] font-medium text-[var(--color-midi-miss)] hover:bg-rose-500/12 disabled:opacity-35 cursor-pointer"
+              className="key surface-raised flex items-center justify-center gap-1 h-[30px] rounded-sm text-[11.5px] font-medium text-[var(--tone-bad)] hover:bg-rose-500/12 disabled:opacity-35 cursor-pointer"
               title="Permanently delete flagged wrong notes in this range"
             >
               <Trash2 className="w-3.5 h-3.5" />
@@ -566,7 +566,7 @@ export const WrongNoteCleanupCard: React.FC<WrongNoteCleanupCardProps> = ({ song
                 type="button"
                 disabled={Boolean(busyMessage)}
                 onClick={() => void runAction("restore")}
-                className="surface-recessed flex items-center justify-center gap-1 h-[27px] rounded text-[11px] text-[var(--color-midi-hit)] hover:bg-[var(--color-bg-hover)] cursor-pointer"
+                className="key key-sm surface-recessed flex items-center justify-center gap-1 h-[27px] rounded-sm text-[11px] text-[var(--tone-good)] hover:bg-[var(--fill-hover)] cursor-pointer"
               >
                 <RotateCcw className="w-3 h-3" />
                 Restore Hidden
@@ -575,7 +575,7 @@ export const WrongNoteCleanupCard: React.FC<WrongNoteCleanupCardProps> = ({ song
                 type="button"
                 disabled={Boolean(busyMessage)}
                 onClick={() => void runAction("delete_deactivated")}
-                className="surface-recessed flex items-center justify-center gap-1 h-[27px] rounded text-[11px] text-[var(--color-midi-miss)] hover:bg-rose-500/10 cursor-pointer"
+                className="key key-sm surface-recessed flex items-center justify-center gap-1 h-[27px] rounded-sm text-[11px] text-[var(--tone-bad)] hover:bg-rose-500/10 cursor-pointer"
               >
                 <Trash2 className="w-3 h-3" />
                 Purge Hidden
@@ -583,7 +583,7 @@ export const WrongNoteCleanupCard: React.FC<WrongNoteCleanupCardProps> = ({ song
             </div>
           )}
 
-          {notice && <p className="text-[11px] text-[var(--color-midi-hit)] leading-snug">{notice}</p>}
+          {notice && <p className="text-[11px] text-[var(--tone-good)] leading-snug">{notice}</p>}
         </div>
       )}
     </div>

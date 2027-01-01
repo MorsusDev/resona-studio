@@ -109,12 +109,12 @@ export const CompanionModal: React.FC = () => {
       >
         <div className="flex items-center justify-between px-5 h-[52px] border-b border-[var(--color-border-hairline)]">
           <div className="flex items-center gap-2 text-[14.5px] font-medium text-[var(--color-text-primary)]">
-            <Wifi className="w-4 h-4 text-[var(--color-rh)]" />
+            <Wifi className="w-4 h-4 text-[var(--color-rh-bright)]" />
             Music Stand Companion &amp; OBS Overlay
           </div>
           <button
             onClick={() => setOpen(false)}
-            className="p-1.5 rounded-md text-[var(--color-text-muted)] hover:text-white hover:bg-[var(--color-bg-hover)] cursor-pointer"
+            className="p-1.5 rounded-md text-[var(--color-text-muted)] hover:text-[var(--color-text-primary)] hover:bg-[var(--fill-hover)] cursor-pointer"
           >
             <X className="w-4 h-4" />
           </button>
@@ -125,11 +125,11 @@ export const CompanionModal: React.FC = () => {
           <div className="space-y-3">
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2 text-[14px] font-medium text-[var(--color-text-primary)]">
-                <Tablet className="w-4 h-4 text-[var(--color-lh)]" />
+                <Tablet className="w-4 h-4 text-[var(--color-lh-bright)]" />
                 Wireless Tablet / iPad Music Stand
               </div>
               {status && status.tablet_count > 0 && (
-                <span className="mono-num text-[11.5px] px-2 py-0.5 rounded bg-[var(--color-midi-hit)]/18 text-[var(--color-midi-hit)]">
+                <span className="mono-num text-[11.5px] px-2 py-0.5 rounded-sm bg-[var(--color-midi-hit)]/18 text-[var(--tone-good)]">
                   {status.tablet_count} connected
                 </span>
               )}
@@ -144,7 +144,7 @@ export const CompanionModal: React.FC = () => {
             />
 
             {status?.error && (
-              <p className="text-[12px] text-[#f28585] bg-[#df5757]/12 border border-[#df5757]/30 rounded-md px-3 py-2">
+              <p className="text-[12px] text-[var(--tone-bad)] bg-[var(--color-record)]/12 border border-[var(--color-record)]/30 rounded-md px-3 py-2">
                 {status.error}
               </p>
             )}
@@ -156,25 +156,25 @@ export const CompanionModal: React.FC = () => {
                   <div className="text-[12px] text-[var(--color-text-muted)]">
                     Open on your iPad / Android tablet (same Wi-Fi):
                   </div>
-                  <div className="mono-num text-[12.5px] text-[var(--color-text-primary)] truncate bg-[var(--color-bg-canvas)] px-2.5 py-1.5 rounded border border-[var(--color-border-hairline)]">
+                  <div className="mono-num text-[12.5px] text-[var(--color-text-primary)] truncate bg-[var(--fill)] px-2.5 py-1.5 rounded-sm border border-[var(--color-border-hairline)]">
                     {status.companion_url}
                   </div>
                   <div className="flex items-center gap-2">
-                    <span className="mono-num text-[13px] font-semibold text-[var(--color-lh)]">
+                    <span className="mono-num text-[13px] font-semibold text-[var(--color-lh-bright)]">
                       PIN: {status.pin}
                     </span>
                     <button
                       type="button"
                       onClick={() => copyText("tablet", tabletUrlWithPin)}
-                      className="surface-raised inline-flex items-center gap-1 px-2 py-1 rounded text-[11.5px] text-[var(--color-text-primary)] hover:bg-[var(--color-bg-hover)] cursor-pointer"
+                      className="key key-sm surface-raised inline-flex items-center gap-1 px-2 py-1 rounded-sm text-[11.5px] text-[var(--color-text-primary)] hover:bg-[var(--fill-hover)] cursor-pointer"
                     >
-                      {copiedKey === "tablet" ? <Check className="w-3 h-3 text-[#48b884]" /> : <Copy className="w-3 h-3" />}
+                      {copiedKey === "tablet" ? <Check className="w-3 h-3 text-[var(--tone-good)]" /> : <Copy className="w-3 h-3" />}
                       {copiedKey === "tablet" ? "Copied" : "Copy Link"}
                     </button>
                     <button
                       type="button"
                       onClick={() => void handleToggle(true, true)}
-                      className="surface-recessed inline-flex items-center gap-1 px-2 py-1 rounded text-[11.5px] text-[var(--color-text-muted)] hover:text-white cursor-pointer"
+                      className="key key-sm surface-recessed inline-flex items-center gap-1 px-2 py-1 rounded-sm text-[11.5px] text-[var(--color-text-muted)] hover:text-[var(--color-text-primary)] cursor-pointer"
                       title="Generate new 4-digit PIN"
                     >
                       <RefreshCw className="w-3 h-3" />
@@ -192,11 +192,11 @@ export const CompanionModal: React.FC = () => {
           <div className="space-y-2.5">
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2 text-[14px] font-medium text-[var(--color-text-primary)]">
-                <Tv className="w-4 h-4 text-[var(--color-rh)]" />
+                <Tv className="w-4 h-4 text-[var(--color-rh-bright)]" />
                 OBS Studio Transparent Visualizer
               </div>
               {status && status.overlay_count > 0 && (
-                <span className="mono-num text-[11.5px] text-[var(--color-midi-hit)]">
+                <span className="mono-num text-[11.5px] text-[var(--tone-good)]">
                   {status.overlay_count} active
                 </span>
               )}
@@ -207,22 +207,22 @@ export const CompanionModal: React.FC = () => {
               for chroma key).
             </p>
             <div className="flex items-center gap-2">
-              <div className="flex-1 mono-num text-[12.5px] text-[var(--color-text-primary)] truncate bg-[var(--color-bg-canvas)] px-2.5 py-2 rounded border border-[var(--color-border-hairline)]">
+              <div className="flex-1 mono-num text-[12.5px] text-[var(--color-text-primary)] truncate bg-[var(--fill)] px-2.5 py-2 rounded-sm border border-[var(--color-border-hairline)]">
                 {obsUrl}
               </div>
               <button
                 type="button"
                 onClick={() => copyText("obs", obsUrl)}
-                className="surface-raised inline-flex items-center gap-1.5 h-[34px] px-3 rounded-md text-[12.5px] font-medium text-[var(--color-text-primary)] hover:bg-[var(--color-bg-hover)] cursor-pointer shrink-0"
+                className="key surface-raised inline-flex items-center gap-1.5 h-[34px] px-3 rounded-md text-[12.5px] font-medium text-[var(--color-text-primary)] hover:bg-[var(--fill-hover)] cursor-pointer shrink-0"
               >
-                {copiedKey === "obs" ? <Check className="w-3.5 h-3.5 text-[#48b884]" /> : <Copy className="w-3.5 h-3.5" />}
+                {copiedKey === "obs" ? <Check className="w-3.5 h-3.5 text-[var(--tone-good)]" /> : <Copy className="w-3.5 h-3.5" />}
                 {copiedKey === "obs" ? "Copied" : "Copy"}
               </button>
               <a
                 href={`${obsUrl}&bg=dark`}
                 target="_blank"
                 rel="noreferrer"
-                className="surface-recessed inline-flex items-center gap-1 h-[34px] px-2.5 rounded-md text-[12px] text-[var(--color-text-secondary)] hover:text-white shrink-0"
+                className="surface-recessed inline-flex items-center gap-1 h-[34px] px-2.5 rounded-md text-[12px] text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)] shrink-0"
                 title="Preview overlay in a new window"
               >
                 <ExternalLink className="w-3.5 h-3.5" />

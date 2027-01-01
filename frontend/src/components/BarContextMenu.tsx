@@ -7,10 +7,10 @@ import { useStudioStore } from "../store/studioStore";
 import { ContextPopover } from "./NoteContextMenu";
 
 const rowCls =
-  "w-full flex items-center gap-2 px-3 py-2 hover:bg-[var(--color-bg-hover)] text-[var(--color-text-primary)] cursor-pointer disabled:opacity-40 disabled:cursor-default disabled:hover:bg-transparent";
+  "w-full flex items-center gap-2 px-3 py-2 hover:bg-[var(--fill-hover)] text-[var(--color-text-primary)] cursor-pointer disabled:opacity-40 disabled:cursor-default disabled:hover:bg-transparent";
 const chipCls =
-  "h-6 px-2 rounded text-[11.5px] cursor-pointer transition-colors bg-[var(--color-bg-canvas)] text-[var(--color-text-secondary)] hover:bg-[#eceae4] hover:text-[#141416]";
-const chipOnCls = "h-6 px-2 rounded text-[11.5px] cursor-pointer bg-[#eceae4] text-[#141416] font-semibold";
+  "h-6 px-2 rounded-sm text-[11.5px] cursor-pointer transition-colors key key-sm bg-[var(--fill)] text-[var(--color-text-secondary)] hover:bg-[var(--accent)] hover:text-[var(--accent-ink)]";
+const chipOnCls = "h-6 px-2 rounded-sm text-[11.5px] cursor-pointer key key-ivory key-sm bg-[var(--accent)] text-[var(--accent-ink)] font-semibold";
 
 interface StepperProps {
   label: string;

@@ -9,6 +9,8 @@ export const TimelineScrubber: React.FC = () => {
   const playheadRef = useRef<HTMLDivElement>(null);
   const curvePlayheadRef = useRef<HTMLDivElement>(null);
   const curveCanvasRef = useRef<HTMLCanvasElement>(null);
+  const playedClipRef = useRef<HTMLDivElement>(null);
+  const playedBarsRef = useRef<HTMLDivElement>(null);
   const dragModeRef = useRef<"none" | "seek" | "loopA" | "loopB">("none");
 
   const currentSong = useStudioStore((s) => s.currentSong);
@@ -48,6 +50,9 @@ export const TimelineScrubber: React.FC = () => {
           const xform = `translate3d(${px}px, 0, 0)`;
           if (el) el.style.transform = xform;
           if (cEl) cEl.style.transform = xform;
+          // Reveal the bright waveform up to the playhead (two opposing transforms, no layout)
+          if (playedClipRef.current) playedClipRef.current.style.transform = `translate3d(${px - barWidth}px, 0, 0)`;
+          if (playedBarsRef.current) playedBarsRef.current.style.transform = `translate3d(${barWidth - px}px, 0, 0)`;
         }
       }
       rafId = window.requestAnimationFrame(tick);
@@ -222,36 +227,48 @@ export const TimelineScrubber: React.FC = () => {
   const loopAPct = (loopStart / dur) * 100;
   const loopBPct = (loopEnd / dur) * 100;
   const waveform = currentSong?.waveform ?? [];
+  const waveformBars = waveform.map((v, i) => (
+    <div
+      key={i}
+      className="flex-1 bg-[var(--color-text-primary)] rounded-full"
+      style={{ height: `${Math.max(10, Math.round(v * 84))}%` }}
+    />
+  ));
   const bookmarks = currentSong?.bookmarks ?? [];
   const mastery = currentSong?.mastery ?? {};
   const measures = currentSong?.measures ?? [];
 
   return (
-    <div className="no-print flex flex-col w-full shrink-0 select-none">
+    <div className="group/timeline no-print flex flex-col w-full shrink-0 select-none">
       <div
         ref={barRef}
         onPointerDown={(e) => handlePointerDown(e, "seek")}
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
         onContextMenu={handleContextMenu}
-        className="relative h-[38px] w-full bg-[#131316] border-b border-[var(--color-border-hairline)] overflow-hidden cursor-pointer"
+        className="relative h-10 w-full rounded-md overflow-hidden cursor-pointer"
         title="Click or drag to scrub · Right-click or press [B] to drop a section bookmark"
       >
-      {/* Calm Monochrome Audio Waveform Envelope */}
-      <div className="absolute inset-0 flex items-center gap-[1px] px-1 opacity-55 pointer-events-none">
-        {waveform.map((v, i) => (
-          <div
-            key={i}
-            className="flex-1 bg-[#7a7872] rounded-[1px]"
-            style={{ height: `${Math.max(8, Math.round(v * 76))}%` }}
-          />
-        ))}
+      {/* Waveform: dim ahead of the playhead, bright behind it */}
+      <div className="absolute inset-0 flex items-center gap-[1px] opacity-35 pointer-events-none">{waveformBars}</div>
+      <div
+        ref={playedClipRef}
+        className="absolute inset-0 overflow-hidden pointer-events-none will-change-transform"
+        style={{ transform: "translate3d(-100%, 0, 0)" }}
+      >
+        <div
+          ref={playedBarsRef}
+          className="absolute inset-0 flex items-center gap-[1px] opacity-95 will-change-transform"
+          style={{ transform: "translate3d(100%, 0, 0)" }}
+        >
+          {waveformBars}
+        </div>
       </div>
 
       {/* Auto-Difficulty Heatmap along top edge (calm cerulean -> amber -> crimson by bar difficulty) */}
       {showDifficultyHeatmap && difficulty && measures.length > 0 && (
         <div
-          className="pointer-events-none absolute left-0 right-0 top-0 h-[3px]"
+          className="pointer-events-none absolute left-0 right-0 top-0 h-[3px] rounded-full overflow-hidden"
           title={`Difficulty Heatmap · Henle ${difficulty.henle}/9 (${difficulty.abrsm})`}
         >
           {measures.map((m) => {
@@ -261,10 +278,10 @@ export const TimelineScrubber: React.FC = () => {
             const w = ((m.end_sec - m.start_sec) / dur) * 100;
             const bg =
               d >= 0.68
-                ? "bg-[#d9646b]/90"
+                ? "bg-[var(--color-midi-miss)]/90"
                 : d >= 0.4
-                ? "bg-[#d8964e]/85"
-                : "bg-[#6fa3d6]/55";
+                ? "bg-[var(--color-lh)]/85"
+                : "bg-[var(--color-rh)]/55";
             return <div key={m.number} style={{ left: `${left}%`, width: `${w}%` }} className={`absolute top-0 bottom-0 ${bg}`} />;
           })}
         </div>
@@ -287,14 +304,14 @@ export const TimelineScrubber: React.FC = () => {
 
       {/* Subtle 2.5px Bar-by-Bar Mastery Heatmap along bottom edge (only renders practiced bars) */}
       {measures.length > 0 && Object.keys(mastery).length > 0 && (
-        <div className="pointer-events-none absolute left-0 right-0 bottom-0 h-[3px]">
+        <div className="pointer-events-none absolute left-0 right-0 bottom-0 h-[3px] rounded-full overflow-hidden">
           {measures.map((m) => {
             const pct = mastery[String(m.number)];
             if (pct === undefined) return null;
             const left = (m.start_sec / dur) * 100;
             const w = ((m.end_sec - m.start_sec) / dur) * 100;
             const bg =
-              pct >= 85 ? "bg-[#48b884]" : pct >= 60 ? "bg-[#d8964e]" : "bg-[#d9646b]";
+              pct >= 85 ? "bg-[var(--color-midi-hit)]" : pct >= 60 ? "bg-[var(--color-warn)]" : "bg-[var(--color-midi-miss)]";
             return <div key={m.number} style={{ left: `${left}%`, width: `${w}%` }} className={`absolute top-0 bottom-0 ${bg}`} />;
           })}
         </div>
@@ -304,23 +321,23 @@ export const TimelineScrubber: React.FC = () => {
       {currentSong && loopEnabled && (
         <div
           style={{ left: `${loopAPct}%`, width: `${Math.max(0.6, loopBPct - loopAPct)}%` }}
-          className="absolute top-[2px] bottom-[2px] bg-[#d8964e]/14 border-x-[1.5px] border-[#d8964e]/80 rounded-[2px]"
+          className="absolute top-[2px] bottom-[2px] bg-[var(--color-lh)]/14 border-x-[1.5px] border-[var(--color-lh)]/80 rounded-[2px]"
         >
           <div
             onPointerDown={(e) => handlePointerDown(e, "loopA")}
             className="absolute -left-2 top-0 bottom-0 w-4 cursor-ew-resize"
             title="Drag Loop Start (A)"
           >
-            <span className="absolute left-[7px] top-0 w-2 h-[2px] bg-[#d8964e]" />
-            <span className="absolute left-[7px] bottom-0 w-2 h-[2px] bg-[#d8964e]" />
+            <span className="absolute left-[7px] top-0 w-2 h-[2px] bg-[var(--color-lh)]" />
+            <span className="absolute left-[7px] bottom-0 w-2 h-[2px] bg-[var(--color-lh)]" />
           </div>
           <div
             onPointerDown={(e) => handlePointerDown(e, "loopB")}
             className="absolute -right-2 top-0 bottom-0 w-4 cursor-ew-resize"
             title="Drag Loop End (B)"
           >
-            <span className="absolute right-[7px] top-0 w-2 h-[2px] bg-[#d8964e]" />
-            <span className="absolute right-[7px] bottom-0 w-2 h-[2px] bg-[#d8964e]" />
+            <span className="absolute right-[7px] top-0 w-2 h-[2px] bg-[var(--color-lh)]" />
+            <span className="absolute right-[7px] bottom-0 w-2 h-[2px] bg-[var(--color-lh)]" />
           </div>
         </div>
       )}
@@ -345,8 +362,8 @@ export const TimelineScrubber: React.FC = () => {
             className="group absolute top-0 bottom-0 w-2 -ml-1 flex flex-col items-center cursor-pointer z-10"
             title={`${bm.label} — click to jump · right-click to remove`}
           >
-            <span className="w-2 h-2 rounded-full bg-[#eceae4] mt-0.5 shadow" />
-            <span className="flex-1 w-px bg-[#eceae4]/35 group-hover:bg-[#eceae4]" />
+            <span className="w-2 h-2 rounded-full bg-[var(--color-text-primary)] mt-0.5 shadow" />
+            <span className="flex-1 w-px bg-[var(--color-text-primary)]/35 group-hover:bg-[var(--color-text-primary)]" />
           </button>
         );
       })}
@@ -354,7 +371,7 @@ export const TimelineScrubber: React.FC = () => {
       {/* Crisp Off-White Playhead Needle (GPU-composited) */}
       <div
         ref={playheadRef}
-        className="pointer-events-none absolute top-0 bottom-0 left-0 w-[1.5px] bg-[#eceae4] will-change-transform"
+        className="pointer-events-none absolute top-0 bottom-0 left-0 w-[2px] rounded-full bg-[var(--color-text-primary)] shadow-[0_0_6px_rgba(0,0,0,0.5)] will-change-transform"
         style={{ transform: "translate3d(0px, 0, 0)" }}
       />
 
@@ -367,12 +384,10 @@ export const TimelineScrubber: React.FC = () => {
             e.stopPropagation();
             togglePerformanceCurves();
           }}
-          className={`absolute right-1.5 top-1/2 -translate-y-1/2 z-20 inline-flex items-center justify-center w-[24px] h-[24px] rounded border transition-colors cursor-pointer ${
-            showPerformanceCurves
-              ? "bg-[#2a2a30] border-white/25 text-[#eceae4]"
-              : "bg-[#18181b]/85 border-white/10 text-[var(--color-text-muted)] hover:text-white"
+          className={`absolute right-0 top-1/2 -translate-y-1/2 z-20 inline-flex items-center justify-center w-7 h-7 rounded-full transition-[opacity,color] cursor-pointer bg-[var(--surface-solid)] focus-visible:opacity-100 group-hover/timeline:opacity-100 ${
+            showPerformanceCurves ? "text-[var(--color-rh-bright)]" : "opacity-0 text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)]"
           }`}
-          title={showPerformanceCurves ? "Hide Performance Curves" : "Show Expressive Performance Curves (Rubato BPM, Dynamics & Pedal)"}
+          title={showPerformanceCurves ? "Hide tempo, dynamics and pedal curves" : "Show tempo, dynamics and pedal curves"}
         >
           <Activity className="w-3.5 h-3.5" />
         </button>
@@ -385,21 +400,21 @@ export const TimelineScrubber: React.FC = () => {
           onPointerDown={(e) => handlePointerDown(e, "seek")}
           onPointerMove={handlePointerMove}
           onPointerUp={handlePointerUp}
-          className="relative h-[54px] w-full bg-[#101013] border-b border-[var(--color-border-hairline)] overflow-hidden cursor-pointer"
+          className="relative h-[54px] w-full mt-1 rounded-md bg-[var(--well)] overflow-hidden cursor-pointer"
           title="Performance Curves: Rubato BPM (white), RH (blue), LH (amber), Sustain Pedal (fill)"
         >
           <canvas ref={curveCanvasRef} className="block w-full h-full pointer-events-none" />
           <div className="pointer-events-none absolute top-1 left-2 flex items-center gap-2.5 text-[10.5px] mono-num text-[var(--color-text-muted)]">
-            <span className="text-[#eceae4]/85">
+            <span className="text-[var(--color-text-primary)]/85">
               {bpmStats ? `Rubato ${bpmStats.min}–${bpmStats.max} BPM` : `${Math.round(currentSong.bpm)} BPM`}
             </span>
-            <span className="text-[var(--color-rh)]">RH</span>
-            <span className="text-[var(--color-lh)]">LH</span>
+            <span className="text-[var(--color-rh-bright)]">RH</span>
+            <span className="text-[var(--color-lh-bright)]">LH</span>
             <span>Ped</span>
           </div>
           <div
             ref={curvePlayheadRef}
-            className="pointer-events-none absolute top-0 bottom-0 left-0 w-[1.5px] bg-[#eceae4]/85 will-change-transform"
+            className="pointer-events-none absolute top-0 bottom-0 left-0 w-[1.5px] bg-[var(--color-text-primary)]/85 will-change-transform"
             style={{ transform: "translate3d(0px, 0, 0)" }}
           />
         </div>

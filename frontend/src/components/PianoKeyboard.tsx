@@ -1,22 +1,32 @@
 import React, { useEffect, useMemo, useRef } from "react";
+import { createPortal } from "react-dom";
+import { Flame } from "lucide-react";
 import { masterClock } from "../audio/masterClock";
 import { pianoEngine } from "../audio/pianoEngine";
 import { detectChordName, getScalePitchClasses, midiToName } from "../midi/theory";
 import { useStudioStore } from "../store/studioStore";
 import { PIANO_GEOMETRY } from "./pianoGeometry";
+import { useShellSlots } from "./shellSlots";
+import { Glass } from "./ui/Glass";
 
-export const PianoKeyboard: React.FC = () => {
+/** Playable part of the keys. The white keys carry on below it, under the floating dock. */
+const KEYS_HEIGHT = 112;
+const BLACK_KEY_HEIGHT = 66;
+
+export const PianoKeyboard: React.FC<{ dock: React.ReactNode }> = ({ dock }) => {
+  const { readout } = useShellSlots();
+  const playAlong = useStudioStore((s) => s.playAlong);
+  const resetPlayAlong = useStudioStore((s) => s.resetPlayAlong);
   const keyboardRef = useRef<HTMLDivElement>(null);
   const keyElsRef = useRef<Map<number, HTMLButtonElement>>(new Map());
   const chordBadgeRef = useRef<HTMLSpanElement>(null);
-  const pedalFillRef = useRef<HTMLDivElement>(null);
+  const pedalFillRef = useRef<HTMLSpanElement>(null);
   const swipePointerIdRef = useRef<number | null>(null);
   const activeSwipePitchRef = useRef<number | null>(null);
   const lastSwipeNxRef = useRef<number | null>(null);
 
   const scaleRootPc = useStudioStore((s) => s.scaleRootPc);
   const scaleName = useStudioStore((s) => s.scaleName);
-  const midiDevices = useStudioStore((s) => s.midiDevices);
   const noteNaming = useStudioStore((s) => s.hardware.noteNaming);
   const rangeLow = useStudioStore((s) => s.hardware.keyboardRangeLow);
   const rangeHigh = useStudioStore((s) => s.hardware.keyboardRangeHigh);
@@ -143,7 +153,7 @@ export const PianoKeyboard: React.FC = () => {
 
     rafId = window.requestAnimationFrame(tick);
     return () => window.cancelAnimationFrame(rafId);
-  }, []);
+  }, [readout]);
 
   const handleKeyDown = (pitch: number, durationSec?: number) => {
     void pianoEngine.ensurePianoLoaded();
@@ -167,7 +177,7 @@ export const PianoKeyboard: React.FC = () => {
     const ny = (clientY - rect.top) / rect.height;
     if (nx < 0 || nx > 1 || ny < 0 || ny > 1) return { pitch: null, nx, ny };
 
-    if (ny <= 0.58) {
+    if (clientY - rect.top <= BLACK_KEY_HEIGHT) {
       for (let i = 0; i < blackKeys.length; i++) {
         const k = blackKeys[i];
         if (nx >= k.x && nx <= k.x + k.w) {
@@ -220,7 +230,8 @@ export const PianoKeyboard: React.FC = () => {
       const goingRight = nx >= prevNx;
       const minX = Math.min(prevNx, nx);
       const maxX = Math.max(prevNx, nx);
-      const pool = ny > 0.58 ? whiteKeys : PIANO_GEOMETRY;
+      const onWhiteKeys = ny * (keyboardRef.current?.offsetHeight ?? 0) > BLACK_KEY_HEIGHT;
+      const pool = onWhiteKeys ? whiteKeys : PIANO_GEOMETRY;
       const crossed = pool
         .filter((k) => {
           const cx = k.x + k.w * 0.5;
@@ -266,8 +277,8 @@ export const PianoKeyboard: React.FC = () => {
   };
 
   return (
-    <div className="no-print flex flex-col w-full bg-[#111114] border-t border-[var(--color-border-strong)] select-none">
-      {/* Sculptural Warm-Ivory 88-Key Acoustic Piano Keyboard */}
+    <div className="no-print stage-inset relative z-10 shrink-0 w-full bg-[var(--stage-bg)] select-none">
+      <div className="relative" style={{ paddingTop: KEYS_HEIGHT }}>
       <div
         ref={keyboardRef}
         onPointerDown={handleKeyboardPointerDown}
@@ -275,7 +286,7 @@ export const PianoKeyboard: React.FC = () => {
         onPointerUp={handleKeyboardPointerRelease}
         onPointerCancel={handleKeyboardPointerRelease}
         onLostPointerCapture={handleKeyboardPointerRelease}
-        className="relative w-full h-[106px] touch-none"
+        className="absolute inset-0 touch-none overflow-hidden bg-[#c9c4b8]"
       >
         {whiteKeys.map((k) => {
           const isC = k.pitch % 12 === 0;
@@ -291,7 +302,7 @@ export const PianoKeyboard: React.FC = () => {
               }}
               data-state=""
               style={{ left: `${k.x * 100}%`, width: `${k.w * 100}%` }}
-              className={`group absolute top-0 bottom-0 border-r border-b border-[#b9b4a8]/80 rounded-b-[4px] bg-gradient-to-b from-[#f6f3ec] via-[#f1ede3] to-[#e4dfd3] hover:from-[#fbf9f5] hover:to-[#ede8dd] transition-[background,box-shadow,transform,opacity] duration-75 cursor-pointer
+              className={`group absolute top-0 bottom-0 border-r border-[#b9b4a8]/80 bg-gradient-to-b from-[#f6f3ec] via-[#f1ede3] to-[#e4dfd3] hover:from-[#fbf9f5] hover:to-[#ede8dd] transition-[background,box-shadow,transform,opacity] duration-75 cursor-pointer
                 ${outOfRange ? "opacity-45" : ""}
                 data-[state=rh]:translate-y-[1.5px] data-[state=rh]:bg-none data-[state=rh]:bg-[var(--color-rh)] data-[state=rh]:shadow-[0_-6px_20px_var(--color-rh-bright),inset_0_2px_8px_rgba(255,255,255,0.55)]
                 data-[state=lh]:translate-y-[1.5px] data-[state=lh]:bg-none data-[state=lh]:bg-[var(--color-lh)] data-[state=lh]:shadow-[0_-6px_20px_var(--color-lh-bright),inset_0_2px_8px_rgba(255,255,255,0.55)]
@@ -300,10 +311,10 @@ export const PianoKeyboard: React.FC = () => {
               title={midiToName(k.pitch, noteNaming)}
             >
               {inScale && (
-                <span className="pointer-events-none absolute bottom-5 left-1/2 -translate-x-1/2 w-2 h-2 rounded-full bg-[var(--color-rh)]" />
+                <span className="pointer-events-none absolute top-[78px] left-1/2 -translate-x-1/2 w-2 h-2 rounded-full bg-[var(--color-rh)]" />
               )}
               {isC && (
-                <span className="pointer-events-none absolute bottom-1.5 left-1/2 -translate-x-1/2 mono-num text-[9.5px] font-semibold text-[#7c786f] group-data-[state=rh]:text-[#111114] group-data-[state=lh]:text-[#111114]">
+                <span className="pointer-events-none absolute top-[92px] left-1/2 -translate-x-1/2 mono-num text-[10px] font-semibold text-[#7c786f] group-data-[state=rh]:text-[#111114] group-data-[state=lh]:text-[#111114]">
                   {midiToName(k.pitch, noteNaming)}
                 </span>
               )}
@@ -323,8 +334,8 @@ export const PianoKeyboard: React.FC = () => {
                 else keyElsRef.current.delete(k.pitch);
               }}
               data-state=""
-              style={{ left: `${k.x * 100}%`, width: `${k.w * 100}%` }}
-              className={`absolute top-0 h-[57%] z-10 rounded-b-[4px] border-x border-b border-black bg-gradient-to-b from-[#2b2b31] via-[#1a1a1f] to-[#0e0e12] shadow-[0_3px_6px_rgba(0,0,0,0.65),inset_0_1px_0_rgba(255,255,255,0.14)] hover:from-[#34343c] transition-[background,box-shadow,transform,opacity] duration-75 cursor-pointer
+              style={{ left: `${k.x * 100}%`, width: `${k.w * 100}%`, height: BLACK_KEY_HEIGHT }}
+              className={`absolute top-0 z-10 rounded-b-[4px] border-x border-b border-black bg-[#16161a] bg-gradient-to-b from-[#2b2b31] via-[#1a1a1f] to-[#0e0e12] shadow-[0_3px_6px_rgba(0,0,0,0.65),inset_0_1px_0_rgba(255,255,255,0.14)] hover:from-[#34343c] transition-[background,box-shadow,transform,opacity] duration-75 cursor-pointer
                 ${outOfRange ? "opacity-55" : ""}
                 data-[state=rh]:translate-y-[1.5px] data-[state=rh]:bg-none data-[state=rh]:bg-[var(--color-rh-dim)] data-[state=rh]:shadow-[0_-4px_16px_var(--color-rh-bright),0_2px_6px_rgba(0,0,0,0.6),inset_0_1px_6px_rgba(255,255,255,0.45)]
                 data-[state=lh]:translate-y-[1.5px] data-[state=lh]:bg-none data-[state=lh]:bg-[var(--color-lh-dim)] data-[state=lh]:shadow-[0_-4px_16px_var(--color-lh-bright),0_2px_6px_rgba(0,0,0,0.6),inset_0_1px_6px_rgba(255,255,255,0.45)]
@@ -340,49 +351,72 @@ export const PianoKeyboard: React.FC = () => {
         })}
       </div>
 
-      {/* Minimal Calm Bottom Status Strip */}
-      <div className="flex items-center justify-between h-[32px] px-4 bg-[var(--color-bg-panel)] border-t border-[var(--color-border-hairline)] text-[13px] text-[var(--color-text-secondary)]">
-        <div className="flex items-center gap-2">
-          <span className="text-[var(--color-text-muted)]">Chord:</span>
-          <span ref={chordBadgeRef} className="mono-num font-medium text-[var(--color-text-primary)] min-w-[64px]">
-            —
-          </span>
-          {learningRangeStage !== "idle" && (
-            <span className="ml-2 inline-flex items-center gap-2 px-2 py-0.5 rounded bg-[var(--color-midi-hit)]/18 text-[var(--color-midi-hit)] text-[12px] font-medium">
-              {learningRangeStage === "low"
-                ? "Press the LOWEST key on your MIDI keyboard..."
-                : "Now press the HIGHEST key on your MIDI keyboard..."}
-              <button
-                type="button"
-                onClick={cancelLearnKeyboardRange}
-                className="underline text-white/80 hover:text-white cursor-pointer"
-              >
-                Cancel
-              </button>
-            </span>
-          )}
-        </div>
+      {/* Shadow where the keys meet the fallboard */}
+      <div className="pointer-events-none absolute inset-x-0 top-0 z-20 h-2 bg-gradient-to-b from-black/45 to-transparent" />
 
-        <div className="flex items-center gap-4">
-          <div className="flex items-center gap-2.5">
-            <span className="text-[13px] text-[var(--color-text-muted)]">Sustain</span>
-            <div className="w-28 h-[6px] rounded-full bg-white/10 overflow-hidden">
-              <div
-                ref={pedalFillRef}
-                className="h-full bg-[#eceae4] rounded-full transition-[width] duration-75"
-                style={{ width: "0%" }}
-              />
-            </div>
-          </div>
-
-          {midiDevices.length > 0 && (
-            <span className="flex items-center gap-1.5 text-[13px] text-[var(--color-text-secondary)]">
-              <span className="w-2 h-2 rounded-full bg-[var(--color-midi-hit)]" />
-              {midiDevices[0]}
-            </span>
-          )}
-        </div>
+      <div className="relative z-20 px-2.5 pb-2.5 pointer-events-none">
+        <div className="pointer-events-auto">{dock}</div>
       </div>
+      </div>
+
+      {readout &&
+        createPortal(
+          <div className="flex items-center gap-2">
+            <Glass variant="clear" radius={18} bezel={12} strength={16} className="flex items-center gap-3 h-9 px-3.5 text-[13px]">
+              <span className="flex items-baseline gap-2">
+                <span className="text-[var(--color-text-secondary)]">Chord</span>
+                <span ref={chordBadgeRef} className="font-semibold text-[14px] w-[84px] truncate">
+                  {"\u2014"}
+                </span>
+              </span>
+              <span className="flex items-center gap-2" title="Sustain pedal">
+                <span className="text-[var(--color-text-secondary)]">Pedal</span>
+                <span className="w-16 h-[5px] rounded-full bg-[var(--fill-strong)] overflow-hidden">
+                  <span
+                    ref={pedalFillRef}
+                    className="block h-full bg-[var(--color-text-primary)] rounded-full transition-[width] duration-75"
+                    style={{ width: "0%" }}
+                  />
+                </span>
+              </span>
+            </Glass>
+
+            {playAlong.hits + playAlong.misses > 0 && (
+              <Glass variant="clear" radius={18} bezel={12} strength={16} className="pointer-events-auto">
+                <button
+                  type="button"
+                  onClick={resetPlayAlong}
+                  className="flex items-center gap-2 h-9 px-3.5 mono-num text-[14px] font-semibold text-[var(--tone-good)] cursor-pointer"
+                  title="Your accuracy so far. Click to reset."
+                >
+                  {playAlong.accuracyPct.toFixed(0)}%
+                  {playAlong.streak >= 3 && (
+                    <span className="flex items-center gap-0.5 text-[var(--color-lh-bright)]">
+                      <Flame className="w-3.5 h-3.5" />
+                      {playAlong.streak}
+                    </span>
+                  )}
+                </button>
+              </Glass>
+            )}
+
+            {learningRangeStage !== "idle" && (
+              <Glass radius={18} bezel={12} strength={16} className="pointer-events-auto flex items-center gap-2.5 h-9 px-3.5 text-[13px] font-medium">
+                {learningRangeStage === "low"
+                  ? "Press the lowest key on your MIDI keyboard"
+                  : "Now press the highest key on your MIDI keyboard"}
+                <button
+                  type="button"
+                  onClick={cancelLearnKeyboardRange}
+                  className="text-[var(--color-rh-bright)] hover:underline cursor-pointer"
+                >
+                  Cancel
+                </button>
+              </Glass>
+            )}
+          </div>,
+          readout
+        )}
     </div>
   );
 };

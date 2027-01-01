@@ -37,7 +37,7 @@ export const ImportEditModal: React.FC = () => {
           <button
             type="button"
             onClick={() => respond(false)}
-            className="surface-raised h-[32px] px-3 rounded-md text-[13px] text-[var(--color-text-primary)] hover:bg-[var(--color-bg-hover)] cursor-pointer"
+            className="key surface-raised h-[32px] px-3 rounded-md text-[13px] text-[var(--color-text-primary)] hover:bg-[var(--fill-hover)] cursor-pointer"
           >
             Cancel
           </button>
@@ -45,7 +45,7 @@ export const ImportEditModal: React.FC = () => {
             type="button"
             autoFocus
             onClick={() => respond(true)}
-            className="h-[32px] px-3 rounded-md bg-[#eceae4] text-[#141416] text-[13px] font-semibold hover:bg-white cursor-pointer"
+            className="h-[32px] px-3 rounded-md key key-ivory bg-[var(--accent)] text-[var(--accent-ink)] text-[13px] font-semibold hover:bg-[var(--accent-hover)] cursor-pointer"
           >
             Redraw and Edit
           </button>

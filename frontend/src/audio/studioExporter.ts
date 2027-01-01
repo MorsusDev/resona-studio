@@ -8,6 +8,7 @@
  *    warm matte obsidian falling notes + sculptural 88-key keyboard faster than real-time!
  */
 
+import { getHandPalette, type HandPalette } from "../midi/midiSettings";
 import { BasicMIDI } from "spessasynth_core";
 import { audioBufferToWav, WorkletSynthesizer } from "spessasynth_lib";
 import { ArrayBufferTarget, Muxer } from "mp4-muxer";
@@ -38,6 +39,9 @@ export interface StudioExportOptions {
   lookaheadSec?: number;
   includeLabels?: boolean;
   includeAudio?: boolean;
+  /** Hand colours and background; defaults to the classic look */
+  palette?: HandPalette;
+  stageColor?: string;
 }
 
 export interface ExportProgress {
@@ -204,7 +208,8 @@ function drawFallingNotesFrame(
   const pStyle = opts.particleStyle ?? "embers";
 
   // 1. Matte obsidian backdrop
-  ctx.fillStyle = "#111114";
+  const pal = opts.palette ?? getHandPalette("classic");
+  ctx.fillStyle = opts.stageColor ?? "#111114";
   ctx.fillRect(0, 0, W, H);
 
   // Key lane columns & C-octave hairlines
@@ -267,7 +272,7 @@ function drawFallingNotesFrame(
       activeHands.set(effPitch, n.hand);
       activeNow.add(n.id);
       if (!activePrev.has(n.id) && pStyle !== "glow") {
-        const sc = isLH ? "#ebb06d" : "#8dbbe6";
+        const sc = isLH ? pal.lhBrightCss : pal.rhBrightCss;
         if (pStyle === "ripples") {
           sparks.push({
             x: x + w / 2,
@@ -299,15 +304,15 @@ function drawFallingNotesFrame(
 
     const baseColor = isLH
       ? isActive
-        ? "#ebb06d"
+        ? pal.lhBrightCss
         : geom.isBlack
-        ? "#b57a39"
-        : "#d8964e"
+        ? pal.lhDimCss
+        : pal.lhCss
       : isActive
-      ? "#8dbbe6"
+      ? pal.rhBrightCss
       : geom.isBlack
-      ? "#5384b4"
-      : "#6fa3d6";
+      ? pal.rhDimCss
+      : pal.rhCss;
 
     if (isActive) {
       ctx.save();
@@ -401,11 +406,11 @@ function drawFallingNotesFrame(
     const hand = activeHands.get(k.pitch);
     const grad = ctx.createLinearGradient(0, kbTop, 0, H);
     if (hand === "R") {
-      grad.addColorStop(0, "#8dbbe6");
-      grad.addColorStop(1, "#5384b4");
+      grad.addColorStop(0, pal.rhBrightCss);
+      grad.addColorStop(1, pal.rhDimCss);
     } else if (hand === "L") {
-      grad.addColorStop(0, "#ebb06d");
-      grad.addColorStop(1, "#b57a39");
+      grad.addColorStop(0, pal.lhBrightCss);
+      grad.addColorStop(1, pal.lhDimCss);
     } else {
       grad.addColorStop(0, "#f6f3ec");
       grad.addColorStop(1, "#e2ddd0");
@@ -425,11 +430,11 @@ function drawFallingNotesFrame(
     const hand = activeHands.get(k.pitch);
     const grad = ctx.createLinearGradient(0, kbTop, 0, kbTop + blackH);
     if (hand === "R") {
-      grad.addColorStop(0, "#6fa3d6");
-      grad.addColorStop(1, "#446e99");
+      grad.addColorStop(0, pal.rhCss);
+      grad.addColorStop(1, pal.rhDimCss);
     } else if (hand === "L") {
-      grad.addColorStop(0, "#d8964e");
-      grad.addColorStop(1, "#9c662c");
+      grad.addColorStop(0, pal.lhCss);
+      grad.addColorStop(1, pal.lhDimCss);
     } else {
       grad.addColorStop(0, "#29292e");
       grad.addColorStop(1, "#0f0f12");

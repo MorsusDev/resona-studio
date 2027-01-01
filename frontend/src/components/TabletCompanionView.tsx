@@ -11,6 +11,7 @@ import createVerovioModule from "verovio/wasm";
 import { VerovioToolkit } from "verovio/esm";
 import { ChevronDown, ChevronUp, Highlighter, Lock, Moon, Pause, Play, RotateCcw, Sun, Wifi } from "lucide-react";
 import { api, type CompanionSongData } from "../api/client";
+import { applyHandPaletteCss, setCustomHandColors, type HandPaletteId } from "../midi/midiSettings";
 import { buildTimemapIntervals, type TimemapEntry, type TimemapNoteInterval } from "./verovioTimemap";
 
 let compVrvPromise: Promise<VerovioToolkit> | null = null;
@@ -33,6 +34,9 @@ function loadHighlightPref(): boolean {
 }
 
 interface CompanionSyncPayload {
+  palette?: HandPaletteId;
+  palette_rh?: string;
+  palette_lh?: string;
   song_id: string | null;
   title: string;
   time_sec: number;
@@ -116,6 +120,10 @@ export const TabletCompanionView: React.FC = () => {
         }
         if (msg.type === "state" && msg.data) {
           const incoming = msg.data;
+          if (incoming.palette) {
+            if (incoming.palette_rh && incoming.palette_lh) setCustomHandColors(incoming.palette_rh, incoming.palette_lh);
+            applyHandPaletteCss(incoming.palette);
+          }
           syncClockRef.current = {
             timeSec: incoming.time_sec ?? syncClockRef.current.timeSec,
             recvMs: performance.now(),

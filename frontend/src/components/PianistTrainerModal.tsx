@@ -405,15 +405,15 @@ export const PianistTrainerModal: React.FC = () => {
         {/* Top Modal Header */}
         <div className="flex items-center justify-between px-5 h-[56px] border-b border-[var(--color-border-hairline)] shrink-0">
           <div className="flex items-center gap-3">
-            <div className="surface-recessed flex p-[3px] rounded-md">
+            <div className="surface-recessed flex p-[3px] rounded-full">
               <button
                 onClick={() => {
                   setTrainerModal("sight_reading");
                   if (!srExercise) regenerateSightReading();
                 }}
-                className={`flex items-center gap-1.5 px-3 py-1.5 rounded-[4px] text-[13.5px] font-medium cursor-pointer transition-colors ${
+                className={`flex items-center gap-1.5 px-3 py-1.5 rounded-full text-[13.5px] font-medium cursor-pointer transition-colors ${
                   activeModal === "sight_reading"
-                    ? "bg-[#2a2a30] text-[var(--color-text-primary)]"
+                    ? "key key-sm bg-[var(--fill-strong)] text-[var(--color-text-primary)]"
                     : "text-[var(--color-text-muted)] hover:text-[var(--color-text-secondary)]"
                 }`}
               >
@@ -425,9 +425,9 @@ export const PianistTrainerModal: React.FC = () => {
                   setTrainerModal("ear_trainer");
                   if (!earQ) nextEarQuestion();
                 }}
-                className={`flex items-center gap-1.5 px-3 py-1.5 rounded-[4px] text-[13.5px] font-medium cursor-pointer transition-colors ${
+                className={`flex items-center gap-1.5 px-3 py-1.5 rounded-full text-[13.5px] font-medium cursor-pointer transition-colors ${
                   activeModal === "ear_trainer"
-                    ? "bg-[#2a2a30] text-[var(--color-text-primary)]"
+                    ? "key key-sm bg-[var(--fill-strong)] text-[var(--color-text-primary)]"
                     : "text-[var(--color-text-muted)] hover:text-[var(--color-text-secondary)]"
                 }`}
               >
@@ -439,7 +439,7 @@ export const PianistTrainerModal: React.FC = () => {
 
           <button
             onClick={() => setTrainerModal(null)}
-            className="p-1.5 rounded-md text-[var(--color-text-muted)] hover:text-white hover:bg-[var(--color-bg-hover)] cursor-pointer"
+            className="p-1.5 rounded-md text-[var(--color-text-muted)] hover:text-[var(--color-text-primary)] hover:bg-[var(--fill-hover)] cursor-pointer"
           >
             <X className="w-4 h-4" />
           </button>
@@ -450,15 +450,15 @@ export const PianistTrainerModal: React.FC = () => {
           <div className="flex flex-col flex-1 min-h-0 p-5 gap-4 overflow-y-auto">
             {/* Sub-Mode Switch: Free Practice vs SASR Adaptive Benchmark */}
             <div className="flex items-center justify-between gap-3">
-              <div className="surface-recessed flex p-[2px] rounded-md">
+              <div className="surface-recessed flex p-[2px] rounded-full">
                 <button
                   type="button"
                   onClick={() => {
                     stopPreviewPlayback();
                     setSrSubMode("free");
                   }}
-                  className={`px-3 py-1 rounded-[4px] text-[12.5px] font-medium cursor-pointer transition-colors ${
-                    srSubMode === "free" ? "bg-[#2c2c32] text-white" : "text-[var(--color-text-muted)]"
+                  className={`px-3 py-1 rounded-full text-[12.5px] font-medium cursor-pointer transition-colors ${
+                    srSubMode === "free" ? "key key-sm bg-[var(--fill-strong)] text-[var(--color-text-primary)]" : "text-[var(--color-text-muted)]"
                   }`}
                 >
                   Free Generator
@@ -469,8 +469,8 @@ export const PianistTrainerModal: React.FC = () => {
                     stopPreviewPlayback();
                     setSrSubMode("sasr");
                   }}
-                  className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-[4px] text-[12.5px] font-medium cursor-pointer transition-colors ${
-                    srSubMode === "sasr" ? "bg-[#eceae4] text-[#141416] font-semibold" : "text-[var(--color-text-muted)]"
+                  className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[12.5px] font-medium cursor-pointer transition-colors ${
+                    srSubMode === "sasr" ? "key key-ivory key-sm bg-[var(--accent)] text-[var(--accent-ink)] font-semibold" : "text-[var(--color-text-muted)]"
                   }`}
                 >
                   <Award className="w-3.5 h-3.5" />
@@ -481,11 +481,11 @@ export const PianistTrainerModal: React.FC = () => {
               {sasrHistory?.best_score && (
                 <div className="flex items-center gap-3 mono-num text-[12.5px] text-[var(--color-text-secondary)]">
                   <span>
-                    Best SASR: <strong className="text-[var(--color-midi-hit)]">{sasrHistory.best_score}</strong>
+                    Best SASR: <strong className="text-[var(--tone-good)]">{sasrHistory.best_score}</strong>
                   </span>
                   {sasrHistory.latest_score && (
                     <span>
-                      Latest: <strong className="text-white">{sasrHistory.latest_score}</strong>
+                      Latest: <strong className="text-[var(--color-text-primary)]">{sasrHistory.latest_score}</strong>
                     </span>
                   )}
                 </div>
@@ -497,7 +497,7 @@ export const PianistTrainerModal: React.FC = () => {
             {/* Compact Generator Controls */}
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="flex flex-wrap items-center gap-2.5">
-                <div className="surface-recessed flex p-[2px] rounded-md">
+                <div className="surface-recessed flex p-[2px] rounded-full">
                   {([1, 2, 3, 4, 5] as const).map((lv) => (
                     <button
                       key={lv}
@@ -505,8 +505,8 @@ export const PianistTrainerModal: React.FC = () => {
                         setSrLevel(lv);
                         regenerateSightReading({ level: lv });
                       }}
-                      className={`px-2.5 py-1 rounded-[4px] mono-num text-[13px] cursor-pointer ${
-                        srLevel === lv ? "bg-[#eceae4] text-[#141416] font-semibold" : "text-[var(--color-text-muted)]"
+                      className={`px-2.5 py-1 rounded-full mono-num text-[13px] cursor-pointer ${
+                        srLevel === lv ? "key key-ivory key-sm bg-[var(--accent)] text-[var(--accent-ink)] font-semibold" : "text-[var(--color-text-muted)]"
                       }`}
                     >
                       G{lv}
@@ -543,7 +543,7 @@ export const PianistTrainerModal: React.FC = () => {
                   }}
                 />
 
-                <div className="surface-recessed flex p-[2px] rounded-md">
+                <div className="surface-recessed flex p-[2px] rounded-full">
                   {([4, 8] as const).map((b) => (
                     <button
                       key={b}
@@ -551,8 +551,8 @@ export const PianistTrainerModal: React.FC = () => {
                         setSrBars(b);
                         regenerateSightReading({ bars: b });
                       }}
-                      className={`px-2.5 py-1 rounded-[4px] mono-num text-[13px] cursor-pointer ${
-                        srBars === b ? "bg-[#2c2c32] text-white font-medium" : "text-[var(--color-text-muted)]"
+                      className={`px-2.5 py-1 rounded-full mono-num text-[13px] cursor-pointer ${
+                        srBars === b ? "key key-sm bg-[var(--fill-strong)] text-[var(--color-text-primary)] font-medium" : "text-[var(--color-text-muted)]"
                       }`}
                     >
                       {b} bars
@@ -564,14 +564,14 @@ export const PianistTrainerModal: React.FC = () => {
               <div className="flex items-center gap-2">
                 <button
                   onClick={() => regenerateSightReading()}
-                  className="surface-raised inline-flex items-center gap-1.5 h-[34px] px-3 rounded-md hover:bg-[var(--color-bg-hover)] text-[13.5px] font-medium text-[var(--color-text-primary)] cursor-pointer"
+                  className="key surface-raised inline-flex items-center gap-1.5 h-[34px] px-3 rounded-md hover:bg-[var(--fill-hover)] text-[13.5px] font-medium text-[var(--color-text-primary)] cursor-pointer"
                 >
                   <RefreshCw className="w-3.5 h-3.5" />
                   New Score
                 </button>
                 <button
                   onClick={toggleListenSightReading}
-                  className="surface-raised inline-flex items-center gap-1.5 h-[34px] px-3 rounded-md hover:bg-[var(--color-bg-hover)] text-[13.5px] font-medium text-[var(--color-text-primary)] cursor-pointer"
+                  className="key surface-raised inline-flex items-center gap-1.5 h-[34px] px-3 rounded-md hover:bg-[var(--fill-hover)] text-[13.5px] font-medium text-[var(--color-text-primary)] cursor-pointer"
                 >
                   {srPlaying ? <Square className="w-3.5 h-3.5 fill-current" /> : <Play className="w-3.5 h-3.5 fill-current" />}
                   {srPlaying ? "Stop" : "Listen"}
@@ -583,7 +583,7 @@ export const PianistTrainerModal: React.FC = () => {
                     loadGeneratedExercise(srExercise);
                     setTrainerModal(null);
                   }}
-                  className="inline-flex items-center gap-1.5 h-[34px] px-3.5 rounded-md bg-[#eceae4] hover:bg-white text-[#141416] text-[13.5px] font-semibold cursor-pointer"
+                  className="inline-flex items-center gap-1.5 h-[34px] px-3.5 rounded-md key key-ivory bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--accent-ink)] text-[13.5px] font-semibold cursor-pointer"
                 >
                   <Sparkles className="w-3.5 h-3.5" />
                   Practice in Studio
@@ -616,7 +616,7 @@ export const PianistTrainerModal: React.FC = () => {
                     setSrBpm(v);
                     regenerateSightReading({ bpm: v });
                   }}
-                  className="w-[62px] h-[28px] px-2 rounded bg-[var(--color-bg-canvas)] border border-[var(--color-border-hairline)] mono-num text-[13px] text-[var(--color-text-primary)] outline-none"
+                  className="w-[62px] h-[28px] px-2 rounded-sm bg-[var(--fill)] border border-[var(--color-border-hairline)] mono-num text-[13px] text-[var(--color-text-primary)] outline-none"
                 />
               </div>
             </div>
@@ -626,7 +626,7 @@ export const PianistTrainerModal: React.FC = () => {
               <div className="flex flex-col gap-4">
                 {sasrPhase === "idle" && (
                   <div className="surface-recessed rounded-lg p-6 flex flex-col items-center text-center gap-4">
-                    <Award className="w-9 h-9 text-[var(--color-lh)]" />
+                    <Award className="w-9 h-9 text-[var(--color-lh-bright)]" />
                     <div className="space-y-1 max-w-[560px]">
                       <h3 className="text-[16px] font-semibold text-[var(--color-text-primary)]">
                         Adaptive Sight-Reading Benchmark (SASR-Style)
@@ -641,7 +641,7 @@ export const PianistTrainerModal: React.FC = () => {
                     <button
                       type="button"
                       onClick={startNewSasrAssessment}
-                      className="inline-flex items-center gap-2 h-[40px] px-5 rounded-md bg-[#eceae4] hover:bg-white text-[#141416] text-[14px] font-semibold cursor-pointer"
+                      className="inline-flex items-center gap-2 h-[40px] px-5 rounded-md key key-ivory bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--accent-ink)] text-[14px] font-semibold cursor-pointer"
                     >
                       <Play className="w-4 h-4 fill-current" />
                       Start Assessment
@@ -654,7 +654,7 @@ export const PianistTrainerModal: React.FC = () => {
                           <span>Longitudinal Rating ({sasrHistory.attempt_count} runs)</span>
                           <span>Best {sasrHistory.best_score} / 1900</span>
                         </div>
-                        <svg viewBox="0 0 420 76" className="w-full h-[76px] rounded bg-[var(--color-bg-canvas)] border border-[var(--color-border-hairline)]">
+                        <svg viewBox="0 0 420 76" className="w-full h-[76px] rounded-sm bg-[var(--fill)] border border-[var(--color-border-hairline)]">
                           {(() => {
                             const pts = sasrHistory.history;
                             const minS = Math.max(100, Math.min(...pts.map((p) => p.score)) - 100);
@@ -695,7 +695,7 @@ export const PianistTrainerModal: React.FC = () => {
                       <div className="flex items-center gap-3 mono-num text-[13px]">
                         <span className="font-semibold text-[var(--color-text-primary)]">{sasrSpec.label}</span>
                         <span className="text-[var(--color-text-muted)]">♩ = {sasrExercise.bpm}</span>
-                        <span className="text-[var(--color-midi-hit)]">Passed: {sasrPassed}</span>
+                        <span className="text-[var(--tone-good)]">Passed: {sasrPassed}</span>
                       </div>
 
                       <div className="flex items-center gap-3">
@@ -704,7 +704,7 @@ export const PianistTrainerModal: React.FC = () => {
                             <ShieldAlert
                               key={idx}
                               className={`w-4 h-4 ${
-                                idx < sasrStrikes ? "text-[#df646b]" : "text-white/15"
+                                idx < sasrStrikes ? "text-[var(--tone-bad)]" : "text-[var(--fill-strong)]"
                               }`}
                             />
                           ))}
@@ -712,14 +712,14 @@ export const PianistTrainerModal: React.FC = () => {
 
                         {sasrPhase === "scanning" && (
                           <div className="flex items-center gap-2">
-                            <span className="inline-flex items-center gap-1 mono-num text-[13px] font-semibold text-[var(--color-lh)]">
+                            <span className="inline-flex items-center gap-1 mono-num text-[13px] font-semibold text-[var(--color-lh-bright)]">
                               <Timer className="w-3.5 h-3.5" />
                               Scan: {sasrScanSec}s
                             </span>
                             <button
                               type="button"
                               onClick={beginSasrPerformance}
-                              className="h-[28px] px-2.5 rounded bg-[#eceae4] hover:bg-white text-[#141416] text-[12px] font-semibold cursor-pointer"
+                              className="h-[28px] px-2.5 rounded-sm key key-ivory key-sm bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--accent-ink)] text-[12px] font-semibold cursor-pointer"
                             >
                               Start Now
                             </button>
@@ -727,7 +727,7 @@ export const PianistTrainerModal: React.FC = () => {
                         )}
 
                         {sasrPhase === "performing" && (
-                          <span className="inline-flex items-center gap-1.5 mono-num text-[12.5px] font-semibold text-[var(--color-midi-hit)]">
+                          <span className="inline-flex items-center gap-1.5 mono-num text-[12.5px] font-semibold text-[var(--tone-good)]">
                             <span className="w-2 h-2 rounded-full bg-[var(--color-midi-hit)] animate-pulse" />
                             Playing · {sasrProgressPct}%
                           </span>
@@ -736,7 +736,7 @@ export const PianistTrainerModal: React.FC = () => {
                         <button
                           type="button"
                           onClick={() => finalizeSasrAssessment(sasrMaxTier, sasrAccList, sasrPassed)}
-                          className="surface-raised h-[28px] px-2.5 rounded text-[12px] text-[var(--color-text-secondary)] hover:text-white cursor-pointer"
+                          className="key key-sm surface-raised h-[28px] px-2.5 rounded-sm text-[12px] text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)] cursor-pointer"
                         >
                           End Test
                         </button>
@@ -744,7 +744,7 @@ export const PianistTrainerModal: React.FC = () => {
                     </div>
 
                     {/* Progress Bar */}
-                    <div className="w-full h-1.5 rounded-full bg-white/10 overflow-hidden">
+                    <div className="w-full h-1.5 rounded-full bg-[var(--fill-hover)] overflow-hidden">
                       <div
                         className={`h-full transition-all duration-100 ${
                           sasrPhase === "scanning" ? "bg-[var(--color-lh)]" : "bg-[var(--color-midi-hit)]"
@@ -770,9 +770,9 @@ export const PianistTrainerModal: React.FC = () => {
 
                     {/* Inter-Excerpt Result Banner */}
                     {sasrPhase === "result" && sasrLastAcc !== null && (
-                      <div className="flex items-center justify-between gap-3 px-4 py-3 rounded-lg bg-[var(--color-bg-elevated)] border border-[var(--color-border-strong)]">
+                      <div className="flex items-center justify-between gap-3 px-4 py-3 rounded-lg bg-[var(--fill)] border border-[var(--color-border-strong)]">
                         <div className="text-[13.5px]">
-                          <strong className={sasrLastPassed ? "text-[#48b884]" : "text-[#df646b]"}>
+                          <strong className={sasrLastPassed ? "text-[var(--tone-good)]" : "text-[var(--tone-bad)]"}>
                             {sasrLastPassed ? "Passed!" : "Strike recorded"} ({sasrLastAcc.toFixed(1)}%)
                           </strong>
                           <span className="text-[var(--color-text-secondary)] ml-2">
@@ -789,7 +789,7 @@ export const PianistTrainerModal: React.FC = () => {
                               : Math.max(1, sasrTier - 1);
                             launchSasrExcerpt(nextTier);
                           }}
-                          className="h-[34px] px-4 rounded-md bg-[#eceae4] hover:bg-white text-[#141416] text-[13px] font-semibold cursor-pointer"
+                          className="h-[34px] px-4 rounded-md key key-ivory bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--accent-ink)] text-[13px] font-semibold cursor-pointer"
                         >
                           Next Excerpt →
                         </button>
@@ -800,10 +800,10 @@ export const PianistTrainerModal: React.FC = () => {
 
                 {sasrPhase === "finished" && sasrFinalScore !== null && (
                   <div className="surface-recessed rounded-lg p-6 flex flex-col items-center text-center gap-3">
-                    <span className="text-[12px] uppercase tracking-[0.08em] text-[var(--color-text-muted)]">
+                    <span className="text-[12px] text-[var(--color-text-muted)]">
                       Assessment Complete
                     </span>
-                    <div className="mono-num text-[42px] font-bold text-[var(--color-midi-hit)] leading-none">
+                    <div className="mono-num text-[42px] font-bold text-[var(--tone-good)] leading-none">
                       {sasrFinalScore}
                     </div>
                     <p className="text-[13px] text-[var(--color-text-secondary)] mono-num">
@@ -816,7 +816,7 @@ export const PianistTrainerModal: React.FC = () => {
                     <button
                       type="button"
                       onClick={startNewSasrAssessment}
-                      className="mt-2 inline-flex items-center gap-2 h-[36px] px-4 rounded-md bg-[#eceae4] hover:bg-white text-[#141416] text-[13.5px] font-semibold cursor-pointer"
+                      className="mt-2 inline-flex items-center gap-2 h-[36px] px-4 rounded-md key key-ivory bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--accent-ink)] text-[13.5px] font-semibold cursor-pointer"
                     >
                       <RefreshCw className="w-3.5 h-3.5" />
                       Take Again
@@ -832,7 +832,7 @@ export const PianistTrainerModal: React.FC = () => {
         {activeModal === "ear_trainer" && earQ && (
           <div className="flex flex-col flex-1 min-h-0 p-5 gap-5 overflow-y-auto">
             <div className="flex items-center justify-between gap-3">
-              <div className="surface-recessed flex p-[3px] rounded-md">
+              <div className="surface-recessed flex p-[3px] rounded-full">
                 {(
                   [
                     { id: "intervals", label: "Intervals" },
@@ -846,9 +846,9 @@ export const PianistTrainerModal: React.FC = () => {
                       setEarMode(m.id);
                       nextEarQuestion(m.id);
                     }}
-                    className={`px-3 py-1.5 rounded-[4px] text-[13.5px] font-medium cursor-pointer transition-colors ${
+                    className={`px-3 py-1.5 rounded-full text-[13.5px] font-medium cursor-pointer transition-colors ${
                       earMode === m.id
-                        ? "bg-[#2a2a30] text-[var(--color-text-primary)]"
+                        ? "key key-sm bg-[var(--fill-strong)] text-[var(--color-text-primary)]"
                         : "text-[var(--color-text-muted)] hover:text-[var(--color-text-secondary)]"
                     }`}
                   >
@@ -865,7 +865,7 @@ export const PianistTrainerModal: React.FC = () => {
                   </strong>
                   {earTotal > 0 ? ` (${Math.round((earCorrect / earTotal) * 100)}%)` : ""}
                 </span>
-                <span className="flex items-center gap-1 text-[#d8964e] font-semibold">
+                <span className="flex items-center gap-1 text-[var(--color-lh-bright)] font-semibold">
                   <Flame className="w-4 h-4" />
                   {earStreak}
                 </span>
@@ -878,7 +878,7 @@ export const PianistTrainerModal: React.FC = () => {
               <div className="flex items-center gap-2.5">
                 <button
                   onClick={() => playEarQuestion(earQ)}
-                  className="inline-flex items-center gap-2 h-[38px] px-4 rounded-md bg-[#eceae4] hover:bg-white text-[#141416] text-[14px] font-semibold cursor-pointer"
+                  className="inline-flex items-center gap-2 h-[38px] px-4 rounded-md key key-ivory bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--accent-ink)] text-[14px] font-semibold cursor-pointer"
                 >
                   <Volume2 className="w-4 h-4" />
                   Replay Sound
@@ -886,7 +886,7 @@ export const PianistTrainerModal: React.FC = () => {
                 {earSelected !== null && (
                   <button
                     onClick={() => nextEarQuestion()}
-                    className="surface-raised inline-flex items-center gap-1.5 h-[38px] px-4 rounded-md hover:bg-[var(--color-bg-hover)] text-[14px] font-medium text-[var(--color-text-primary)] cursor-pointer"
+                    className="key surface-raised inline-flex items-center gap-1.5 h-[38px] px-4 rounded-md hover:bg-[var(--fill-hover)] text-[14px] font-medium text-[var(--color-text-primary)] cursor-pointer"
                   >
                     Next Question →
                   </button>
@@ -900,7 +900,7 @@ export const PianistTrainerModal: React.FC = () => {
               {earSelected !== null && (
                 <p
                   className={`text-[13.5px] font-medium ${
-                    earSelected === earQ.answerId ? "text-[#48b884]" : "text-[#d9646b]"
+                    earSelected === earQ.answerId ? "text-[var(--tone-good)]" : "text-[var(--tone-bad)]"
                   }`}
                 >
                   {earSelected === earQ.answerId
@@ -916,10 +916,10 @@ export const PianistTrainerModal: React.FC = () => {
                 const isAnswer = c.id === earQ.answerId;
                 const isPicked = c.id === earSelected;
                 let cls =
-                  "surface-raised text-[var(--color-text-primary)] hover:bg-[var(--color-bg-hover)]";
+                  "surface-raised text-[var(--color-text-primary)] hover:bg-[var(--fill-hover)]";
                 if (earSelected !== null) {
-                  if (isAnswer) cls = "bg-[#48b884]/20 border border-[#48b884]/70 text-[#68c99a]";
-                  else if (isPicked) cls = "bg-[#d9646b]/20 border border-[#d9646b]/70 text-[#ee8a90]";
+                  if (isAnswer) cls = "bg-[var(--color-midi-hit)]/20 border border-[var(--color-midi-hit)]/70 text-[var(--tone-good)]";
+                  else if (isPicked) cls = "bg-[var(--color-midi-miss)]/20 border border-[var(--color-midi-miss)]/70 text-[var(--tone-bad)]";
                   else cls = "surface-recessed text-[var(--color-text-muted)] opacity-55";
                 }
                 return (

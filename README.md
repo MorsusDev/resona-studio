@@ -19,7 +19,7 @@
 </p>
 
 <p align="center">
-  <img src="assets/resona_studio_preview.png" alt="Resona Studio split view showing Grand Staff sheet music, falling-notes piano roll, concert-grand keyboard, and mix and practice controls" width="100%" />
+  <img src="assets/resona_studio_preview.png" alt="Resona Studio split view showing Grand Staff sheet music, falling-notes piano roll, concert-grand keyboard, and playback dock" width="100%" />
 </p>
 
 ---
@@ -51,6 +51,13 @@ Resona Studio keeps all of it in one desktop window and runs locally on your own
 - **Conservatory drills:** **Backwards Chaining** loops (master the last bar first, then auto-expand 1 bar earlier after each clean pass), **Rhythmic Variation** drills (*Long-Short*, *Short-Long*, *4+1 Pause*), **Clean-Round Auto-Ramp** (+5% speed only after clean passes), **Step-Through (`←`/`→`)** chord walking, **Memory Fade**, and a **FSRS Spaced Repetition** repertoire queue with a 20-minute interleaved session builder.
 - **Trainers:** **SASR-style Adaptive Sight-Reading Benchmark** (20-second silent scan countdown, strict non-pausing tempo, 15 tiers, 3-strike ceiling, and persistent 100-1900 rating chart), Ear Trainer (intervals, chords, progressions playable on MIDI), Circle of Fifths, jazz/classical Voicing Explorer, fingered Scales & Arpeggios, and a Polyrhythm Metronome (`3:2`, `4:3`, `5:4`, `5:3`, `7:4`).
 
+**Make it yours**
+- **Appearance panel:** light, dark, or match your system, with six ready-made looks (*Studio*, *Daylight*, *Midnight*, *Rosewood*, *Conservatory*, *High contrast*). You can also pick hand colors (or your own two), accent, paper, the color behind the falling notes, and how clear the glass is.
+
+<p align="center">
+  <img src="assets/resona_studio_light.png" alt="Resona Studio in light mode with the Appearance panel open" width="100%" />
+</p>
+
 **Second screen, streaming & export**
 - **Wireless Tablet / iPad Music Stand:** opt-in LAN companion mode (`port 8743`, 4-digit PIN) turns an iPad or phone on your piano stand into a live synced Verovio sheet-music reader with large touch half-page turns and remote Play/Restart controls.
 - **OBS Transparent Overlay:** point an OBS Browser Source at `http://127.0.0.1:8742/?mode=overlay` (or `&bg=green` for chroma key) for live alpha-transparent falling notes, glowing keys, and a chord banner.
@@ -61,7 +68,7 @@ Resona Studio keeps all of it in one desktop window and runs locally on your own
 
 ## Connecting a Piano
 
-Plug in any class-compliant USB or Bluetooth MIDI keyboard (88, 73, 61, or 49 keys, like a Casio CT-S300, Yamaha P-series, Roland FP-series, or Kawai ES-series) and open the **MIDI** tab on the right panel:
+Plug in any class-compliant USB or Bluetooth MIDI keyboard (88, 73, 61, or 49 keys, like a Casio CT-S300, Yamaha P-series, Roland FP-series, or Kawai ES-series) and open **Keyboard** on the left panel:
 
 - **Compact keyboards (`49 / 61 / 73` keys):** pick a preset or run the 2-key **Learn Range** wizard and turn on **Octave-In Out-of-Range** so Wait Mode never gets stuck on notes outside your physical keybed.
 - **Low-latency sound:** uses a zero-delay soft-clip live WebAudio path by default (skipping Chromium's 6 ms limiter delay) with a live Key → Speaker latency readout. On desktop you can also switch to the built-in **Native Rust Synth** (`cpal` + `rustysynth`) with any `.sf2` soundfont.
@@ -120,12 +127,12 @@ If your distro lacks FUSE2, install `libfuse2t64` (or `libfuse2`) or run with `-
 
 ### AMD GPUs (Linux, experimental)
 
-Resona Studio detects RX 7000, RX 9000, and Ryzen AI graphics on Linux and installs AMD's ROCm build of PyTorch with the files for your GPU (about 1.9 GB). It runs a short GPU test afterwards and goes back to CPU if that test fails. Your user needs access to `/dev/kfd`, which usually means being in the `render` group.
+Resona Studio detects RX 6600 series, RX 7000, RX 9000, and Ryzen AI graphics on Linux and installs AMD's ROCm build of PyTorch with the files for your GPU (about 1.9 GB). It runs a short GPU test afterwards and goes back to CPU if that test fails. Your user needs access to `/dev/kfd`, which usually means being in the `render` group.
 
-Older cards such as the RX 6000 series are not set up automatically. You can try the ROCm build by hand, then restart the app. This example is for the RX 6600. Use `gfx1031` for the RX 6700 series, or `gfx1030` for the RX 6800 and RX 6900 series:
+The RX 6700, RX 6800, and RX 6900 series are not set up automatically yet because nobody has confirmed them. You can try the ROCm build by hand, then restart the app. This example is for the RX 6700 series. Use `gfx1030` for the RX 6800 and RX 6900 series:
 
 ```bash
-uv tool run uv@0.13.17 pip install --python ~/.resona-studio/venv/bin/python --index-url https://stable.repo.amd.com/rocm/whl-next/ "torch[device-gfx1032]==2.14.0+rocm10.2.0" "torchvision[device-gfx1032]==0.29.0+rocm10.2.0" "torchaudio==2.11.0.3+rocm10.2.0"
+uv tool run uv@0.13.17 pip install --python ~/.resona-studio/venv/bin/python --index-url https://stable.repo.amd.com/rocm/whl-next/ "torch[device-gfx1031]==2.14.0+rocm10.2.0" "torchvision[device-gfx1031]==0.29.0+rocm10.2.0" "torchaudio==2.11.0.3+rocm10.2.0"
 ```
 
 AMD GPUs on Windows use the CPU for now.

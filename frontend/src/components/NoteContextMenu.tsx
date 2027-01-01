@@ -101,7 +101,7 @@ export const NoteContextMenu: React.FC<NoteContextMenuProps> = ({ x, y, noteId, 
           onClose();
           void flipSelectedNoteHand();
         }}
-        className="w-full flex items-center justify-between px-3 py-2 hover:bg-[var(--color-bg-hover)] text-[var(--color-text-primary)] cursor-pointer"
+        className="w-full flex items-center justify-between px-3 py-2 hover:bg-[var(--fill-hover)] text-[var(--color-text-primary)] cursor-pointer"
       >
         <span className="flex items-center gap-2">
           <ArrowLeftRight className="w-4 h-4 text-[var(--color-text-secondary)]" />
@@ -114,7 +114,7 @@ export const NoteContextMenu: React.FC<NoteContextMenuProps> = ({ x, y, noteId, 
           onClose();
           void toggleSelectedNotesDeactivated();
         }}
-        className="w-full flex items-center justify-between px-3 py-2 hover:bg-[var(--color-bg-hover)] text-[var(--color-text-primary)] cursor-pointer"
+        className="w-full flex items-center justify-between px-3 py-2 hover:bg-[var(--fill-hover)] text-[var(--color-text-primary)] cursor-pointer"
       >
         <span className="flex items-center gap-2">
           {note.deactivated ? (
@@ -131,7 +131,7 @@ export const NoteContextMenu: React.FC<NoteContextMenuProps> = ({ x, y, noteId, 
             onClose();
             void joinSelectedNotes();
           }}
-          className="w-full flex items-center justify-between px-3 py-2 hover:bg-[var(--color-bg-hover)] text-[var(--color-text-primary)] cursor-pointer"
+          className="w-full flex items-center justify-between px-3 py-2 hover:bg-[var(--fill-hover)] text-[var(--color-text-primary)] cursor-pointer"
         >
           <span className="flex items-center gap-2">
             <Merge className="w-4 h-4 text-[var(--color-text-secondary)]" />
@@ -146,7 +146,7 @@ export const NoteContextMenu: React.FC<NoteContextMenuProps> = ({ x, y, noteId, 
           const m = currentSong?.measures.find((x) => note.onset >= x.start_sec && note.onset < x.end_sec);
           if (m) setLoop(true, m.start_sec, m.end_sec);
         }}
-        className="w-full flex items-center justify-between px-3 py-2 hover:bg-[var(--color-bg-hover)] text-[var(--color-text-primary)] cursor-pointer"
+        className="w-full flex items-center justify-between px-3 py-2 hover:bg-[var(--fill-hover)] text-[var(--color-text-primary)] cursor-pointer"
       >
         <span className="flex items-center gap-2">
           <Repeat className="w-4 h-4 text-[var(--color-text-secondary)]" />
@@ -168,7 +168,7 @@ export const NoteContextMenu: React.FC<NoteContextMenuProps> = ({ x, y, noteId, 
                 onClose();
                 void nudgeSelectedNotesPitch(p.d);
               }}
-              className="px-1.5 h-6 rounded mono-num text-[11.5px] bg-[var(--color-bg-canvas)] hover:bg-[#eceae4] hover:text-[#141416] text-[var(--color-text-secondary)] cursor-pointer"
+              className="px-1.5 h-6 rounded-sm mono-num text-[11.5px] key key-sm bg-[var(--fill)] hover:bg-[var(--accent)] hover:text-[var(--accent-ink)] text-[var(--color-text-secondary)] cursor-pointer"
             >
               {p.lbl}
             </button>
@@ -185,7 +185,7 @@ export const NoteContextMenu: React.FC<NoteContextMenuProps> = ({ x, y, noteId, 
                 onClose();
                 void setSelectedNoteFinger(f);
               }}
-              className="w-6 h-6 rounded mono-num text-[12.5px] bg-[var(--color-bg-canvas)] hover:bg-[#eceae4] hover:text-[#141416] text-[var(--color-text-secondary)] cursor-pointer"
+              className="w-6 h-6 rounded-sm mono-num text-[12.5px] key key-sm bg-[var(--fill)] hover:bg-[var(--accent)] hover:text-[var(--accent-ink)] text-[var(--color-text-secondary)] cursor-pointer"
             >
               {f}
             </button>
@@ -197,7 +197,7 @@ export const NoteContextMenu: React.FC<NoteContextMenuProps> = ({ x, y, noteId, 
           onClose();
           void deleteSelectedNote();
         }}
-        className="w-full flex items-center justify-between px-3 py-2 border-t border-[var(--color-border-hairline)] hover:bg-rose-500/12 text-[var(--color-midi-miss)] cursor-pointer"
+        className="w-full flex items-center justify-between px-3 py-2 border-t border-[var(--color-border-hairline)] hover:bg-rose-500/12 text-[var(--tone-bad)] cursor-pointer"
       >
         <span className="flex items-center gap-2">
           <Trash2 className="w-4 h-4" />
@@ -208,7 +208,7 @@ export const NoteContextMenu: React.FC<NoteContextMenuProps> = ({ x, y, noteId, 
       {barMenu && (
         <button
           onClick={barMenu.onOpen}
-          className="w-full flex items-center justify-between px-3 py-2 border-t border-[var(--color-border-hairline)] hover:bg-[var(--color-bg-hover)] text-[var(--color-text-primary)] cursor-pointer"
+          className="w-full flex items-center justify-between px-3 py-2 border-t border-[var(--color-border-hairline)] hover:bg-[var(--fill-hover)] text-[var(--color-text-primary)] cursor-pointer"
         >
           <span>{barMenu.label}</span>
           <ChevronRight className="w-4 h-4 text-[var(--color-text-secondary)]" />

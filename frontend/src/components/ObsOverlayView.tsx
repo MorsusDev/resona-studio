@@ -8,7 +8,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import { api, type NoteEvent } from "../api/client";
 import { KEY_BY_PITCH, PIANO_GEOMETRY } from "./pianoGeometry";
-import { getHandPalette, type HandPaletteId } from "../midi/midiSettings";
+import { getHandPalette, setCustomHandColors, type HandPaletteId } from "../midi/midiSettings";
 
 interface OverlaySyncState {
   song_id: string | null;
@@ -56,7 +56,8 @@ export const ObsOverlayView: React.FC = () => {
   }, [bgMode]);
 
   useEffect(() => {
-    const applyState = (data: Partial<OverlaySyncState>) => {
+    const applyState = (data: Partial<OverlaySyncState> & { palette_rh?: string; palette_lh?: string }) => {
+      if (data.palette_rh && data.palette_lh) setCustomHandColors(data.palette_rh, data.palette_lh);
       const cur = stateRef.current;
       stateRef.current = {
         song_id: data.song_id ?? cur.song_id,

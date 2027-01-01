@@ -14,6 +14,7 @@ import { Application, Container, Graphics, NineSliceSprite, Sprite, Texture } fr
 import { ArrowLeftRight, Eye, EyeOff, Merge, Trash2, X } from "lucide-react";
 import { masterClock } from "../audio/masterClock";
 import { pianoEngine } from "../audio/pianoEngine";
+import { stageCss, type StageId } from "../appearance";
 import { getHandPalette } from "../midi/midiSettings";
 import { midiToName } from "../midi/theory";
 import { useStudioStore } from "../store/studioStore";
@@ -250,7 +251,7 @@ export const PianoRollCanvas: React.FC = () => {
       const instance = new Application();
       await instance.init({
         resizeTo: host,
-        backgroundColor: 0x0d0e12,
+        backgroundColor: stageCss(useStudioStore.getState().appearance.stage),
         antialias: false,
         autoDensity: true,
         resolution: Math.min(window.devicePixelRatio || 1, 1.5),
@@ -311,6 +312,7 @@ export const PianoRollCanvas: React.FC = () => {
       let cachedReviewById: Map<string, string> | null = null;
       let hudDirty = true;
       let lastIdleFrameSig = "";
+      let paintedStage: StageId | null = null;
       const rectsPool: VisibleRect[] = [];
 
       const loopBandSprite = new Sprite(Texture.WHITE);
@@ -522,10 +524,15 @@ export const PianoRollCanvas: React.FC = () => {
         const lookahead = st.rollLookaheadSec;
         const drag = dragRef.current;
 
+        if (st.appearance.stage !== paintedStage) {
+          paintedStage = st.appearance.stage;
+          if (app) app.renderer.background.color = stageCss(paintedStage);
+        }
+
         // Idle skip: when paused with zero active particles and unchanged visual state, skip full WebGL redraw
         if (!st.isPlaying && sparks.length === 0 && rings.length === 0 && !drag) {
           const selNoteObj = st.selectedNoteId ? song?.notes.find((x) => x.id === st.selectedNoteId) : null;
-          const idleSig = `${width}x${height}|${song?.id ?? ""}|${song?.notes.length ?? 0}|${song?.note_count ?? 0}|${selNoteObj?.pitch ?? ""}|${selNoteObj?.onset ?? ""}|${selNoteObj?.hand ?? ""}|${now.toFixed(3)}|${lookahead}|${st.transpose}|${st.rhEnabled ? 1 : 0}${st.lhEnabled ? 1 : 0}|${st.rollFxPreset}|${st.showPitchLabels ? 1 : 0}|${st.hardware.handPaletteId}|${st.hardware.showHandBadges ? 1 : 0}|${st.selectedNoteId ?? ""}|${st.selectedNoteIds.length}|${st.livePressedPitches.join(",")}|${st.loopEnabled ? `${st.loopStart}-${st.loopEnd}` : ""}|${st.reviewPlaybackMode}|${st.arrangementMode}|${st.rhythmicVariation}|${st.reviewOverlay ? 1 : 0}`;
+          const idleSig = `${width}x${height}|${song?.id ?? ""}|${song?.notes.length ?? 0}|${song?.note_count ?? 0}|${selNoteObj?.pitch ?? ""}|${selNoteObj?.onset ?? ""}|${selNoteObj?.hand ?? ""}|${now.toFixed(3)}|${lookahead}|${st.transpose}|${st.rhEnabled ? 1 : 0}${st.lhEnabled ? 1 : 0}|${st.rollFxPreset}|${st.showPitchLabels ? 1 : 0}|${getHandPalette(st.hardware.handPaletteId).rhHex}-${getHandPalette(st.hardware.handPaletteId).lhHex}|${st.appearance.stage}|${st.hardware.showHandBadges ? 1 : 0}|${st.selectedNoteId ?? ""}|${st.selectedNoteIds.length}|${st.livePressedPitches.join(",")}|${st.loopEnabled ? `${st.loopStart}-${st.loopEnd}` : ""}|${st.reviewPlaybackMode}|${st.arrangementMode}|${st.rhythmicVariation}|${st.reviewOverlay ? 1 : 0}`;
           if (idleSig === lastIdleFrameSig) return;
           lastIdleFrameSig = idleSig;
         } else {
@@ -1190,7 +1197,7 @@ export const PianoRollCanvas: React.FC = () => {
       onDoubleClick={handleDoubleClick}
       onContextMenu={handleContextMenu}
       onWheel={handleWheel}
-      className="no-print relative w-full h-full min-h-0 overflow-hidden select-none bg-[#111114]"
+      className="no-print relative w-full h-full min-h-0 overflow-hidden select-none"
     >
       <div ref={hostRef} className="w-full h-full cursor-crosshair" />
 
@@ -1204,12 +1211,12 @@ export const PianoRollCanvas: React.FC = () => {
       {(selectedNote || multiCount > 1) && (
         <div
           onPointerDown={(e) => e.stopPropagation()}
-          className="surface-popover absolute top-3 left-1/2 -translate-x-1/2 flex items-center gap-2.5 px-3 py-1.5 rounded-md text-[13.5px] z-20"
+          className="surface-popover absolute top-[calc(var(--readout-top)+46px)] left-1/2 -translate-x-1/2 flex items-center gap-2.5 px-3 py-1.5 !rounded-full text-[13.5px] whitespace-nowrap z-20"
         >
           {multiCount > 1 ? (
             <div className="flex items-center gap-1.5">
               <span className="mono-num font-medium text-[var(--color-text-primary)]">{multiCount} notes</span>
-              <div className="surface-recessed flex items-center h-[24px] px-1 rounded gap-0.5" title="Nudge selected notes pitch [Up / Down, Shift for octave]">
+              <div className="surface-recessed flex items-center h-[24px] px-1 rounded-sm gap-0.5" title="Nudge selected notes pitch [Up / Down, Shift for octave]">
                 <button
                   type="button"
                   onClick={() => void nudgeSelectedNotesPitch(-1)}
@@ -1232,7 +1239,7 @@ export const PianoRollCanvas: React.FC = () => {
           ) : (
             selectedNote && (
               <>
-                <div className="surface-recessed flex items-center h-[24px] px-1 rounded gap-0.5" title="Change note pitch (or drag horizontally / press Up & Down arrows)">
+                <div className="surface-recessed flex items-center h-[24px] px-1 rounded-sm gap-0.5" title="Change note pitch (or drag horizontally / press Up & Down arrows)">
                   <button
                     type="button"
                     onClick={() => void nudgeSelectedNotesPitch(-1)}
@@ -1266,10 +1273,10 @@ export const PianoRollCanvas: React.FC = () => {
                     <button
                       key={f}
                       onClick={() => void setSelectedNoteFinger(f)}
-                      className={`w-6 h-6 rounded mono-num text-[12.5px] cursor-pointer transition-colors ${
+                      className={`w-6 h-6 rounded-sm mono-num text-[12.5px] cursor-pointer transition-colors ${
                         selectedNote.finger === f
-                          ? "bg-[#eceae4] text-[#141416] font-semibold"
-                          : "hover:bg-[var(--color-bg-hover)] text-[var(--color-text-secondary)]"
+                          ? "bg-[var(--accent)] text-[var(--accent-ink)] font-semibold"
+                          : "hover:bg-[var(--fill-hover)] text-[var(--color-text-secondary)]"
                       }`}
                     >
                       {f}
@@ -1284,7 +1291,7 @@ export const PianoRollCanvas: React.FC = () => {
 
           <button
             onClick={() => void flipSelectedNoteHand()}
-            className="flex items-center gap-1.5 px-2.5 py-0.5 rounded hover:bg-[var(--color-bg-hover)] text-[var(--color-text-primary)] cursor-pointer"
+            className="flex items-center gap-1.5 px-2.5 py-0.5 rounded-sm hover:bg-[var(--fill-hover)] text-[var(--color-text-primary)] cursor-pointer"
             title="Flip hand [H]"
           >
             <ArrowLeftRight className="w-3.5 h-3.5" />
@@ -1292,7 +1299,7 @@ export const PianoRollCanvas: React.FC = () => {
           </button>
           <button
             onClick={() => void toggleSelectedNotesDeactivated()}
-            className="flex items-center gap-1.5 px-2.5 py-0.5 rounded hover:bg-[var(--color-bg-hover)] text-[var(--color-text-primary)] cursor-pointer"
+            className="flex items-center gap-1.5 px-2.5 py-0.5 rounded-sm hover:bg-[var(--fill-hover)] text-[var(--color-text-primary)] cursor-pointer"
             title={selectedNote?.deactivated ? "Reactivate note (show in score & playback)" : "Deactivate note (hide from score & print without deleting)"}
           >
             {selectedNote?.deactivated ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
@@ -1301,7 +1308,7 @@ export const PianoRollCanvas: React.FC = () => {
           {multiCount >= 2 && (
             <button
               onClick={() => void joinSelectedNotes()}
-              className="flex items-center gap-1.5 px-2.5 py-0.5 rounded hover:bg-[var(--color-bg-hover)] text-[var(--color-text-primary)] cursor-pointer"
+              className="flex items-center gap-1.5 px-2.5 py-0.5 rounded-sm hover:bg-[var(--fill-hover)] text-[var(--color-text-primary)] cursor-pointer"
               title="Join consecutive same-pitch notes [J]"
             >
               <Merge className="w-3.5 h-3.5" />
@@ -1310,7 +1317,7 @@ export const PianoRollCanvas: React.FC = () => {
           )}
           <button
             onClick={() => void deleteSelectedNote()}
-            className="flex items-center gap-1 px-2 py-0.5 rounded hover:bg-rose-500/15 text-[var(--color-midi-miss)] cursor-pointer"
+            className="flex items-center gap-1 px-2 py-0.5 rounded-sm hover:bg-rose-500/15 text-[var(--color-midi-miss)] cursor-pointer"
             title="Delete [Del]"
           >
             <Trash2 className="w-3.5 h-3.5" />

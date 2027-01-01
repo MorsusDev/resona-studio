@@ -61,7 +61,7 @@ export const UpdateModal: React.FC = () => {
 
   if (!open) return null;
 
-  const currentVer = updateInfo?.current_version || appVersion || "1.2.2";
+  const currentVer = updateInfo?.current_version || appVersion || "1.3.0";
   const latestVer = updateInfo?.latest_version ?? currentVer;
   const hasUpdate = Boolean(updateInfo?.update_available);
   const releaseUrl = updateInfo?.release_url || RELEASES_URL;
@@ -108,13 +108,13 @@ export const UpdateModal: React.FC = () => {
         {/* Header */}
         <div className="flex items-center justify-between px-5 h-[52px] border-b border-[var(--color-border-hairline)]">
           <div className="flex items-center gap-2 text-[14.5px] font-medium text-[var(--color-text-primary)]">
-            <ArrowUpCircle className="w-4 h-4 text-[#48b884]" />
+            <ArrowUpCircle className="w-4 h-4 text-[var(--tone-good)]" />
             {hasUpdate ? "Update Available" : "Resona Studio Updates"}
           </div>
           <button
             type="button"
             onClick={() => setOpen(false)}
-            className="p-1.5 rounded text-[var(--color-text-muted)] hover:text-white hover:bg-white/8 cursor-pointer transition-colors"
+            className="p-1.5 rounded-sm text-[var(--color-text-muted)] hover:text-[var(--color-text-primary)] hover:bg-[var(--fill)] cursor-pointer transition-colors"
             title="Close [Esc]"
           >
             <X className="w-4 h-4" />
@@ -125,7 +125,7 @@ export const UpdateModal: React.FC = () => {
         <div className="p-5 space-y-4">
           {updateStatus === "checking" && (
             <div className="flex items-center gap-3 py-4 text-[13.5px] text-[var(--color-text-secondary)]">
-              <Loader2 className="w-4 h-4 animate-spin text-[#48b884]" />
+              <Loader2 className="w-4 h-4 animate-spin text-[var(--tone-good)]" />
               Checking GitHub Releases for a newer version...
             </div>
           )}
@@ -137,11 +137,11 @@ export const UpdateModal: React.FC = () => {
                   There is a new version of Resona Studio ready to install.
                 </p>
                 <div className="flex items-center gap-2 text-[12.5px] text-[var(--color-text-muted)]">
-                  <span className="mono-num px-2 py-0.5 rounded bg-white/6 text-[var(--color-text-secondary)]">
+                  <span className="mono-num px-2 py-0.5 rounded-sm bg-[var(--fill)] text-[var(--color-text-secondary)]">
                     v{currentVer}
                   </span>
                   <span>→</span>
-                  <span className="mono-num px-2 py-0.5 rounded bg-[#48b884]/15 border border-[#48b884]/35 text-[#68c99a] font-medium">
+                  <span className="mono-num px-2 py-0.5 rounded-sm bg-[var(--color-midi-hit)]/15 border border-[var(--color-midi-hit)]/35 text-[var(--tone-good)] font-medium">
                     v{latestVer}
                   </span>
                   {pubDateLabel && <span className="ml-1">· Released {pubDateLabel}</span>}
@@ -149,8 +149,8 @@ export const UpdateModal: React.FC = () => {
               </div>
 
               {updateInfo.notes && (
-                <div className="rounded-lg border border-[var(--color-border-hairline)] bg-[var(--color-bg-canvas)]/80 p-3.5 max-h-[190px] overflow-y-auto space-y-1.5">
-                  <div className="text-[11px] font-medium uppercase tracking-[0.06em] text-[var(--color-text-muted)]">
+                <div className="rounded-lg border border-[var(--color-border-hairline)] bg-[var(--fill)] p-3.5 max-h-[190px] overflow-y-auto space-y-1.5">
+                  <div className="text-[11px] font-medium text-[var(--color-text-muted)]">
                     What&apos;s New
                   </div>
                   <div className="text-[12.5px] text-[var(--color-text-secondary)] whitespace-pre-line leading-relaxed">
@@ -165,7 +165,7 @@ export const UpdateModal: React.FC = () => {
                     <button
                       type="button"
                       onClick={() => void handleOpenUrl(downloadUrl)}
-                      className="w-full inline-flex items-center justify-center gap-2 h-[38px] px-4 rounded-md bg-[#eceae4] hover:bg-white text-[#141416] text-[13.5px] font-semibold cursor-pointer transition-colors"
+                      className="w-full inline-flex items-center justify-center gap-2 h-[38px] px-4 rounded-md key key-ivory bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--accent-ink)] text-[13.5px] font-semibold cursor-pointer transition-colors"
                     >
                       <Download className="w-4 h-4" />
                       {downloadButtonLabel(updateInfo.platform, latestVer)}
@@ -173,7 +173,7 @@ export const UpdateModal: React.FC = () => {
                     <button
                       type="button"
                       onClick={() => void handleOpenUrl(releaseUrl)}
-                      className="surface-raised w-full inline-flex items-center justify-center gap-2 h-[34px] px-4 rounded-md hover:bg-[var(--color-bg-hover)] text-[13px] text-[var(--color-text-secondary)] hover:text-white cursor-pointer transition-colors"
+                      className="key surface-raised w-full inline-flex items-center justify-center gap-2 h-[34px] px-4 rounded-md hover:bg-[var(--fill-hover)] text-[13px] text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)] cursor-pointer transition-colors"
                     >
                       <ExternalLink className="w-3.5 h-3.5" />
                       View Release Notes on GitHub
@@ -183,7 +183,7 @@ export const UpdateModal: React.FC = () => {
                   <button
                     type="button"
                     onClick={() => void handleOpenUrl(releaseUrl)}
-                    className="w-full inline-flex items-center justify-center gap-2 h-[38px] px-4 rounded-md bg-[#eceae4] hover:bg-white text-[#141416] text-[13.5px] font-semibold cursor-pointer transition-colors"
+                    className="w-full inline-flex items-center justify-center gap-2 h-[38px] px-4 rounded-md key key-ivory bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--accent-ink)] text-[13.5px] font-semibold cursor-pointer transition-colors"
                   >
                     <ExternalLink className="w-4 h-4" />
                     Update on GitHub Releases (v{latestVer})
@@ -197,7 +197,7 @@ export const UpdateModal: React.FC = () => {
               </p>
 
               {isMac && (
-                <div className="rounded-lg border border-[var(--color-border-hairline)] bg-[var(--color-bg-canvas)]/70 p-3 space-y-2">
+                <div className="rounded-lg border border-[var(--color-border-hairline)] bg-[var(--fill)] p-3 space-y-2">
                   <div className="flex items-center justify-between gap-2">
                     <span className="inline-flex items-center gap-1.5 text-[11.5px] font-medium text-[var(--color-text-secondary)]">
                       <Terminal className="w-3.5 h-3.5 text-[var(--color-text-muted)]" />
@@ -206,20 +206,20 @@ export const UpdateModal: React.FC = () => {
                     <button
                       type="button"
                       onClick={handleCopyMacCmd}
-                      className="inline-flex items-center gap-1 text-[11px] text-[var(--color-rh)] hover:underline cursor-pointer"
+                      className="inline-flex items-center gap-1 text-[11px] text-[var(--color-rh-bright)] hover:underline cursor-pointer"
                     >
                       {copiedMacCmd ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
                       {copiedMacCmd ? "Copied" : "Copy command"}
                     </button>
                   </div>
-                  <code className="block mono-num text-[11px] text-[var(--color-text-muted)] bg-black/30 rounded px-2.5 py-1.5 break-all">
+                  <code className="block mono-num text-[11px] text-[var(--color-text-muted)] bg-[var(--well)] rounded-sm px-2.5 py-1.5 break-all">
                     {MACOS_QUARANTINE_CMD}
                   </code>
                 </div>
               )}
 
               {isLinux && (
-                <div className="rounded-lg border border-[var(--color-border-hairline)] bg-[var(--color-bg-canvas)]/70 p-3 space-y-2">
+                <div className="rounded-lg border border-[var(--color-border-hairline)] bg-[var(--fill)] p-3 space-y-2">
                   <div className="flex items-center justify-between gap-2">
                     <span className="inline-flex items-center gap-1.5 text-[11.5px] font-medium text-[var(--color-text-secondary)]">
                       <Terminal className="w-3.5 h-3.5 text-[var(--color-text-muted)]" />
@@ -228,13 +228,13 @@ export const UpdateModal: React.FC = () => {
                     <button
                       type="button"
                       onClick={handleCopyLinuxCmd}
-                      className="inline-flex items-center gap-1 text-[11px] text-[var(--color-rh)] hover:underline cursor-pointer"
+                      className="inline-flex items-center gap-1 text-[11px] text-[var(--color-rh-bright)] hover:underline cursor-pointer"
                     >
                       {copiedLinuxCmd ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
                       {copiedLinuxCmd ? "Copied" : "Copy command"}
                     </button>
                   </div>
-                  <code className="block mono-num text-[11px] text-[var(--color-text-muted)] bg-black/30 rounded px-2.5 py-1.5 break-all">
+                  <code className="block mono-num text-[11px] text-[var(--color-text-muted)] bg-[var(--well)] rounded-sm px-2.5 py-1.5 break-all">
                     {LINUX_APPIMAGE_CMD}
                   </code>
                 </div>
@@ -245,7 +245,7 @@ export const UpdateModal: React.FC = () => {
           {updateStatus !== "checking" && !hasUpdate && updateStatus !== "error" && (
             <div className="space-y-3 py-1">
               <div className="flex items-start gap-3">
-                <CheckCircle2 className="w-5 h-5 text-[#48b884] shrink-0 mt-0.5" />
+                <CheckCircle2 className="w-5 h-5 text-[var(--tone-good)] shrink-0 mt-0.5" />
                 <div className="space-y-1">
                   <p className="text-[14px] font-medium text-[var(--color-text-primary)]">
                     You&apos;re on the latest version.
@@ -259,7 +259,7 @@ export const UpdateModal: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => void checkForUpdates({ manual: true })}
-                  className="surface-raised inline-flex items-center gap-1.5 h-[34px] px-3 rounded-md hover:bg-[var(--color-bg-hover)] text-[12.5px] text-[var(--color-text-primary)] cursor-pointer"
+                  className="key surface-raised inline-flex items-center gap-1.5 h-[34px] px-3 rounded-md hover:bg-[var(--fill-hover)] text-[12.5px] text-[var(--color-text-primary)] cursor-pointer"
                 >
                   <RefreshCw className="w-3.5 h-3.5" />
                   Check Again
@@ -267,7 +267,7 @@ export const UpdateModal: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => void handleOpenUrl(RELEASES_URL)}
-                  className="surface-raised inline-flex items-center gap-1.5 h-[34px] px-3 rounded-md hover:bg-[var(--color-bg-hover)] text-[12.5px] text-[var(--color-text-secondary)] hover:text-white cursor-pointer"
+                  className="key surface-raised inline-flex items-center gap-1.5 h-[34px] px-3 rounded-md hover:bg-[var(--fill-hover)] text-[12.5px] text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)] cursor-pointer"
                 >
                   <ExternalLink className="w-3.5 h-3.5" />
                   GitHub Releases
@@ -288,7 +288,7 @@ export const UpdateModal: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => void checkForUpdates({ manual: true })}
-                  className="surface-raised inline-flex items-center gap-1.5 h-[34px] px-3 rounded-md hover:bg-[var(--color-bg-hover)] text-[12.5px] text-[var(--color-text-primary)] cursor-pointer"
+                  className="key surface-raised inline-flex items-center gap-1.5 h-[34px] px-3 rounded-md hover:bg-[var(--fill-hover)] text-[12.5px] text-[var(--color-text-primary)] cursor-pointer"
                 >
                   <RefreshCw className="w-3.5 h-3.5" />
                   Retry
@@ -296,7 +296,7 @@ export const UpdateModal: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => void handleOpenUrl(RELEASES_URL)}
-                  className="surface-raised inline-flex items-center gap-1.5 h-[34px] px-3 rounded-md hover:bg-[var(--color-bg-hover)] text-[12.5px] text-[var(--color-text-secondary)] hover:text-white cursor-pointer"
+                  className="key surface-raised inline-flex items-center gap-1.5 h-[34px] px-3 rounded-md hover:bg-[var(--fill-hover)] text-[12.5px] text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)] cursor-pointer"
                 >
                   <ExternalLink className="w-3.5 h-3.5" />
                   Open GitHub Releases
@@ -305,11 +305,11 @@ export const UpdateModal: React.FC = () => {
             </div>
           )}
 
-          {openErr && <p className="text-[12px] text-rose-300">{openErr}</p>}
+          {openErr && <p className="text-[12px] text-[var(--tone-bad)]">{openErr}</p>}
         </div>
 
         {/* Footer */}
-        <div className="flex items-center justify-between gap-3 px-5 py-3 border-t border-[var(--color-border-hairline)] bg-[var(--color-bg-canvas)]/50">
+        <div className="flex items-center justify-between gap-3 px-5 py-3 border-t border-[var(--color-border-hairline)] bg-[var(--fill)]">
           <StudioSwitch
             label="Check on startup"
             checked={autoCheckUpdates}
@@ -320,7 +320,7 @@ export const UpdateModal: React.FC = () => {
               <button
                 type="button"
                 onClick={() => skipUpdateVersion(latestVer)}
-                className="px-2.5 h-[30px] rounded text-[12px] text-[var(--color-text-muted)] hover:text-[var(--color-text-primary)] hover:bg-white/6 cursor-pointer transition-colors"
+                className="px-2.5 h-[30px] rounded-sm text-[12px] text-[var(--color-text-muted)] hover:text-[var(--color-text-primary)] hover:bg-[var(--fill)] cursor-pointer transition-colors"
               >
                 Skip v{latestVer}
               </button>
@@ -328,7 +328,7 @@ export const UpdateModal: React.FC = () => {
             <button
               type="button"
               onClick={() => setOpen(false)}
-              className="surface-raised px-3 h-[30px] rounded text-[12px] text-[var(--color-text-secondary)] hover:text-white cursor-pointer transition-colors"
+              className="key surface-raised px-3 h-[30px] rounded-sm text-[12px] text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)] cursor-pointer transition-colors"
             >
               {hasUpdate ? "Remind Later" : "Close"}
             </button>

@@ -13,7 +13,6 @@ import {
 } from "../desktop/tauriBridge";
 import {
   centsToA4Hz,
-  HAND_PALETTES,
   isVirtualLoopbackMidiPort,
   KEYBOARD_PRESETS,
   type AudioLatencyMode,
@@ -132,7 +131,7 @@ export const MidiHardwarePanel: React.FC = () => {
           <button
             type="button"
             onClick={handleRescan}
-            className="surface-raised inline-flex items-center gap-1 px-2 py-1 rounded text-[11.5px] text-[var(--color-text-secondary)] hover:text-white cursor-pointer"
+            className="key key-sm surface-raised inline-flex items-center gap-1 px-2 py-1 rounded-sm text-[11.5px] text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)] cursor-pointer"
             title="Rescan USB / Bluetooth MIDI ports"
           >
             <RefreshCw className="w-3 h-3" />
@@ -140,7 +139,7 @@ export const MidiHardwarePanel: React.FC = () => {
           </button>
         </div>
 
-        <div className="rounded-md border border-[var(--color-border-hairline)] bg-[var(--color-bg-canvas)]/80 px-2.5 py-2 space-y-1">
+        <div className="rounded-md border border-[var(--color-border-hairline)] bg-[var(--fill)] px-2.5 py-2 space-y-1">
           {midiDevices.length > 0 ? (
             midiDevices.map((name, idx) => {
               const desc = midiDescriptors.find((d) => d.direction === "in" && d.name === name);
@@ -158,7 +157,7 @@ export const MidiHardwarePanel: React.FC = () => {
                     <span className="w-2 h-2 rounded-full bg-[var(--color-midi-hit)] shrink-0" />
                     <span className="truncate">{name}</span>
                   </div>
-                  <span className="mono-num text-[10px] px-1.5 py-0.5 rounded bg-white/8 text-[var(--color-text-muted)] shrink-0">
+                  <span className="mono-num text-[10px] px-1.5 py-0.5 rounded-sm bg-[var(--fill)] text-[var(--color-text-muted)] shrink-0">
                     {badge}
                   </span>
                 </div>
@@ -188,10 +187,10 @@ export const MidiHardwarePanel: React.FC = () => {
         </div>
 
         {/* Live Key -> Speaker Latency Telemetry */}
-        <div className="rounded-md border border-[var(--color-border-hairline)] bg-[var(--color-bg-canvas)]/70 p-2.5 space-y-1.5">
+        <div className="rounded-md border border-[var(--color-border-hairline)] bg-[var(--fill)] p-2.5 space-y-1.5">
           <div className="flex items-center justify-between">
             <span className="flex items-center gap-1.5 text-[12px] text-[var(--color-text-secondary)]">
-              <Activity className="w-3.5 h-3.5 text-[var(--color-rh)]" />
+              <Activity className="w-3.5 h-3.5 text-[var(--color-rh-bright)]" />
               Est. Key → Speaker
             </span>
             <span className="mono-num text-[12.5px] font-semibold text-[var(--color-text-primary)]">
@@ -208,7 +207,7 @@ export const MidiHardwarePanel: React.FC = () => {
 
       {/* Low-Latency Live Audio */}
       <div className="space-y-3">
-        <div className="flex items-center gap-1.5 text-[12px] font-medium uppercase tracking-[0.06em] text-[var(--color-text-muted)]">
+        <div className="flex items-center gap-1.5 text-[12px] font-medium text-[var(--color-text-muted)]">
           <Volume2 className="w-3.5 h-3.5" />
           Low-Latency Audio
         </div>
@@ -220,7 +219,7 @@ export const MidiHardwarePanel: React.FC = () => {
         />
         <div className="flex items-center justify-between gap-2 text-[13px]">
           <span className="text-[var(--color-text-secondary)]">Audio Buffer</span>
-          <div className="surface-recessed flex p-[2px] rounded-md">
+          <div className="surface-recessed flex p-[2px] rounded-full">
             {(
               [
                 { id: "interactive", label: "Low Lat" },
@@ -231,9 +230,9 @@ export const MidiHardwarePanel: React.FC = () => {
                 key={m.id}
                 type="button"
                 onClick={() => void updateHardware({ latencyMode: m.id })}
-                className={`px-2 py-0.5 rounded-[4px] text-[12px] cursor-pointer transition-colors ${
+                className={`px-2 py-0.5 rounded-full text-[12px] cursor-pointer transition-colors ${
                   hardware.latencyMode === m.id
-                    ? "bg-[#2c2c32] text-white font-medium"
+                    ? "key key-sm bg-[var(--fill-strong)] text-[var(--color-text-primary)] font-medium"
                     : "text-[var(--color-text-muted)]"
                 }`}
                 title="Applies on next app restart if audio context is already active"
@@ -249,7 +248,7 @@ export const MidiHardwarePanel: React.FC = () => {
 
       {/* MIDI-Out: Digital Piano Speakers, Pianoteq, or Lighted Keys */}
       <div className="space-y-3">
-        <div className="text-[12px] font-medium uppercase tracking-[0.06em] text-[var(--color-text-muted)]">
+        <div className="text-[12px] font-medium text-[var(--color-text-muted)]">
           MIDI Out & Piano Routing
         </div>
         <div className="space-y-1.5">
@@ -322,7 +321,7 @@ export const MidiHardwarePanel: React.FC = () => {
       {/* Compact Keyboard Range (61 / 73 / 88) */}
       <div className="space-y-3">
         <div className="flex items-center justify-between">
-          <span className="text-[12px] font-medium uppercase tracking-[0.06em] text-[var(--color-text-muted)]">
+          <span className="text-[12px] font-medium text-[var(--color-text-muted)]">
             Keyboard Range
           </span>
           <span className="mono-num text-[12px] text-[var(--color-text-secondary)]">
@@ -337,10 +336,10 @@ export const MidiHardwarePanel: React.FC = () => {
               key={preset}
               type="button"
               onClick={() => void applyKeyboardPreset(preset)}
-              className={`py-1 rounded text-[12px] mono-num cursor-pointer transition-colors ${
+              className={`py-1 rounded-sm text-[12px] mono-num cursor-pointer transition-colors ${
                 hardware.keyboardPreset === preset
-                  ? "bg-[#eceae4] text-[#141416] font-semibold"
-                  : "surface-recessed text-[var(--color-text-secondary)] hover:text-white"
+                  ? "key key-ivory key-sm bg-[var(--accent)] text-[var(--accent-ink)] font-semibold"
+                  : "key key-sm surface-recessed text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)]"
               }`}
               title={KEYBOARD_PRESETS[preset].label}
             >
@@ -354,8 +353,8 @@ export const MidiHardwarePanel: React.FC = () => {
           onClick={() => (learningRangeStage === "idle" ? startLearnKeyboardRange() : cancelLearnKeyboardRange())}
           className={`w-full h-[30px] rounded-md text-[12.5px] font-medium cursor-pointer transition-colors ${
             learningRangeStage !== "idle"
-              ? "bg-[var(--color-midi-hit)]/22 text-[var(--color-midi-hit)] border border-[var(--color-midi-hit)]/40"
-              : "surface-raised text-[var(--color-text-primary)] hover:bg-[var(--color-bg-hover)]"
+              ? "key key-on bg-[var(--color-midi-hit)]/22 text-[var(--tone-good)] border border-[var(--color-midi-hit)]/40"
+              : "key surface-raised text-[var(--color-text-primary)] hover:bg-[var(--fill-hover)]"
           }`}
         >
           {learningRangeStage === "low"
@@ -377,14 +376,14 @@ export const MidiHardwarePanel: React.FC = () => {
 
       {/* Touch Response & Sustain Pedal Calibration */}
       <div className="space-y-3">
-        <div className="flex items-center gap-1.5 text-[12px] font-medium uppercase tracking-[0.06em] text-[var(--color-text-muted)]">
+        <div className="flex items-center gap-1.5 text-[12px] font-medium text-[var(--color-text-muted)]">
           <Sliders className="w-3.5 h-3.5" />
           Touch & Pedals
         </div>
 
         <div className="flex items-center justify-between text-[13px]">
           <span className="text-[var(--color-text-secondary)]">Touch Curve</span>
-          <div className="surface-recessed flex p-[2px] rounded-md">
+          <div className="surface-recessed flex p-[2px] rounded-full">
             {(
               [
                 { id: "soft", label: "Soft" },
@@ -396,9 +395,9 @@ export const MidiHardwarePanel: React.FC = () => {
                 key={c.id}
                 type="button"
                 onClick={() => void updateHardware({ velocityCurve: c.id })}
-                className={`px-2 py-0.5 rounded-[4px] text-[12px] cursor-pointer ${
+                className={`px-2 py-0.5 rounded-full text-[12px] cursor-pointer ${
                   hardware.velocityCurve === c.id
-                    ? "bg-[#2c2c32] text-white font-medium"
+                    ? "key key-sm bg-[var(--fill-strong)] text-[var(--color-text-primary)] font-medium"
                     : "text-[var(--color-text-muted)]"
                 }`}
               >
@@ -452,7 +451,7 @@ export const MidiHardwarePanel: React.FC = () => {
 
         <div className="flex items-center justify-between text-[13px]">
           <span className="text-[var(--color-text-secondary)]">Half-Pedal Curve</span>
-          <div className="surface-recessed flex p-[2px] rounded-md">
+          <div className="surface-recessed flex p-[2px] rounded-full">
             {(
               [
                 { id: "early", label: "Early" },
@@ -464,9 +463,9 @@ export const MidiHardwarePanel: React.FC = () => {
                 key={c.id}
                 type="button"
                 onClick={() => void updateHardware({ halfPedalCurve: c.id })}
-                className={`px-2 py-0.5 rounded-[4px] text-[12px] cursor-pointer ${
+                className={`px-2 py-0.5 rounded-full text-[12px] cursor-pointer ${
                   hardware.halfPedalCurve === c.id
-                    ? "bg-[#2c2c32] text-white font-medium"
+                    ? "key key-sm bg-[var(--fill-strong)] text-[var(--color-text-primary)] font-medium"
                     : "text-[var(--color-text-muted)]"
                 }`}
               >
@@ -478,7 +477,7 @@ export const MidiHardwarePanel: React.FC = () => {
 
         <div className="flex items-center gap-2 text-[11.5px] text-[var(--color-text-muted)]">
           <span>CC64 Live</span>
-          <div className="flex-1 h-1.5 rounded-full bg-white/10 overflow-hidden">
+          <div className="flex-1 h-1.5 rounded-full bg-[var(--fill-hover)] overflow-hidden">
             <div
               className="h-full bg-[var(--color-midi-hit)] transition-[width] duration-75"
               style={{ width: `${Math.round(liveSustainValue * 100)}%` }}
@@ -493,7 +492,7 @@ export const MidiHardwarePanel: React.FC = () => {
       {/* Acoustic Piano A4 Tuning Calibration (for slightly flat uprights) */}
       <div className="space-y-2.5">
         <div className="flex items-center justify-between">
-          <span className="flex items-center gap-1.5 text-[12px] font-medium uppercase tracking-[0.06em] text-[var(--color-text-muted)]">
+          <span className="flex items-center gap-1.5 text-[12px] font-medium text-[var(--color-text-muted)]">
             <Mic className="w-3.5 h-3.5" />
             Acoustic A4 Tuning
           </span>
@@ -514,8 +513,8 @@ export const MidiHardwarePanel: React.FC = () => {
             onClick={() => void handleCalibrateA4()}
             className={`flex-1 h-[30px] rounded-md text-[12px] font-medium cursor-pointer transition-colors ${
               calibratingA4
-                ? "bg-[var(--color-midi-hit)]/22 text-[var(--color-midi-hit)] border border-[var(--color-midi-hit)]/40"
-                : "surface-raised text-[var(--color-text-primary)] hover:bg-[var(--color-bg-hover)]"
+                ? "key key-on bg-[var(--color-midi-hit)]/22 text-[var(--tone-good)] border border-[var(--color-midi-hit)]/40"
+                : "key surface-raised text-[var(--color-text-primary)] hover:bg-[var(--fill-hover)]"
             }`}
           >
             {calibratingA4
@@ -526,7 +525,7 @@ export const MidiHardwarePanel: React.FC = () => {
             <button
               type="button"
               onClick={() => void updateHardware({ a4TuningCents: 0 })}
-              className="surface-recessed h-[30px] px-2 rounded-md text-[11.5px] text-[var(--color-text-muted)] hover:text-white cursor-pointer"
+              className="key surface-recessed h-[30px] px-2 rounded-md text-[11.5px] text-[var(--color-text-muted)] hover:text-[var(--color-text-primary)] cursor-pointer"
               title="Reset to standard A4 = 440 Hz"
             >
               440
@@ -544,14 +543,14 @@ export const MidiHardwarePanel: React.FC = () => {
           className="w-full"
           title="Fine-tune A4 pitch reference in cents (±60¢)"
         />
-        {a4Error && <p className="text-[11.5px] text-[var(--color-midi-miss)] leading-snug">{a4Error}</p>}
+        {a4Error && <p className="text-[11.5px] text-[var(--tone-bad)] leading-snug">{a4Error}</p>}
       </div>
 
       <div className="h-px bg-[var(--color-border-hairline)]" />
 
       {/* Display, Accessibility & Foot Pedal Page Turner */}
       <div className="space-y-3">
-        <div className="text-[12px] font-medium uppercase tracking-[0.06em] text-[var(--color-text-muted)]">
+        <div className="text-[12px] font-medium text-[var(--color-text-muted)]">
           Notation & Accessibility
         </div>
 
@@ -567,33 +566,6 @@ export const MidiHardwarePanel: React.FC = () => {
             ]}
             onChange={(v) => void updateHardware({ noteNaming: v })}
           />
-        </div>
-
-        <div className="space-y-1.5">
-          <span className="block text-[12.5px] text-[var(--color-text-secondary)]">Hand Colors (Colorblind-Safe)</span>
-          <div className="grid grid-cols-2 gap-1.5">
-            {HAND_PALETTES.map((pal) => {
-              const active = hardware.handPaletteId === pal.id;
-              return (
-                <button
-                  key={pal.id}
-                  type="button"
-                  onClick={() => void updateHardware({ handPaletteId: pal.id })}
-                  className={`flex items-center gap-1.5 px-2 py-1.5 rounded-md text-[11.5px] cursor-pointer transition-colors ${
-                    active
-                      ? "bg-[#2a2a30] text-white border border-white/25"
-                      : "surface-recessed text-[var(--color-text-secondary)] hover:text-white"
-                  }`}
-                >
-                  <span className="flex items-center -space-x-1 shrink-0">
-                    <span className="w-2.5 h-2.5 rounded-full" style={{ backgroundColor: pal.rhCss }} />
-                    <span className="w-2.5 h-2.5 rounded-full" style={{ backgroundColor: pal.lhCss }} />
-                  </span>
-                  <span className="truncate">{pal.label}</span>
-                </button>
-              );
-            })}
-          </div>
         </div>
 
         <StudioSwitch
@@ -636,12 +608,12 @@ export const MidiHardwarePanel: React.FC = () => {
 
           <div className="space-y-2.5">
             <div className="flex items-center justify-between">
-              <span className="flex items-center gap-1.5 text-[12px] font-medium uppercase tracking-[0.06em] text-[var(--color-text-muted)]">
+              <span className="flex items-center gap-1.5 text-[12px] font-medium text-[var(--color-text-muted)]">
                 <Cpu className="w-3.5 h-3.5" />
                 Native Rust Synth (WASAPI)
               </span>
               {nativeAudioStatus?.active && (
-                <span className="mono-num text-[11px] text-[var(--color-midi-hit)]">
+                <span className="mono-num text-[11px] text-[var(--tone-good)]">
                   ~{nativeAudioStatus.estimated_latency_ms} ms
                 </span>
               )}
@@ -672,10 +644,10 @@ export const MidiHardwarePanel: React.FC = () => {
               value={hardware.nativeAudioSf2Path}
               onChange={(e) => void updateHardware({ nativeAudioSf2Path: e.target.value })}
               placeholder="Optional .sf2 path (auto-scans soundfonts/)"
-              className="w-full h-[30px] px-2.5 rounded-md bg-[var(--color-bg-canvas)] border border-[var(--color-border-hairline)] text-[11.5px] text-[var(--color-text-primary)] placeholder:text-[var(--color-text-muted)] outline-none"
+              className="w-full h-[30px] px-2.5 rounded-md bg-[var(--fill)] border border-[var(--color-border-hairline)] text-[11.5px] text-[var(--color-text-primary)] placeholder:text-[var(--color-text-muted)] outline-none"
             />
             {nativeAudioError && (
-              <p className="text-[11px] text-[var(--color-midi-miss)] leading-snug">{nativeAudioError}</p>
+              <p className="text-[11px] text-[var(--tone-bad)] leading-snug">{nativeAudioError}</p>
             )}
           </div>
 
@@ -683,7 +655,7 @@ export const MidiHardwarePanel: React.FC = () => {
 
           <div className="space-y-2.5">
             <div className="flex items-center justify-between">
-              <span className="flex items-center gap-1.5 text-[12px] font-medium uppercase tracking-[0.06em] text-[var(--color-text-muted)]">
+              <span className="flex items-center gap-1.5 text-[12px] font-medium text-[var(--color-text-muted)]">
                 <Lightbulb className="w-3.5 h-3.5" />
                 WLED DIY LED Strip (UDP)
               </span>
@@ -703,7 +675,7 @@ export const MidiHardwarePanel: React.FC = () => {
                 value={hardware.wledHost}
                 onChange={(e) => void updateHardware({ wledHost: e.target.value })}
                 placeholder="192.168.1.50"
-                className="col-span-2 h-[30px] px-2 rounded-md bg-[var(--color-bg-canvas)] border border-[var(--color-border-hairline)] mono-num text-[12px] text-[var(--color-text-primary)] outline-none"
+                className="col-span-2 h-[30px] px-2 rounded-md bg-[var(--fill)] border border-[var(--color-border-hairline)] mono-num text-[12px] text-[var(--color-text-primary)] outline-none"
               />
               <input
                 type="number"
@@ -712,7 +684,7 @@ export const MidiHardwarePanel: React.FC = () => {
                 value={hardware.wledLedCount}
                 onChange={(e) => void updateHardware({ wledLedCount: Math.max(16, Math.min(490, Number(e.target.value) || 176)) })}
                 title="LED count (e.g. 144 or 176)"
-                className="h-[30px] px-2 rounded-md bg-[var(--color-bg-canvas)] border border-[var(--color-border-hairline)] mono-num text-[12px] text-[var(--color-text-primary)] outline-none"
+                className="h-[30px] px-2 rounded-md bg-[var(--fill)] border border-[var(--color-border-hairline)] mono-num text-[12px] text-[var(--color-text-primary)] outline-none"
               />
             </div>
 
@@ -733,7 +705,7 @@ export const MidiHardwarePanel: React.FC = () => {
                     })
                     .catch((e) => setWledNotice(e instanceof Error ? e.message : "WLED test failed."));
                 }}
-                className="surface-raised h-[28px] px-2.5 rounded text-[11.5px] text-[var(--color-text-primary)] hover:bg-[var(--color-bg-hover)] cursor-pointer shrink-0"
+                className="key key-sm surface-raised h-[28px] px-2.5 rounded-sm text-[11.5px] text-[var(--color-text-primary)] hover:bg-[var(--fill-hover)] cursor-pointer shrink-0"
               >
                 Test LEDs
               </button>

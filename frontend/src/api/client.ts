@@ -87,6 +87,7 @@ export interface PluginInfo {
   can_install: boolean;
   detail: string;
   help_url: string | null;
+  setup_guide_url?: string | null;
   install_status?: "installing" | "done" | "error" | null;
   install_message?: string | null;
 }

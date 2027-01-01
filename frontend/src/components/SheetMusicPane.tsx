@@ -19,8 +19,11 @@ import { useStudioStore } from "../store/studioStore";
 import { BarContextMenu } from "./BarContextMenu";
 import { NoteContextMenu } from "./NoteContextMenu";
 import { decodeScoreNoteId, linkScoreNotes } from "./scoreNoteIds";
-import { StudioSelect } from "./ui/StudioControls";
 import { buildTimemapIntervals, type TimemapEntry, type TimemapNoteInterval } from "./verovioTimemap";
+
+import { createPortal } from "react-dom";
+import { useShellSlots } from "./shellSlots";
+import { Glass, GlassIconButton } from "./ui/Glass";
 
 const ANNOT_COLORS: ReadonlyArray<{ id: string | null; label: string; bg: string; border: string; swatch: string }> = [
   { id: null, label: "None", bg: "transparent", border: "rgba(120,120,120,0.35)", swatch: "bg-transparent border border-white/35" },
@@ -100,6 +103,7 @@ function renderPortraitPrintHtml(vrv: VerovioToolkit, musicxml: string, font: st
 }
 
 export const SheetMusicPane: React.FC = () => {
+  const { scoreTools: scoreToolsSlot } = useShellSlots();
   const scrollRef = useRef<HTMLDivElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
   const printStageRef = useRef<HTMLDivElement>(null);
@@ -391,7 +395,7 @@ export const SheetMusicPane: React.FC = () => {
             const sRect = scroller.getBoundingClientRect();
             if (mRect.height < 1) return false;
             const relTop = mRect.top - sRect.top + scroller.scrollTop;
-            const desired = Math.max(0, relTop - scroller.clientHeight * 0.25);
+            const desired = Math.max(0, relTop - Math.max(scroller.clientHeight * 0.25, 92));
             if (Math.abs(scroller.scrollTop - desired) > 48) {
               scroller.scrollTo({ top: desired, behavior });
             }
@@ -709,155 +713,95 @@ export const SheetMusicPane: React.FC = () => {
 
   const selectedBarsLabel = (r: BarRange) => (r.start === r.end ? `Bar ${r.start}` : `Bars ${r.start}-${r.end}`);
 
-  const measureOptions = useMemo(
-    () => currentSong?.measures.map((m) => ({ value: String(m.number), label: `Bar ${m.number}` })) ?? [],
-    [currentSong?.measures]
-  );
-
   const pillCls = darkSheetPaper
-    ? "bg-[#222226]/96 hover:bg-[#2c2c32] border border-white/10 text-[#eceae4]"
-    : "bg-[#ece8df]/96 hover:bg-[#e3ded3] border border-black/12 text-[#232220]";
+    ? "bg-[#222226]/96 hover:bg-[#2c2c32] border border-[var(--color-border-hairline)] text-[var(--color-text-primary)]"
+    : "bg-[color-mix(in_srgb,var(--score-paper)_94%,black)] hover:bg-[color-mix(in_srgb,var(--score-paper)_89%,black)] border border-black/12 text-[#232220]";
 
   return (
     <div
-      className={`print-sheet-only relative flex flex-col w-full h-full min-h-0 transition-colors ${
-        darkSheetPaper ? "bg-[#151518]" : "bg-[var(--color-paper-ivory)]"
-      }`}
+      className={`print-sheet-only stage-inset relative flex flex-col w-full h-full min-h-0 transition-colors bg-[var(--score-paper)]`}
     >
-      {/* Slim Non-Overlapping Score Header Strip (keeps toolbar clear of chords when scrolled) */}
-      {currentSong && (
-        <div
-          className={`no-print shrink-0 flex items-center justify-between gap-2 h-[42px] px-4 border-b transition-colors ${
-            darkSheetPaper ? "border-white/8 bg-[#151518]" : "border-black/8 bg-[var(--color-paper-ivory)]"
-          }`}
-        >
-          <div className="flex items-center gap-2 min-w-0">
-            {followMode !== "off" && (
-              <div
-                className={`inline-flex items-center gap-2 h-[30px] pl-2.5 pr-1.5 rounded-md text-[12.5px] font-medium ${pillCls}`}
-              >
-                <span
-                  className={`w-2 h-2 rounded-full ${
-                    followConfidence > 0.25 ? "bg-[var(--color-midi-hit)]" : "bg-[var(--color-midi-hit)]/70 animate-pulse"
-                  }`}
-                />
-                <span>{followMode === "midi" ? "MIDI Follow" : "Mic Follow"}</span>
-                <span className="mono-num opacity-75">· Bar {activeMeasure}</span>
-                <button
-                  onClick={() => void setFollowMode("off")}
-                  className="ml-0.5 p-0.5 rounded opacity-60 hover:opacity-100 cursor-pointer"
-                  title="Stop Follow Mode"
-                >
-                  <X className="w-3.5 h-3.5" />
-                </button>
-              </div>
-            )}
-            {selectedBars && (
-              <div
-                className={`inline-flex items-center gap-1.5 h-[30px] pl-2.5 pr-1.5 rounded-md text-[12.5px] font-medium whitespace-nowrap ${pillCls}`}
-                title="Shift+click another bar to select a range. Right-click for editing options."
-              >
-                <span className="mono-num">{selectedBarsLabel(selectedBars)}</span>
-                <button
-                  onClick={() => selectBars(null)}
-                  className="p-0.5 rounded opacity-60 hover:opacity-100 cursor-pointer"
-                  title="Clear bar selection"
-                >
-                  <X className="w-3.5 h-3.5" />
-                </button>
-              </div>
-            )}
-          </div>
-
-          <div className="flex items-center gap-2">
-            {measureOptions.length > 1 && (
-              <StudioSelect
-                value={String(activeMeasure)}
-                options={measureOptions}
-                mono
-                variant={darkSheetPaper ? "dark" : "paper"}
-                className="h-[30px] text-[13px] w-[92px]"
-                onChange={(v) => {
-                  const m = currentSong.measures.find((x) => x.number === Number(v));
-                  if (m) seek(m.start_sec);
-                }}
-              />
-            )}
-
-            <div className={`inline-flex items-center h-[30px] rounded-md px-1.5 gap-1 ${pillCls}`}>
-              <button
-                onClick={() => setZoom((z) => Math.max(0.65, Math.round((z - 0.1) * 100) / 100))}
-                className="p-0.5 opacity-65 hover:opacity-100 cursor-pointer"
-                title="Zoom out"
-              >
-                <ZoomOut className="w-3.5 h-3.5" />
-              </button>
-              <span className="mono-num text-[12.5px] w-9 text-center">{Math.round(zoom * 100)}%</span>
-              <button
-                onClick={() => setZoom((z) => Math.min(1.35, Math.round((z + 0.1) * 100) / 100))}
-                className="p-0.5 opacity-65 hover:opacity-100 cursor-pointer"
-                title="Zoom in"
-              >
-                <ZoomIn className="w-3.5 h-3.5" />
-              </button>
-            </div>
-
-            <button
+      {/* Score tools live in the top bar */}
+      {currentSong &&
+        scoreToolsSlot &&
+        createPortal(
+          <>
+            <GlassIconButton
+              label="Smaller notes"
+              onClick={() => setZoom((z) => Math.max(0.65, Math.round((z - 0.1) * 100) / 100))}
+            >
+              <ZoomOut className="w-4 h-4" />
+            </GlassIconButton>
+            <GlassIconButton
+              label="Larger notes"
+              onClick={() => setZoom((z) => Math.min(1.35, Math.round((z + 0.1) * 100) / 100))}
+            >
+              <ZoomIn className="w-4 h-4" />
+            </GlassIconButton>
+            <GlassIconButton
+              label="Half-page turns"
+              title="Half-page turns: read ahead while you finish the line above"
+              active={halfPageMode}
+              aria-pressed={halfPageMode}
               onClick={() => setHalfPageMode((v) => !v)}
-              className={`inline-flex items-center justify-center w-[30px] h-[30px] rounded-md cursor-pointer transition-colors ${
-                halfPageMode
-                  ? "bg-[var(--color-rh)] text-[#141416] border border-[var(--color-rh)]"
-                  : pillCls
-              }`}
-              title={
-                halfPageMode
-                  ? "Exit Half-Page Turn Mode"
-                  : "Half-Page Turn Mode (forScore-style split horizon for foot pedals & reading ahead)"
-              }
             >
-              <SplitSquareVertical className="w-3.5 h-3.5" />
-            </button>
-
-            <button
-              onClick={toggleDarkSheetPaper}
-              className={`inline-flex items-center justify-center w-[30px] h-[30px] rounded-md cursor-pointer transition-colors ${pillCls}`}
-              title={darkSheetPaper ? "Archival Ivory paper" : "Night Dark paper"}
-            >
-              {darkSheetPaper ? <Sun className="w-3.5 h-3.5 text-[#d8964e]" /> : <Moon className="w-3.5 h-3.5" />}
-            </button>
-
-            <button
+              <SplitSquareVertical className="w-4 h-4" />
+            </GlassIconButton>
+            <GlassIconButton
+              label="Write on the score"
+              title={annotateMode ? "Stop writing on the score" : "Write on the score: click a bar to add a cue or highlight"}
+              active={annotateMode}
+              aria-pressed={annotateMode}
               onClick={() => {
                 const next = !annotateMode;
                 setAnnotateMode(next);
                 if (!next) setEditingMeasure(null);
               }}
-              className={`inline-flex items-center justify-center w-[30px] h-[30px] rounded-md cursor-pointer transition-colors ${
-                annotateMode
-                  ? "bg-[var(--color-lh)] text-[#141416] border border-[var(--color-lh)]"
-                  : pillCls
-              }`}
-              title={annotateMode ? "Exit Score Annotate Mode" : "Annotate measures (click any bar to add cues or highlight)"}
             >
-              <Pencil className="w-3.5 h-3.5" />
-            </button>
+              <Pencil className="w-4 h-4" />
+            </GlassIconButton>
+            <GlassIconButton label={darkSheetPaper ? "Use ivory paper" : "Use dark paper"} onClick={toggleDarkSheetPaper}>
+              {darkSheetPaper ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+            </GlassIconButton>
+          </>,
+          scoreToolsSlot
+        )}
 
-            <button
-              onClick={() => void triggerPortraitPrint()}
-              className={`inline-flex items-center gap-1.5 h-[30px] px-2.5 rounded-md text-[13px] font-medium cursor-pointer transition-colors ${pillCls}`}
-              title="Print or Save Sheet PDF (Portrait A4/Letter)"
-            >
-              <Printer className="w-3.5 h-3.5" />
-              PDF
-            </button>
-          </div>
+      {/* What the score is doing right now */}
+      {currentSong && (followMode !== "off" || selectedBars) && (
+        <div
+          className={`no-print absolute z-20 top-[var(--top-bar)] left-[calc(var(--inset-l)+12px)] flex items-center gap-2 ${
+            darkSheetPaper ? "" : "on-paper"
+          }`}
+        >
+          {followMode !== "off" && (
+            <Glass radius={18} bezel={12} strength={14} className="flex items-center gap-2 h-9 pl-3.5 pr-1 text-[13px] font-medium">
+              <span
+                className={`w-2 h-2 rounded-full bg-[var(--color-midi-hit)] ${followConfidence > 0.25 ? "" : "animate-pulse"}`}
+              />
+              {followMode === "midi" ? "Following your MIDI" : "Following your mic"}
+              <GlassIconButton label="Stop following" className="!w-7 !h-7" onClick={() => void setFollowMode("off")}>
+                <X className="w-3.5 h-3.5" />
+              </GlassIconButton>
+            </Glass>
+          )}
+          {selectedBars && (
+            <Glass radius={18} bezel={12} strength={14} className="flex items-center gap-1 h-9 pl-3.5 pr-1 text-[13px] font-medium mono-num">
+              <span title="Shift+click another bar to select a range. Right-click for editing options.">
+                {selectedBarsLabel(selectedBars)}
+              </span>
+              <GlassIconButton label="Clear bar selection" className="!w-7 !h-7" onClick={() => selectBars(null)}>
+                <X className="w-3.5 h-3.5" />
+              </GlassIconButton>
+            </Glass>
+          )}
         </div>
       )}
 
       {/* Subtle Count-In Overlay */}
       {countInText && (
         <div className="no-print pointer-events-none absolute inset-0 z-30 flex items-center justify-center">
-          <div className="px-6 py-3 rounded-xl bg-[#18181b]/90 border border-white/12 text-[#eceae4] mono-num text-[32px] font-semibold shadow-2xl">
+          <div className="surface-popover px-8 py-4 text-[var(--color-text-primary)] mono-num text-[40px] font-semibold">
             {countInText}
           </div>
         </div>
@@ -865,7 +809,7 @@ export const SheetMusicPane: React.FC = () => {
 
       {/* Half-Page Turn Horizon Divider & Quick Controls */}
       {currentSong && halfPageMode && (
-        <div className="no-print pointer-events-none absolute inset-x-0 top-1/2 -translate-y-1/2 z-20 flex items-center justify-between px-4">
+        <div className="no-print pointer-events-none absolute left-[var(--inset-l)] right-[var(--inset-r)] top-1/2 -translate-y-1/2 z-20 flex items-center justify-between px-4">
           <div className="flex-1 border-t border-dashed border-[var(--color-rh)]/65" />
           <div
             className={`pointer-events-auto mx-2 inline-flex items-center gap-1 h-[24px] px-2 rounded-full text-[11px] font-medium shadow ${pillCls}`}
@@ -892,8 +836,13 @@ export const SheetMusicPane: React.FC = () => {
         </div>
       )}
 
+      <div
+        aria-hidden="true"
+        className="no-print score-edge"
+      />
+
       {/* Engraved Grand Staff Viewport */}
-      <div ref={scrollRef} className="print-sheet-scroll flex-1 overflow-auto px-8 py-3.5">
+      <div ref={scrollRef} className="print-sheet-scroll flex-1 overflow-auto px-8 pt-[58px] pb-6">
         {!currentSong ? (
           <div className="flex flex-col items-center justify-center h-full text-center gap-2 text-[#7a7872]">
             <p className="text-[15px] font-medium">No score loaded</p>
@@ -906,7 +855,7 @@ export const SheetMusicPane: React.FC = () => {
             Score engraving error: {renderError}
           </div>
         ) : (
-          <div className="print-sheet-inner relative max-w-[1340px] mx-auto pt-1">
+          <div className="print-sheet-inner relative max-w-[1340px] mx-auto">
             {loadingWasm && (
               <div className="text-[13.5px] text-[#7a7872] py-8 text-center mono-num">
                 Preparing Grand Staff...
@@ -956,7 +905,7 @@ export const SheetMusicPane: React.FC = () => {
                       <span
                         className={`absolute -top-5 left-1 px-1.5 py-0.5 rounded text-[11px] font-medium italic whitespace-nowrap shadow-xs ${
                           darkSheetPaper
-                            ? "bg-[#222228]/95 text-[#f0d3a8] border border-white/12"
+                            ? "bg-[#222228]/95 text-[#f0d3a8] border border-[var(--color-border-hairline)]"
                             : "bg-[#f4ebd9]/95 text-[#5b3b14] border border-[#c9a878]/60"
                         }`}
                       >
@@ -975,13 +924,13 @@ export const SheetMusicPane: React.FC = () => {
                     top: `${Math.max(8, measureBoxes[editingMeasure].top - 86)}px`,
                   }}
                   onClick={(e) => e.stopPropagation()}
-                  className="no-print absolute z-30 w-[264px] rounded-lg bg-[#1c1c20] border border-white/15 shadow-2xl p-2.5 space-y-2 text-[#eceae4]"
+                  className="no-print absolute z-30 w-[272px] surface-popover p-3 space-y-2.5 text-[var(--color-text-primary)]"
                 >
                   <div className="flex items-center justify-between text-[12px]">
                     <span className="font-medium mono-num">Bar {editingMeasure} Cue</span>
                     <button
                       onClick={() => setEditingMeasure(null)}
-                      className="text-[var(--color-text-muted)] hover:text-white cursor-pointer"
+                      className="text-[var(--color-text-muted)] hover:text-[var(--color-text-primary)] cursor-pointer"
                     >
                       <X className="w-3.5 h-3.5" />
                     </button>
@@ -1000,7 +949,7 @@ export const SheetMusicPane: React.FC = () => {
                       }
                     }}
                     placeholder="e.g., rit., bring out melody, jump..."
-                    className="w-full h-[30px] px-2 rounded bg-[#131316] border border-white/12 focus:border-white/30 text-[12.5px] text-white outline-none"
+                    className="w-full h-[30px] px-2 rounded-md bg-[var(--fill)] focus:bg-[var(--fill-hover)] text-[12.5px] text-[var(--color-text-primary)] outline-none"
                   />
                   <div className="flex items-center justify-between gap-2">
                     <div className="flex items-center gap-1.5">
@@ -1010,7 +959,7 @@ export const SheetMusicPane: React.FC = () => {
                           type="button"
                           onClick={() => setDraftColor(c.id)}
                           className={`w-4 h-4 rounded-full cursor-pointer ${c.swatch} ${
-                            draftColor === c.id ? "ring-2 ring-white ring-offset-1 ring-offset-[#1c1c20]" : "opacity-75"
+                            draftColor === c.id ? "ring-2 ring-[var(--color-text-primary)] ring-offset-1 ring-offset-[var(--surface-solid)]" : "opacity-75"
                           }`}
                           title={`Highlight: ${c.label}`}
                         />
@@ -1023,7 +972,7 @@ export const SheetMusicPane: React.FC = () => {
                           void upsertAnnotation(editingMeasure, "", null);
                           setEditingMeasure(null);
                         }}
-                        className="p-1 rounded text-[var(--color-text-muted)] hover:text-[#df5757] cursor-pointer"
+                        className="p-1 rounded text-[var(--color-text-muted)] hover:text-[var(--tone-bad)] cursor-pointer"
                         title="Clear bar annotation"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
@@ -1034,7 +983,7 @@ export const SheetMusicPane: React.FC = () => {
                           void upsertAnnotation(editingMeasure, draftText, draftColor);
                           setEditingMeasure(null);
                         }}
-                        className="px-2.5 h-[26px] rounded bg-[#eceae4] text-[#141416] text-[12px] font-semibold hover:bg-white cursor-pointer"
+                        className="px-3 h-[26px] rounded-full bg-[var(--accent)] text-[var(--accent-ink)] text-[12px] font-semibold hover:bg-[var(--accent-hover)] cursor-pointer"
                       >
                         Save
                       </button>

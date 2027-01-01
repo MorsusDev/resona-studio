@@ -1,7 +1,9 @@
 import React, { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { Menu } from "@base-ui/react/menu";
 import {
   Activity,
+  AudioLines,
   ChevronDown,
   Circle,
   Download,
@@ -12,7 +14,9 @@ import {
   FilePlus2,
   Flame,
   GitCompare,
+  KeyboardMusic,
   Library,
+  Palette,
   Link2,
   Loader2,
   Mic,
@@ -27,9 +31,11 @@ import {
   Timer,
   Trash2,
   X,
+  type LucideIcon,
 } from "lucide-react";
 import type { PieceStatus } from "../api/client";
 import { pianoEngine } from "../audio/pianoEngine";
+import { modKey } from "../desktop/tauriBridge";
 import {
   buildVoicingPitches,
   CIRCLE_OF_FIFTHS,
@@ -40,7 +46,11 @@ import {
   type ScaleDrillType,
 } from "../midi/pianistTrainers";
 import { detectChordName, formatTimecode, NOTE_NAMES, SCALES } from "../midi/theory";
-import { useStudioStore } from "../store/studioStore";
+import { useStudioStore, type LeftTab } from "../store/studioStore";
+import { AppearancePanel } from "./AppearancePanel";
+import { MidiHardwarePanel } from "./MidiHardwarePanel";
+import { TranscriptionPanel } from "./TranscriptionPanel";
+import { Glass } from "./ui/Glass";
 import { StudioSelect, StudioSlider, StudioSwitch } from "./ui/StudioControls";
 
 const POLY_PRESETS: ReadonlyArray<{ label: string; a: number; b: number }> = [
@@ -52,9 +62,19 @@ const POLY_PRESETS: ReadonlyArray<{ label: string; a: number; b: number }> = [
 ];
 
 const STATUS_CYCLE: ReadonlyArray<{ id: PieceStatus; label: string; cls: string }> = [
-  { id: "learning", label: "Learning", cls: "text-[var(--color-lh)] border-[var(--color-lh)]/35 bg-[var(--color-lh)]/10" },
-  { id: "polishing", label: "Polishing", cls: "text-[var(--color-rh)] border-[var(--color-rh)]/35 bg-[var(--color-rh)]/10" },
-  { id: "repertoire", label: "Repertoire", cls: "text-[var(--color-midi-hit)] border-[var(--color-midi-hit)]/35 bg-[var(--color-midi-hit)]/10" },
+  { id: "learning", label: "Learning", cls: "text-[var(--color-lh-bright)] border-[var(--color-lh)]/35 bg-[var(--color-lh)]/10" },
+  { id: "polishing", label: "Polishing", cls: "text-[var(--color-rh-bright)] border-[var(--color-rh)]/35 bg-[var(--color-rh)]/10" },
+  { id: "repertoire", label: "Repertoire", cls: "text-[var(--tone-good)] border-[var(--color-midi-hit)]/35 bg-[var(--color-midi-hit)]/10" },
+];
+
+const RAIL_ITEMS: ReadonlyArray<{ id: LeftTab; label: string; title: string; icon: LucideIcon; pushDown?: boolean }> = [
+  { id: "library", label: "Library", title: `Your pieces [${modKey("B")}]`, icon: Library },
+  { id: "metronome", label: "Metronome", title: "Metronome and polyrhythms", icon: Timer },
+  { id: "chords", label: "Theory", title: "Chords, scales and ear training", icon: Piano },
+  { id: "journal", label: "Journal", title: "Practice history and review schedule", icon: Activity },
+  { id: "midi", label: "Keyboard", title: "MIDI keyboard and audio hardware", icon: KeyboardMusic, pushDown: true },
+  { id: "ai", label: "Transcribe", title: "Transcription settings and add-ons", icon: AudioLines },
+  { id: "appearance", label: "Appearance", title: "Colours, light and dark, paper and glass", icon: Palette },
 ];
 
 export const LeftSidebar: React.FC = () => {
@@ -103,6 +123,9 @@ export const LeftSidebar: React.FC = () => {
 
   const leftTab = useStudioStore((s) => s.leftTab);
   const setLeftTab = useStudioStore((s) => s.setLeftTab);
+  const leftOpen = useStudioStore((s) => s.leftOpen);
+  const toggleLeft = useStudioStore((s) => s.toggleLeft);
+  const midiConnected = useStudioStore((s) => s.midiDevices.length > 0);
   const songs = useStudioStore((s) => s.songs);
   const backendBootStatus = useStudioStore((s) => s.backendBootStatus);
   const retryBackendBootstrap = useStudioStore((s) => s.retryBackendBootstrap);
@@ -301,9 +324,54 @@ export const LeftSidebar: React.FC = () => {
   };
 
   return (
-    <aside className="no-print flex flex-col w-full h-full bg-[var(--color-bg-panel)] overflow-hidden select-none">
-      {/* MAIN CONTENT AREA */}
-      <div className="flex-1 flex flex-col min-h-0 overflow-hidden">
+    <>
+      <Glass
+        radius={24}
+        lens={false} // bending this much area cuts playback to ~50 fps on integrated GPUs
+        className="no-print pane-in-left !absolute left-2.5 top-16 bottom-2.5 z-20 flex overflow-hidden select-none"
+      >
+      <nav aria-label="Tools" className="flex flex-col w-[72px] shrink-0 p-1.5 gap-1">
+        {RAIL_ITEMS.map((item) => {
+          const active = leftOpen && leftTab === item.id;
+          return (
+            <button
+              key={item.id}
+              type="button"
+              aria-pressed={active}
+              onClick={() => {
+                if (active) {
+                  toggleLeft();
+                  return;
+                }
+                setLeftTab(item.id);
+                if (!leftOpen) toggleLeft();
+              }}
+              title={item.title}
+              className={`press relative flex flex-col items-center justify-center gap-1 h-[54px] rounded-[18px] cursor-pointer ${
+                item.pushDown ? "mt-auto" : ""
+              } ${
+                active
+                  ? "key key-sm bg-[var(--fill-strong)] text-[var(--color-text-primary)]"
+                  : "text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)] hover:bg-[var(--fill-hover)]"
+              }`}
+            >
+              <item.icon className="w-5 h-5" />
+              <span className="text-[10.5px] font-medium leading-none">{item.label}</span>
+              {item.id === "midi" && midiConnected && (
+                <span className="absolute top-2 right-3 w-2 h-2 rounded-full bg-[var(--color-midi-hit)]" title="Keyboard connected" />
+              )}
+            </button>
+          );
+        })}
+      </nav>
+      <div
+        className={`flex flex-col w-[272px] min-h-0 overflow-hidden border-l border-[var(--color-border-hairline)] ${
+          leftOpen ? "" : "hidden"
+        }`}
+      >
+        {leftTab === "midi" && <MidiHardwarePanel />}
+        {leftTab === "ai" && <TranscriptionPanel />}
+        {leftTab === "appearance" && <AppearancePanel />}
         {/* TAB 1: REPERTOIRE LIBRARY */}
         {leftTab === "library" && (
           <div className="flex flex-col flex-1 min-h-0 p-3.5 gap-3">
@@ -333,7 +401,7 @@ export const LeftSidebar: React.FC = () => {
               />
               <Menu.Root>
                 <Menu.Trigger
-                  className="surface-raised flex-1 flex items-center justify-center gap-1.5 h-[38px] px-2.5 rounded-md hover:bg-[var(--color-bg-hover)] text-[var(--color-text-primary)] font-medium text-[13.5px] whitespace-nowrap transition-colors cursor-pointer outline-none"
+                  className="flex-1 flex items-center justify-center gap-1.5 h-9 px-2.5 rounded-full key bg-[var(--fill-strong)] hover:bg-[var(--accent)] hover:text-[var(--accent-ink)] text-[var(--color-text-primary)] font-semibold text-[13.5px] whitespace-nowrap cursor-pointer"
                   title="Import Audio, MIDI, MusicXML, or YouTube Link"
                 >
                   <Plus className="w-4 h-4 opacity-80 shrink-0" />
@@ -342,12 +410,12 @@ export const LeftSidebar: React.FC = () => {
                 </Menu.Trigger>
                 <Menu.Portal>
                   <Menu.Positioner sideOffset={6} align="start" className="z-50">
-                    <Menu.Popup className="min-w-[230px] p-1.5 rounded-lg bg-[var(--color-bg-elevated)] border border-[var(--color-border-strong)] shadow-2xl outline-none">
+                    <Menu.Popup className="surface-popover min-w-[250px] p-1.5 outline-none">
                       <Menu.Item
                         onClick={() => void createBlankSong()}
-                        className="flex items-center gap-2.5 px-2.5 py-2 rounded-md text-[13px] text-[var(--color-text-primary)] data-[highlighted]:bg-white/10 cursor-pointer outline-none"
+                        className="flex items-center gap-2.5 px-2.5 py-2 rounded-md text-[13px] text-[var(--color-text-primary)] data-[highlighted]:bg-[var(--fill-strong)] cursor-pointer outline-none"
                       >
-                        <FilePlus2 className="w-4 h-4 text-[#eceae4] shrink-0" />
+                        <FilePlus2 className="w-4 h-4 text-[var(--color-text-primary)] shrink-0" />
                         <div className="flex flex-col">
                           <span className="font-medium">New Blank Track</span>
                           <span className="text-[11px] text-[var(--color-text-muted)]">Empty roll &amp; Grand Staff to compose or play</span>
@@ -355,9 +423,9 @@ export const LeftSidebar: React.FC = () => {
                       </Menu.Item>
                       <Menu.Item
                         onClick={() => void loadStarterPack()}
-                        className="flex items-center gap-2.5 px-2.5 py-2 rounded-md text-[13px] text-[var(--color-text-primary)] data-[highlighted]:bg-white/10 cursor-pointer outline-none"
+                        className="flex items-center gap-2.5 px-2.5 py-2 rounded-md text-[13px] text-[var(--color-text-primary)] data-[highlighted]:bg-[var(--fill-strong)] cursor-pointer outline-none"
                       >
-                        <Sparkles className="w-4 h-4 text-[var(--color-lh)] shrink-0" />
+                        <Sparkles className="w-4 h-4 text-[var(--color-lh-bright)] shrink-0" />
                         <div className="flex flex-col">
                           <span className="font-medium">Classical Starter Pack (5 Pieces)</span>
                           <span className="text-[11px] text-[var(--color-text-muted)]">Bach, Satie, Beethoven, Chopin, Joplin</span>
@@ -365,9 +433,9 @@ export const LeftSidebar: React.FC = () => {
                       </Menu.Item>
                       <Menu.Item
                         onClick={() => fileInputRef.current?.click()}
-                        className="flex items-center gap-2.5 px-2.5 py-2 rounded-md text-[13px] text-[var(--color-text-primary)] data-[highlighted]:bg-white/10 cursor-pointer outline-none"
+                        className="flex items-center gap-2.5 px-2.5 py-2 rounded-md text-[13px] text-[var(--color-text-primary)] data-[highlighted]:bg-[var(--fill-strong)] cursor-pointer outline-none"
                       >
-                        <FileAudio className="w-4 h-4 text-[var(--color-rh)] shrink-0" />
+                        <FileAudio className="w-4 h-4 text-[var(--color-rh-bright)] shrink-0" />
                         <div className="flex flex-col">
                           <span className="font-medium">Audio, MIDI, or MusicXML</span>
                           <span className="text-[11px] text-[var(--color-text-muted)]">MP3, WAV, FLAC, MID, MXL</span>
@@ -378,9 +446,9 @@ export const LeftSidebar: React.FC = () => {
                           setUrlError(null);
                           setUrlDialogOpen(true);
                         }}
-                        className="flex items-center gap-2.5 px-2.5 py-2 rounded-md text-[13px] text-[var(--color-text-primary)] data-[highlighted]:bg-white/10 cursor-pointer outline-none"
+                        className="flex items-center gap-2.5 px-2.5 py-2 rounded-md text-[13px] text-[var(--color-text-primary)] data-[highlighted]:bg-[var(--fill-strong)] cursor-pointer outline-none"
                       >
-                        <Link2 className="w-4 h-4 text-[var(--color-lh)] shrink-0" />
+                        <Link2 className="w-4 h-4 text-[var(--color-lh-bright)] shrink-0" />
                         <div className="flex flex-col">
                           <span className="font-medium">Paste YouTube / Audio Link</span>
                           <span className="text-[11px] text-[var(--color-text-muted)]">Fetch &amp; transcribe in 1 click</span>
@@ -395,9 +463,9 @@ export const LeftSidebar: React.FC = () => {
                             scanInputRef.current?.click();
                           }
                         }}
-                        className="flex items-center gap-2.5 px-2.5 py-2 rounded-md text-[13px] text-[var(--color-text-primary)] data-[highlighted]:bg-white/10 cursor-pointer outline-none"
+                        className="flex items-center gap-2.5 px-2.5 py-2 rounded-md text-[13px] text-[var(--color-text-primary)] data-[highlighted]:bg-[var(--fill-strong)] cursor-pointer outline-none"
                       >
-                        <ScanLine className="w-4 h-4 text-[var(--color-midi-hit)] shrink-0" />
+                        <ScanLine className="w-4 h-4 text-[var(--tone-good)] shrink-0" />
                         <div className="flex flex-col">
                           <span className="font-medium">Scan Sheet PDF / Photo</span>
                           <span className="text-[11px] text-[var(--color-text-muted)]">PDF, PNG, JPG → Interactive Score</span>
@@ -410,10 +478,10 @@ export const LeftSidebar: React.FC = () => {
 
               <button
                 onClick={() => void toggleMidiTakeRecord()}
-                className={`flex items-center justify-center w-[36px] h-[38px] rounded-md border transition-colors cursor-pointer ${
+                className={`flex items-center justify-center press w-9 h-9 rounded-full border border-transparent transition-colors cursor-pointer ${
                   midiTakeRecording
-                    ? "bg-[#df5757]/20 border-[#df5757]/60 text-[#f28585] animate-pulse"
-                    : "surface-raised text-[var(--color-text-muted)] hover:text-[var(--color-text-primary)]"
+                    ? "bg-[var(--color-record)]/20 border-[var(--color-record)]/60 text-[var(--tone-bad)] animate-pulse"
+                    : "key surface-raised text-[var(--color-text-muted)] hover:text-[var(--color-text-primary)]"
                 }`}
                 title={
                   midiTakeRecording
@@ -426,10 +494,10 @@ export const LeftSidebar: React.FC = () => {
 
               <button
                 onClick={() => void toggleMicRecord()}
-                className={`flex items-center justify-center w-[36px] h-[38px] rounded-md border transition-colors cursor-pointer ${
+                className={`flex items-center justify-center press w-9 h-9 rounded-full border border-transparent transition-colors cursor-pointer ${
                   recordingMic
-                    ? "bg-[#df5757]/20 border-[#df5757]/60 text-[#f28585] animate-pulse"
-                    : "surface-raised text-[var(--color-text-muted)] hover:text-[var(--color-text-primary)]"
+                    ? "bg-[var(--color-record)]/20 border-[var(--color-record)]/60 text-[var(--tone-bad)] animate-pulse"
+                    : "key surface-raised text-[var(--color-text-muted)] hover:text-[var(--color-text-primary)]"
                 }`}
                 title={recordingMic ? "Stop microphone recording & transcribe" : "Record acoustic piano via microphone"}
               >
@@ -438,7 +506,7 @@ export const LeftSidebar: React.FC = () => {
             </div>
 
             {midiTakeRecording && (
-              <div className="px-3 py-2 rounded-md bg-[#df5757]/12 border border-[#df5757]/30 text-[13px] text-[#f28585] flex items-center justify-between">
+              <div className="px-3 py-2 rounded-md bg-[var(--color-record)]/12 border border-[var(--color-record)]/30 text-[13px] text-[var(--tone-bad)] flex items-center justify-between">
                 <span>Recording MIDI take...</span>
                 <button
                   onClick={() => void toggleMidiTakeRecord()}
@@ -453,8 +521,8 @@ export const LeftSidebar: React.FC = () => {
               <div
                 className={`p-3 rounded-md border text-[12.5px] leading-snug ${
                   backendBootStatus.state === "error"
-                    ? "bg-[#df5757]/12 border-[#df5757]/35 text-[#f2a2a2]"
-                    : "bg-[var(--color-bg-elevated)] border-[var(--color-border-strong)] text-[var(--color-text-secondary)]"
+                    ? "bg-[var(--color-record)]/12 border-[var(--color-record)]/35 text-[var(--tone-bad)]"
+                    : "bg-[var(--fill)] border-[var(--color-border-strong)] text-[var(--color-text-secondary)]"
                 }`}
               >
                 <div className="flex items-center gap-2 font-medium text-[var(--color-text-primary)] mb-1">
@@ -472,7 +540,7 @@ export const LeftSidebar: React.FC = () => {
                   <button
                     type="button"
                     onClick={() => void retryBackendBootstrap()}
-                    className="mt-2 inline-flex items-center gap-1.5 px-2.5 py-1 rounded border border-[#df5757]/40 bg-[#df5757]/15 text-[11.5px] font-medium text-[#f6c4c4] hover:bg-[#df5757]/25 cursor-pointer"
+                    className="mt-2 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-sm border border-[var(--color-record)]/40 bg-[var(--color-record)]/15 text-[11.5px] font-medium text-[var(--tone-bad)] hover:bg-[var(--color-record)]/25 cursor-pointer"
                   >
                     Retry Setup
                   </button>
@@ -486,10 +554,10 @@ export const LeftSidebar: React.FC = () => {
               .map((p) => (
                 <div
                   key={p.id}
-                  className="p-2.5 rounded-md bg-[var(--color-bg-elevated)] border border-[var(--color-border-strong)] text-[12px] leading-snug"
+                  className="p-2.5 rounded-md bg-[var(--fill)] border border-[var(--color-border-strong)] text-[12px] leading-snug"
                 >
                   <div className="flex items-center gap-2 font-medium text-[var(--color-text-primary)] mb-0.5">
-                    <Loader2 className="w-3.5 h-3.5 animate-spin text-[var(--color-rh)] shrink-0" />
+                    <Loader2 className="w-3.5 h-3.5 animate-spin text-[var(--color-rh-bright)] shrink-0" />
                     <span className="truncate">{p.name}</span>
                   </div>
                   <p className="text-[11px] text-[var(--color-text-muted)]">
@@ -499,7 +567,7 @@ export const LeftSidebar: React.FC = () => {
               ))}
 
             {activeJob && (
-              <div className="p-3 rounded-md bg-[var(--color-bg-elevated)] border border-[var(--color-border-strong)]">
+              <div className="p-3 rounded-md bg-[var(--fill)] border border-[var(--color-border-strong)]">
                 <div className="flex items-center justify-between gap-2 text-[13px] mb-1.5">
                   <span className="font-medium text-[var(--color-text-primary)] truncate">{activeJob.stage}</span>
                   <div className="flex items-center gap-1.5 shrink-0">
@@ -508,7 +576,7 @@ export const LeftSidebar: React.FC = () => {
                       <button
                         type="button"
                         onClick={dismissActiveJob}
-                        className="p-0.5 rounded text-[var(--color-text-muted)] hover:text-[var(--color-text-primary)] cursor-pointer"
+                        className="p-0.5 rounded-sm text-[var(--color-text-muted)] hover:text-[var(--color-text-primary)] cursor-pointer"
                         title="Dismiss error"
                       >
                         <X className="w-3.5 h-3.5" />
@@ -516,15 +584,15 @@ export const LeftSidebar: React.FC = () => {
                     )}
                   </div>
                 </div>
-                <div className="w-full h-1.5 rounded-full bg-white/10 overflow-hidden">
+                <div className="w-full h-1.5 rounded-full bg-[var(--fill-hover)] overflow-hidden">
                   <div
                     className={`h-full transition-all duration-300 ${
-                      activeJob.status === "error" ? "bg-[#df5757]" : "bg-[#eceae4]"
+                      activeJob.status === "error" ? "bg-[var(--color-record)]" : "bg-[var(--color-text-primary)]"
                     }`}
                     style={{ width: `${activeJob.progress}%` }}
                   />
                 </div>
-                {activeJob.error && <p className="mt-1.5 text-[12px] text-[#df5757] break-words">{activeJob.error}</p>}
+                {activeJob.error && <p className="mt-1.5 text-[12px] text-[var(--tone-bad)] break-words">{activeJob.error}</p>}
               </div>
             )}
 
@@ -537,7 +605,7 @@ export const LeftSidebar: React.FC = () => {
                       value={search}
                       onChange={(e) => setSearch(e.target.value)}
                       placeholder="Filter title or tag..."
-                      className="w-full h-[30px] pl-8 pr-2.5 rounded-md bg-[var(--color-bg-canvas)] border border-[var(--color-border-hairline)] text-[12.5px] text-[var(--color-text-primary)] placeholder:text-[var(--color-text-muted)] outline-none focus:border-white/25"
+                      className="w-full h-[30px] pl-8 pr-2.5 rounded-md bg-[var(--fill)] border border-[var(--color-border-hairline)] text-[12.5px] text-[var(--color-text-primary)] placeholder:text-[var(--color-text-muted)] outline-none focus:border-[var(--color-border-strong)]"
                     />
                   </div>
                 )}
@@ -555,9 +623,9 @@ export const LeftSidebar: React.FC = () => {
                     <button
                       key={st.id}
                       onClick={() => setStatusFilter(st.id)}
-                      className={`px-2 py-0.5 rounded text-[11px] cursor-pointer transition-colors ${
+                      className={`px-2 py-0.5 rounded-sm text-[11px] cursor-pointer transition-colors ${
                         statusFilter === st.id
-                          ? "bg-[#2a2a30] text-[var(--color-text-primary)] font-medium"
+                          ? "key key-sm bg-[var(--fill-strong)] text-[var(--color-text-primary)] font-medium"
                           : "text-[var(--color-text-muted)] hover:text-[var(--color-text-secondary)]"
                       }`}
                     >
@@ -573,10 +641,10 @@ export const LeftSidebar: React.FC = () => {
                       <button
                         key={t}
                         onClick={() => setTagFilter((prev) => (prev === t ? null : t))}
-                        className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10.5px] border cursor-pointer transition-colors ${
+                        className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-sm text-[10.5px] border cursor-pointer transition-colors ${
                           tagFilter === t
-                            ? "bg-[var(--color-rh)]/18 border-[var(--color-rh)]/50 text-[var(--color-rh)]"
-                            : "bg-[var(--color-bg-canvas)] border-[var(--color-border-hairline)] text-[var(--color-text-muted)] hover:text-[var(--color-text-secondary)]"
+                            ? "bg-[var(--color-rh)]/18 border-[var(--color-rh)]/50 text-[var(--color-rh-bright)]"
+                            : "key key-sm bg-[var(--fill)] border-[var(--color-border-hairline)] text-[var(--color-text-muted)] hover:text-[var(--color-text-secondary)]"
                         }`}
                       >
                         #{t}
@@ -602,13 +670,10 @@ export const LeftSidebar: React.FC = () => {
                       onClick={() => void selectSong(s.id)}
                       className={`group relative flex flex-col pl-3.5 pr-2.5 py-2.5 rounded-md transition-colors cursor-pointer ${
                         active
-                          ? "bg-[var(--color-bg-elevated)]"
-                          : "bg-transparent hover:bg-[var(--color-bg-elevated)]/55"
+                          ? "bg-[var(--fill-hover)]"
+                          : "bg-transparent hover:bg-[var(--fill)]"
                       }`}
                     >
-                      {active && (
-                        <span className="absolute left-0 top-2 bottom-2 w-[3px] rounded-r bg-[var(--color-lh)]" />
-                      )}
                       <div className="flex items-center justify-between gap-1.5">
                         <span
                           className={`truncate text-[14.5px] ${
@@ -623,9 +688,9 @@ export const LeftSidebar: React.FC = () => {
                               e.stopPropagation();
                               void toggleFavoriteSong(s.id);
                             }}
-                            className={`p-0.5 rounded cursor-pointer ${
+                            className={`p-0.5 rounded-sm cursor-pointer ${
                               s.favorite
-                                ? "text-[#d8964e]"
+                                ? "text-[var(--color-lh-bright)]"
                                 : "text-[var(--color-text-muted)] opacity-0 group-hover:opacity-100"
                             }`}
                             title="Star piece"
@@ -637,7 +702,7 @@ export const LeftSidebar: React.FC = () => {
                               e.stopPropagation();
                               void deleteSongById(s.id);
                             }}
-                            className="p-0.5 rounded text-[var(--color-text-muted)] hover:text-[#df5757] opacity-0 group-hover:opacity-100 cursor-pointer"
+                            className="p-0.5 rounded-sm text-[var(--color-text-muted)] hover:text-[var(--tone-bad)] opacity-0 group-hover:opacity-100 cursor-pointer"
                             title="Delete piece"
                           >
                             <Trash2 className="w-3.5 h-3.5" />
@@ -662,7 +727,7 @@ export const LeftSidebar: React.FC = () => {
                                 e.stopPropagation();
                                 cycleSongStatus(s.id, s.status);
                               }}
-                              className={`px-1.5 py-[1px] rounded border text-[10px] font-medium shrink-0 cursor-pointer transition-opacity ${meta.cls}`}
+                              className={`px-1.5 py-[1px] rounded-sm border text-[10px] font-medium shrink-0 cursor-pointer transition-opacity ${meta.cls}`}
                               title="Click to cycle status (Learning -> Polishing -> Repertoire)"
                             >
                               {meta.label}
@@ -680,14 +745,14 @@ export const LeftSidebar: React.FC = () => {
                           {(s.tags ?? []).map((t) => (
                             <span
                               key={t}
-                              className="inline-flex items-center gap-1 px-1.5 py-[1px] rounded bg-white/5 border border-white/8 text-[10px] text-[var(--color-text-secondary)]"
+                              className="inline-flex items-center gap-1 px-1.5 py-[1px] rounded-sm bg-[var(--fill)] border border-[var(--color-border-hairline)] text-[10px] text-[var(--color-text-secondary)]"
                             >
                               #{t}
                               {active && (
                                 <button
                                   type="button"
                                   onClick={() => handleRemoveTag(s.id, s.tags ?? [], t)}
-                                  className="text-[var(--color-text-muted)] hover:text-white cursor-pointer"
+                                  className="text-[var(--color-text-muted)] hover:text-[var(--color-text-primary)] cursor-pointer"
                                   title="Remove tag"
                                 >
                                   <X className="w-2.5 h-2.5" />
@@ -702,7 +767,7 @@ export const LeftSidebar: React.FC = () => {
                                 value={newTagInput}
                                 onChange={(e) => setNewTagInput(e.target.value)}
                                 placeholder="+ tag"
-                                className="w-[62px] focus:w-[88px] transition-all bg-transparent border-b border-transparent focus:border-white/25 text-[10.5px] text-[var(--color-text-secondary)] placeholder:text-[var(--color-text-muted)]/70 outline-none px-1"
+                                className="w-[62px] focus:w-[88px] transition-all bg-transparent border-b border-transparent focus:border-[var(--color-border-strong)] text-[10.5px] text-[var(--color-text-secondary)] placeholder:text-[var(--color-text-muted)]/70 outline-none px-1"
                               />
                             </form>
                           )}
@@ -727,19 +792,19 @@ export const LeftSidebar: React.FC = () => {
             </div>
 
             {/* Clean Standard | Polyrhythm Mode Switch */}
-            <div className="surface-recessed grid grid-cols-2 p-[3px] rounded-md">
+            <div className="surface-recessed grid grid-cols-2 p-[3px] rounded-full">
               <button
                 onClick={() => setMetroMode("standard")}
-                className={`py-1.5 rounded-[4px] text-[13px] font-medium cursor-pointer transition-colors ${
-                  metroMode === "standard" ? "bg-[#2a2a30] text-[var(--color-text-primary)]" : "text-[var(--color-text-muted)]"
+                className={`py-1.5 rounded-full text-[13px] font-medium cursor-pointer transition-colors ${
+                  metroMode === "standard" ? "key key-sm bg-[var(--fill-strong)] text-[var(--color-text-primary)]" : "text-[var(--color-text-muted)]"
                 }`}
               >
                 Standard
               </button>
               <button
                 onClick={() => setMetroMode("poly")}
-                className={`py-1.5 rounded-[4px] text-[13px] font-medium cursor-pointer transition-colors ${
-                  metroMode === "poly" ? "bg-[#2a2a30] text-[var(--color-text-primary)]" : "text-[var(--color-text-muted)]"
+                className={`py-1.5 rounded-full text-[13px] font-medium cursor-pointer transition-colors ${
+                  metroMode === "poly" ? "key key-sm bg-[var(--fill-strong)] text-[var(--color-text-primary)]" : "text-[var(--color-text-muted)]"
                 }`}
               >
                 Polyrhythm
@@ -754,9 +819,9 @@ export const LeftSidebar: React.FC = () => {
                     className={`w-3 h-3 rounded-full transition-transform duration-75 ${
                       activeBeat === i
                         ? i === 0
-                          ? "bg-[#d8964e] scale-125"
-                          : "bg-[#eceae4] scale-110"
-                        : "bg-white/12"
+                          ? "bg-[var(--color-lh)] scale-125"
+                          : "bg-[var(--color-text-primary)] scale-110"
+                        : "bg-[var(--fill-hover)]"
                     }`}
                   />
                 ))}
@@ -764,26 +829,26 @@ export const LeftSidebar: React.FC = () => {
             ) : (
               <div className="surface-recessed flex flex-col gap-3 p-3 rounded-md">
                 <div className="flex items-center justify-between gap-2">
-                  <span className="mono-num text-[11.5px] text-[var(--color-rh)] w-7">RH {polyA}</span>
+                  <span className="mono-num text-[11.5px] text-[var(--color-rh-bright)] w-7">RH {polyA}</span>
                   <div className="flex-1 flex items-center justify-around">
                     {Array.from({ length: polyA }).map((_, i) => (
                       <span
                         key={i}
                         className={`w-2.5 h-2.5 rounded-full transition-transform duration-75 ${
-                          polyPulseA === i ? "bg-[var(--color-rh-bright)] scale-130" : "bg-white/12"
+                          polyPulseA === i ? "bg-[var(--color-rh-bright)] scale-130" : "bg-[var(--fill-hover)]"
                         }`}
                       />
                     ))}
                   </div>
                 </div>
                 <div className="flex items-center justify-between gap-2">
-                  <span className="mono-num text-[11.5px] text-[var(--color-lh)] w-7">LH {polyB}</span>
+                  <span className="mono-num text-[11.5px] text-[var(--color-lh-bright)] w-7">LH {polyB}</span>
                   <div className="flex-1 flex items-center justify-around">
                     {Array.from({ length: polyB }).map((_, i) => (
                       <span
                         key={i}
                         className={`w-2.5 h-2.5 rounded-full transition-transform duration-75 ${
-                          polyPulseB === i ? "bg-[var(--color-lh-bright)] scale-130" : "bg-white/12"
+                          polyPulseB === i ? "bg-[var(--color-lh-bright)] scale-130" : "bg-[var(--fill-hover)]"
                         }`}
                       />
                     ))}
@@ -798,14 +863,14 @@ export const LeftSidebar: React.FC = () => {
               <button
                 onClick={() => setMetroRunning((v) => !v)}
                 className={`h-[36px] rounded-md font-medium text-[13.5px] cursor-pointer transition-colors ${
-                  metroRunning ? "bg-[#d8964e] text-[#141416]" : "bg-[#eceae4] text-[#141416] hover:bg-white"
+                  metroRunning ? "bg-[var(--color-lh)] text-[#141416]" : "key key-ivory bg-[var(--accent)] text-[var(--accent-ink)] hover:bg-[var(--accent-hover)]"
                 }`}
               >
                 {metroRunning ? "Stop" : "Start"}
               </button>
               <button
                 onClick={handleTapTempo}
-                className="surface-raised h-[36px] rounded-md hover:bg-[var(--color-bg-hover)] text-[13.5px] text-[var(--color-text-primary)] cursor-pointer"
+                className="key surface-raised h-[36px] rounded-md hover:bg-[var(--fill-hover)] text-[13.5px] text-[var(--color-text-primary)] cursor-pointer"
               >
                 Tap Tempo
               </button>
@@ -820,8 +885,8 @@ export const LeftSidebar: React.FC = () => {
                       <button
                         key={b}
                         onClick={() => setMetroBeats(b)}
-                        className={`w-7 h-7 rounded mono-num text-[13px] cursor-pointer ${
-                          metroBeats === b ? "bg-[#eceae4] text-[#141416] font-semibold" : "bg-[var(--color-bg-elevated)] text-[var(--color-text-secondary)]"
+                        className={`w-7 h-7 rounded-sm mono-num text-[13px] cursor-pointer ${
+                          metroBeats === b ? "key key-ivory key-sm bg-[var(--accent)] text-[var(--accent-ink)] font-semibold" : "key key-sm bg-[var(--fill)] text-[var(--color-text-secondary)]"
                         }`}
                       >
                         {b}
@@ -842,8 +907,8 @@ export const LeftSidebar: React.FC = () => {
                       <button
                         key={s.v}
                         onClick={() => setMetroSubdiv(s.v)}
-                        className={`px-2 h-7 rounded mono-num text-[12.5px] cursor-pointer ${
-                          metroSubdiv === s.v ? "bg-[#eceae4] text-[#141416] font-semibold" : "bg-[var(--color-bg-elevated)] text-[var(--color-text-secondary)]"
+                        className={`px-2 h-7 rounded-sm mono-num text-[12.5px] cursor-pointer ${
+                          metroSubdiv === s.v ? "key key-ivory key-sm bg-[var(--accent)] text-[var(--accent-ink)] font-semibold" : "key key-sm bg-[var(--fill)] text-[var(--color-text-secondary)]"
                         }`}
                       >
                         {s.l}
@@ -879,8 +944,8 @@ export const LeftSidebar: React.FC = () => {
                           setPolyA(p.a);
                           setPolyB(p.b);
                         }}
-                        className={`h-8 rounded mono-num text-[12.5px] cursor-pointer transition-colors ${
-                          active ? "bg-[#eceae4] text-[#141416] font-semibold" : "bg-[var(--color-bg-elevated)] text-[var(--color-text-secondary)] hover:text-white"
+                        className={`h-8 rounded-sm mono-num text-[12.5px] cursor-pointer transition-colors ${
+                          active ? "key key-ivory bg-[var(--accent)] text-[var(--accent-ink)] font-semibold" : "key bg-[var(--fill)] text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)]"
                         }`}
                       >
                         {p.label}
@@ -924,7 +989,7 @@ export const LeftSidebar: React.FC = () => {
           <div className="flex flex-col flex-1 min-h-0 overflow-hidden">
             {/* Clean 3-pill sub-navigation */}
             <div className="p-3 pb-0 shrink-0">
-              <div className="surface-recessed grid grid-cols-3 p-[3px] rounded-md">
+              <div className="surface-recessed grid grid-cols-3 p-[3px] rounded-full">
                 {(
                   [
                     { id: "harmony", label: "Harmony" },
@@ -935,9 +1000,9 @@ export const LeftSidebar: React.FC = () => {
                   <button
                     key={sub.id}
                     onClick={() => setTheorySubTab(sub.id)}
-                    className={`py-1.5 rounded-[4px] text-[12.5px] font-medium cursor-pointer transition-colors ${
+                    className={`py-1.5 rounded-full text-[12.5px] font-medium cursor-pointer transition-colors ${
                       theorySubTab === sub.id
-                        ? "bg-[#2a2a30] text-[var(--color-text-primary)]"
+                        ? "key key-sm bg-[var(--fill-strong)] text-[var(--color-text-primary)]"
                         : "text-[var(--color-text-muted)] hover:text-[var(--color-text-secondary)]"
                     }`}
                   >
@@ -976,10 +1041,10 @@ export const LeftSidebar: React.FC = () => {
                             setVoicingRootPc(pc);
                             if (activeVoicingId) auditionPitches(buildVoicingPitches(pc, activeVoicingId));
                           }}
-                          className={`h-6.5 rounded mono-num text-[12px] cursor-pointer transition-colors ${
+                          className={`h-6.5 rounded-sm mono-num text-[12px] cursor-pointer transition-colors ${
                             voicingRootPc === pc
-                              ? "bg-[#eceae4] text-[#141416] font-semibold"
-                              : "bg-[var(--color-bg-elevated)] text-[var(--color-text-secondary)] hover:text-white"
+                              ? "key key-ivory key-sm bg-[var(--accent)] text-[var(--accent-ink)] font-semibold"
+                              : "key key-sm bg-[var(--fill)] text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)]"
                           }`}
                         >
                           {name}
@@ -996,8 +1061,8 @@ export const LeftSidebar: React.FC = () => {
                           }}
                           className={`flex flex-col items-start px-2.5 py-1.5 rounded-md border text-left cursor-pointer transition-colors ${
                             activeVoicingId === v.id
-                              ? "bg-[#2a2a30] border-white/25 text-[var(--color-text-primary)]"
-                              : "bg-[var(--color-bg-canvas)] border-[var(--color-border-hairline)] text-[var(--color-text-secondary)] hover:border-white/20"
+                              ? "bg-[var(--fill-strong)] border-[var(--color-border-strong)] text-[var(--color-text-primary)]"
+                              : "bg-[var(--fill)] border-[var(--color-border-hairline)] text-[var(--color-text-secondary)] hover:border-[var(--color-border-strong)]"
                           }`}
                           title={`Click to hear & highlight on 88 keys (${v.formula})`}
                         >
@@ -1018,10 +1083,10 @@ export const LeftSidebar: React.FC = () => {
                         <button
                           key={name}
                           onClick={() => setScaleOverlay(pc, scaleName === "None" ? "Major" : scaleName)}
-                          className={`h-6.5 rounded mono-num text-[12px] cursor-pointer transition-colors ${
+                          className={`h-6.5 rounded-sm mono-num text-[12px] cursor-pointer transition-colors ${
                             scaleRootPc === pc && scaleName !== "None"
-                              ? "bg-[#eceae4] text-[#141416] font-semibold"
-                              : "bg-[var(--color-bg-elevated)] text-[var(--color-text-secondary)] hover:text-white"
+                              ? "key key-ivory key-sm bg-[var(--accent)] text-[var(--accent-ink)] font-semibold"
+                              : "key key-sm bg-[var(--fill)] text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)]"
                           }`}
                         >
                           {name}
@@ -1116,9 +1181,9 @@ export const LeftSidebar: React.FC = () => {
                         <button
                           key={ch.roman}
                           onClick={() => auditionPitches(ch.pitches, 20)}
-                          className="surface-raised flex items-center justify-between px-2.5 py-2 rounded-md hover:bg-[var(--color-bg-hover)] cursor-pointer transition-colors"
+                          className="key key-sm surface-raised flex items-center justify-between px-2.5 py-2 rounded-md hover:bg-[var(--fill-hover)] cursor-pointer transition-colors"
                         >
-                          <span className="mono-num text-[11.5px] text-[#d8964e] font-semibold">{ch.roman}</span>
+                          <span className="mono-num text-[11.5px] text-[var(--color-lh-bright)] font-semibold">{ch.roman}</span>
                           <span className="mono-num text-[12.5px] text-[var(--color-text-primary)]">{ch.symbol}</span>
                         </button>
                       ))}
@@ -1132,9 +1197,9 @@ export const LeftSidebar: React.FC = () => {
                   {/* Sight-Reading Studio Launcher */}
                   <button
                     onClick={() => setTrainerModal("sight_reading")}
-                    className="surface-raised w-full flex items-start gap-3 p-3 rounded-lg hover:bg-[var(--color-bg-hover)] text-left cursor-pointer transition-colors"
+                    className="surface-raised w-full flex items-start gap-3 p-3 rounded-lg hover:bg-[var(--fill-hover)] text-left cursor-pointer transition-colors"
                   >
-                    <Eye className="w-4.5 h-4.5 text-[var(--color-rh)] shrink-0 mt-0.5" />
+                    <Eye className="w-4.5 h-4.5 text-[var(--color-rh-bright)] shrink-0 mt-0.5" />
                     <div className="min-w-0">
                       <div className="text-[13.5px] font-medium text-[var(--color-text-primary)]">Sight-Reading Studio</div>
                       <p className="text-[12px] text-[var(--color-text-muted)] mt-0.5 leading-snug">
@@ -1146,9 +1211,9 @@ export const LeftSidebar: React.FC = () => {
                   {/* Ear Trainer Launcher */}
                   <button
                     onClick={() => setTrainerModal("ear_trainer")}
-                    className="surface-raised w-full flex items-start gap-3 p-3 rounded-lg hover:bg-[var(--color-bg-hover)] text-left cursor-pointer transition-colors"
+                    className="surface-raised w-full flex items-start gap-3 p-3 rounded-lg hover:bg-[var(--fill-hover)] text-left cursor-pointer transition-colors"
                   >
-                    <Ear className="w-4.5 h-4.5 text-[var(--color-lh)] shrink-0 mt-0.5" />
+                    <Ear className="w-4.5 h-4.5 text-[var(--color-lh-bright)] shrink-0 mt-0.5" />
                     <div className="min-w-0">
                       <div className="text-[13.5px] font-medium text-[var(--color-text-primary)]">Ear Trainer</div>
                       <p className="text-[12px] text-[var(--color-text-muted)] mt-0.5 leading-snug">
@@ -1167,10 +1232,10 @@ export const LeftSidebar: React.FC = () => {
                         <button
                           key={name}
                           onClick={() => setDrillRootPc(pc)}
-                          className={`h-6.5 rounded mono-num text-[12px] cursor-pointer transition-colors ${
+                          className={`h-6.5 rounded-sm mono-num text-[12px] cursor-pointer transition-colors ${
                             drillRootPc === pc
-                              ? "bg-[#eceae4] text-[#141416] font-semibold"
-                              : "bg-[var(--color-bg-elevated)] text-[var(--color-text-secondary)] hover:text-white"
+                              ? "key key-ivory key-sm bg-[var(--accent)] text-[var(--accent-ink)] font-semibold"
+                              : "key key-sm bg-[var(--fill)] text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)]"
                           }`}
                         >
                           {name}
@@ -1190,7 +1255,7 @@ export const LeftSidebar: React.FC = () => {
                         const ex = generateScaleOrArpeggioDrill(drillRootPc, drillType, 84);
                         loadGeneratedExercise(ex);
                       }}
-                      className="w-full inline-flex items-center justify-center gap-1.5 h-[36px] rounded-md bg-[#eceae4] hover:bg-white text-[#141416] text-[13px] font-semibold cursor-pointer transition-colors"
+                      className="w-full inline-flex items-center justify-center gap-1.5 h-[36px] rounded-md key key-ivory bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--accent-ink)] text-[13px] font-semibold cursor-pointer transition-colors"
                     >
                       <Sparkles className="w-3.5 h-3.5" />
                       Load Fingered Drill
@@ -1210,7 +1275,7 @@ export const LeftSidebar: React.FC = () => {
             <div className="grid grid-cols-2 gap-2.5">
               <div className="surface-recessed rounded-md p-3">
                 <div className="text-[12px] text-[var(--color-text-muted)]">Streak</div>
-                <div className="flex items-center gap-1.5 mt-1 mono-num text-[19px] font-semibold text-[#d8964e]">
+                <div className="flex items-center gap-1.5 mt-1 mono-num text-[19px] font-semibold text-[var(--color-lh-bright)]">
                   <Flame className="w-4 h-4" />
                   {practiceStats?.streak_days ?? 0}d
                 </div>
@@ -1226,7 +1291,7 @@ export const LeftSidebar: React.FC = () => {
             <div className="surface-recessed p-3 rounded-md space-y-2.5">
               <div className="flex items-center justify-between text-[13px]">
                 <span className="text-[var(--color-text-secondary)]">Play-Along</span>
-                <span className="mono-num text-[#48b884] font-medium">
+                <span className="mono-num text-[var(--tone-good)] font-medium">
                   {playAlong.hits + playAlong.misses > 0 ? `${playAlong.accuracyPct.toFixed(1)}%` : "Ready"}
                 </span>
               </div>
@@ -1236,7 +1301,7 @@ export const LeftSidebar: React.FC = () => {
                   <div className="text-[11.5px] text-[var(--color-text-muted)]">Hits</div>
                 </div>
                 <div>
-                  <div className="text-[#d8964e] font-medium">{playAlong.bestStreak}</div>
+                  <div className="text-[var(--color-lh-bright)] font-medium">{playAlong.bestStreak}</div>
                   <div className="text-[11.5px] text-[var(--color-text-muted)]">Streak</div>
                 </div>
                 <div>
@@ -1252,7 +1317,7 @@ export const LeftSidebar: React.FC = () => {
                 <span className="text-[12.5px] font-medium text-[var(--color-text-primary)]">
                   Spaced Repetition (FSRS)
                 </span>
-                <span className="mono-num text-[11px] px-1.5 py-0.5 rounded bg-[var(--color-lh)]/15 text-[var(--color-lh)]">
+                <span className="mono-num text-[11px] px-1.5 py-0.5 rounded-sm bg-[var(--color-lh)]/15 text-[var(--color-lh-bright)]">
                   {fsrsQueue?.due_count ?? 0} due
                 </span>
               </div>
@@ -1273,7 +1338,7 @@ export const LeftSidebar: React.FC = () => {
                       end_sec: loopEnabled ? loopEnd : currentSong.duration_sec,
                     })
                   }
-                  className="surface-raised w-full h-[28px] rounded text-[11.5px] font-medium text-[var(--color-text-primary)] hover:bg-[var(--color-bg-hover)] cursor-pointer"
+                  className="key key-sm surface-raised w-full h-[28px] rounded-sm text-[11.5px] font-medium text-[var(--color-text-primary)] hover:bg-[var(--fill-hover)] cursor-pointer"
                 >
                   + Track {loopEnabled ? "Active A–B Loop" : "Current Piece"}
                 </button>
@@ -1284,7 +1349,7 @@ export const LeftSidebar: React.FC = () => {
                   {fsrsQueue.cards.slice(0, 8).map((card) => (
                     <div
                       key={card.id}
-                      className="rounded bg-[var(--color-bg-canvas)] border border-[var(--color-border-hairline)] p-2 space-y-1.5"
+                      className="rounded-sm bg-[var(--fill)] border border-[var(--color-border-hairline)] p-2 space-y-1.5"
                     >
                       <div className="flex items-center justify-between gap-1.5">
                         <button
@@ -1301,7 +1366,7 @@ export const LeftSidebar: React.FC = () => {
                           className="text-left min-w-0 flex-1 cursor-pointer group"
                           title="Open in Practice Stage"
                         >
-                          <div className="truncate text-[12px] font-medium text-[var(--color-text-primary)] group-hover:text-white">
+                          <div className="truncate text-[12px] font-medium text-[var(--color-text-primary)] group-hover:text-[var(--color-text-primary)]">
                             {card.song_title}
                           </div>
                           <div className="truncate text-[10.5px] text-[var(--color-text-muted)]">
@@ -1310,7 +1375,7 @@ export const LeftSidebar: React.FC = () => {
                         </button>
                         <span
                           className={`mono-num text-[10.5px] shrink-0 ${
-                            card.is_due ? "text-[var(--color-lh)] font-semibold" : "text-[var(--color-text-muted)]"
+                            card.is_due ? "text-[var(--color-lh-bright)] font-semibold" : "text-[var(--color-text-muted)]"
                           }`}
                         >
                           {card.is_due
@@ -1322,7 +1387,7 @@ export const LeftSidebar: React.FC = () => {
                         <button
                           type="button"
                           onClick={() => void deleteFsrsCard(card.id)}
-                          className="text-[var(--color-text-muted)] hover:text-[#df5757] cursor-pointer"
+                          className="text-[var(--color-text-muted)] hover:text-[var(--tone-bad)] cursor-pointer"
                           title="Remove from FSRS schedule"
                         >
                           <Trash2 className="w-3 h-3" />
@@ -1351,7 +1416,7 @@ export const LeftSidebar: React.FC = () => {
                                 end_sec: card.end_sec,
                               })
                             }
-                            className="py-0.5 rounded bg-white/5 hover:bg-white/12 text-[10px] text-[var(--color-text-secondary)] hover:text-white cursor-pointer"
+                            className="py-0.5 rounded-sm bg-[var(--fill)] hover:bg-[var(--fill-hover)] text-[10px] text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)] cursor-pointer"
                           >
                             {b.l}
                           </button>
@@ -1396,11 +1461,11 @@ export const LeftSidebar: React.FC = () => {
                           });
                         }
                       }}
-                      className="w-full text-left px-2.5 py-1.5 rounded bg-[var(--color-bg-canvas)] hover:bg-[var(--color-bg-hover)] border border-[var(--color-border-hairline)] cursor-pointer transition-colors"
+                      className="w-full text-left px-2.5 py-1.5 rounded-sm bg-[var(--fill)] hover:bg-[var(--fill-hover)] border border-[var(--color-border-hairline)] cursor-pointer transition-colors"
                     >
                       <div className="flex items-center justify-between gap-2 text-[12px]">
                         <span className="truncate font-medium text-[var(--color-text-primary)]">{step.title}</span>
-                        <span className="mono-num text-[11px] text-[var(--color-lh)] shrink-0">{step.minutes}m</span>
+                        <span className="mono-num text-[11px] text-[var(--color-lh-bright)] shrink-0">{step.minutes}m</span>
                       </div>
                       <div className="truncate text-[10.5px] text-[var(--color-text-muted)]">{step.subtitle}</div>
                     </button>
@@ -1414,13 +1479,13 @@ export const LeftSidebar: React.FC = () => {
               <div className="surface-recessed p-3 rounded-md space-y-2.5">
                 <div className="flex items-center justify-between">
                   <span className="inline-flex items-center gap-1.5 text-[12.5px] font-medium text-[var(--color-text-primary)]">
-                    <GitCompare className="w-3.5 h-3.5 text-[var(--color-rh)]" />
+                    <GitCompare className="w-3.5 h-3.5 text-[var(--color-rh-bright)]" />
                     Take vs. Reference (DTW)
                   </span>
                   {takeCompareResult && (
                     <button
                       onClick={clearTakeCompare}
-                      className="text-[11px] text-[var(--color-text-muted)] hover:text-white cursor-pointer"
+                      className="text-[11px] text-[var(--color-text-muted)] hover:text-[var(--color-text-primary)] cursor-pointer"
                     >
                       Clear
                     </button>
@@ -1443,7 +1508,7 @@ export const LeftSidebar: React.FC = () => {
                       type="button"
                       disabled={comparingTake || !effectiveCompareId}
                       onClick={() => void handleRunCompare()}
-                      className="surface-raised w-full inline-flex items-center justify-center gap-1.5 h-[32px] rounded-md text-[12.5px] font-medium text-[var(--color-text-primary)] hover:bg-[var(--color-bg-hover)] disabled:opacity-45 cursor-pointer"
+                      className="key surface-raised w-full inline-flex items-center justify-center gap-1.5 h-[32px] rounded-md text-[12.5px] font-medium text-[var(--color-text-primary)] hover:bg-[var(--fill-hover)] disabled:opacity-45 cursor-pointer"
                     >
                       {comparingTake && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
                       {comparingTake
@@ -1452,7 +1517,7 @@ export const LeftSidebar: React.FC = () => {
                         ? "Compare with A–B Loop"
                         : "Compare with Reference"}
                     </button>
-                    {compareError && <p className="text-[11.5px] text-[var(--color-midi-miss)]">{compareError}</p>}
+                    {compareError && <p className="text-[11.5px] text-[var(--tone-bad)]">{compareError}</p>}
 
                     {takeCompareResult && (
                       <div className="space-y-2 pt-1 border-t border-[var(--color-border-hairline)]">
@@ -1460,20 +1525,20 @@ export const LeftSidebar: React.FC = () => {
                           {takeCompareResult.summary}
                         </div>
                         <div className="grid grid-cols-3 gap-1.5 text-center mono-num text-[12px]">
-                          <div className="rounded bg-[var(--color-bg-canvas)] py-1.5">
-                            <div className="text-[var(--color-midi-hit)] font-medium">
+                          <div className="rounded-sm bg-[var(--fill)] py-1.5">
+                            <div className="text-[var(--tone-good)] font-medium">
                               {takeCompareResult.matched_count}
                             </div>
                             <div className="text-[10.5px] text-[var(--color-text-muted)]">Hit</div>
                           </div>
-                          <div className="rounded bg-[var(--color-bg-canvas)] py-1.5">
-                            <div className="text-[var(--color-midi-miss)] font-medium">
+                          <div className="rounded-sm bg-[var(--fill)] py-1.5">
+                            <div className="text-[var(--tone-bad)] font-medium">
                               {takeCompareResult.missed_count}
                             </div>
                             <div className="text-[10.5px] text-[var(--color-text-muted)]">Missed</div>
                           </div>
-                          <div className="rounded bg-[var(--color-bg-canvas)] py-1.5">
-                            <div className="text-[var(--color-lh)] font-medium">
+                          <div className="rounded-sm bg-[var(--fill)] py-1.5">
+                            <div className="text-[var(--color-lh-bright)] font-medium">
                               {Math.round(takeCompareResult.tempo_ratio * 100)}%
                             </div>
                             <div className="text-[10.5px] text-[var(--color-text-muted)]">Pace</div>
@@ -1481,15 +1546,15 @@ export const LeftSidebar: React.FC = () => {
                         </div>
 
                         {takeCompareResult.expressive && (
-                          <div className="space-y-1 text-[11px] text-[var(--color-text-secondary)] bg-[var(--color-bg-canvas)] rounded p-2">
+                          <div className="space-y-1 text-[11px] text-[var(--color-text-secondary)] bg-[var(--fill)] rounded-sm p-2">
                             <div>{takeCompareResult.expressive.balance_note}</div>
                             {takeCompareResult.expressive.dynamic_match_pct !== null && (
-                              <div className="mono-num text-[var(--color-rh)]">
+                              <div className="mono-num text-[var(--color-rh-bright)]">
                                 Dynamics phrasing: {takeCompareResult.expressive.dynamic_match_pct.toFixed(0)}%
                               </div>
                             )}
                             {takeCompareResult.expressive.pedal_insights?.[0] && (
-                              <div className="text-[var(--color-lh)]">
+                              <div className="text-[var(--color-lh-bright)]">
                                 {takeCompareResult.expressive.pedal_insights[0]}
                               </div>
                             )}
@@ -1501,10 +1566,10 @@ export const LeftSidebar: React.FC = () => {
                             {takeCompareResult.per_bar.slice(0, 24).map((b) => {
                               const barColor =
                                 b.accuracy_pct >= 85
-                                  ? "text-[var(--color-midi-hit)]"
+                                  ? "text-[var(--tone-good)]"
                                   : b.accuracy_pct >= 60
-                                  ? "text-[var(--color-lh)]"
-                                  : "text-[var(--color-midi-miss)]";
+                                  ? "text-[var(--color-lh-bright)]"
+                                  : "text-[var(--tone-bad)]";
                               return (
                                 <button
                                   key={b.measure}
@@ -1513,7 +1578,7 @@ export const LeftSidebar: React.FC = () => {
                                     const m = currentSong.measures.find((x) => x.number === b.measure);
                                     if (m) seek(m.start_sec);
                                   }}
-                                  className="w-full flex items-center justify-between px-2 py-1 rounded bg-[var(--color-bg-canvas)] hover:bg-[var(--color-bg-hover)] mono-num text-[11.5px] cursor-pointer"
+                                  className="w-full flex items-center justify-between px-2 py-1 rounded-sm key key-sm bg-[var(--fill)] hover:bg-[var(--fill-hover)] mono-num text-[11.5px] cursor-pointer"
                                   title="Click to jump to this bar"
                                 >
                                   <span className="text-[var(--color-text-secondary)]">Bar {b.measure}</span>
@@ -1541,14 +1606,14 @@ export const LeftSidebar: React.FC = () => {
                 </p>
               ) : (
                 practiceStats.recent.map((sess) => (
-                  <div key={sess.id} className="px-3 py-2 rounded-md bg-[var(--color-bg-canvas)] border border-[var(--color-border-hairline)]">
+                  <div key={sess.id} className="px-3 py-2 rounded-md bg-[var(--fill)] border border-[var(--color-border-hairline)]">
                     <div className="truncate text-[13.5px] text-[var(--color-text-primary)]">{sess.song_title}</div>
                     <div className="flex items-center justify-between mt-0.5 mono-num text-[12px] text-[var(--color-text-muted)]">
                       <span>
                         {Math.max(1, Math.round(sess.duration_sec / 60))}m · {sess.speed_pct}%
                       </span>
                       {sess.accuracy_pct !== null && (
-                        <span className="text-[#48b884]">{sess.accuracy_pct.toFixed(0)}%</span>
+                        <span className="text-[var(--tone-good)]">{sess.accuracy_pct.toFixed(0)}%</span>
                       )}
                     </div>
                   </div>
@@ -1558,52 +1623,28 @@ export const LeftSidebar: React.FC = () => {
           </div>
         )}
       </div>
-
-      {/* CALM BOTTOM 4-ICON NAVIGATION DOCK (Library | Metronome | Theory | Journal) */}
-      <nav className="grid grid-cols-4 h-[62px] border-t border-[var(--color-border-hairline)] bg-[var(--color-bg-panel)] shrink-0">
-        {[
-          { id: "library" as const, label: "Library", icon: <Library className="w-[19px] h-[19px]" /> },
-          { id: "metronome" as const, label: "Metro", icon: <Timer className="w-[19px] h-[19px]" /> },
-          { id: "chords" as const, label: "Theory", icon: <Piano className="w-[19px] h-[19px]" /> },
-          { id: "journal" as const, label: "Journal", icon: <Activity className="w-[19px] h-[19px]" /> },
-        ].map((t) => {
-          const active = leftTab === t.id;
-          return (
-            <button
-              key={t.id}
-              onClick={() => setLeftTab(t.id)}
-              className={`flex flex-col items-center justify-center gap-1 transition-colors cursor-pointer ${
-                active ? "text-[var(--color-text-primary)]" : "text-[var(--color-text-muted)] hover:text-[var(--color-text-secondary)]"
-              }`}
-              title={t.label}
-            >
-              {t.icon}
-              <span className="text-[11.5px] font-medium">{t.label}</span>
-            </button>
-          );
-        })}
-      </nav>
+      </Glass>
 
       {/* Paste YouTube / Audio Link Modal (Friendly setup guidance for casual pianists) */}
-      {urlDialogOpen && (
+      {urlDialogOpen && createPortal(
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 backdrop-blur-xs p-4"
           onClick={() => !urlSubmitting && setUrlDialogOpen(false)}
         >
           <div
-            className="w-full max-w-[460px] rounded-xl bg-[var(--color-bg-panel)] border border-[var(--color-border-strong)] shadow-2xl overflow-hidden"
+            className="w-full max-w-[460px] surface-popover overflow-hidden"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-center justify-between px-4 py-3.5 border-b border-[var(--color-border-hairline)]">
               <div className="flex items-center gap-2">
-                <Link2 className="w-4 h-4 text-[var(--color-lh)]" />
+                <Link2 className="w-4 h-4 text-[var(--color-lh-bright)]" />
                 <span className="text-[14.5px] font-medium text-[var(--color-text-primary)]">
                   Import from YouTube or Web Link
                 </span>
               </div>
               <button
                 onClick={() => !urlSubmitting && setUrlDialogOpen(false)}
-                className="p-1 rounded text-[var(--color-text-muted)] hover:text-white cursor-pointer"
+                className="p-1 rounded-sm text-[var(--color-text-muted)] hover:text-[var(--color-text-primary)] cursor-pointer"
                 title="Close"
               >
                 <X className="w-4 h-4" />
@@ -1623,7 +1664,7 @@ export const LeftSidebar: React.FC = () => {
                       type="button"
                       disabled={urlPlugin.install_status === "installing"}
                       onClick={() => void installPlugin("url_import")}
-                      className="surface-raised inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-[12.5px] font-medium text-[var(--color-text-primary)] hover:bg-[var(--color-bg-hover)] disabled:opacity-50 cursor-pointer"
+                      className="key key-sm surface-raised inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-[12.5px] font-medium text-[var(--color-text-primary)] hover:bg-[var(--fill-hover)] disabled:opacity-50 cursor-pointer"
                     >
                       {urlPlugin.install_status === "installing" ? (
                         <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -1636,7 +1677,7 @@ export const LeftSidebar: React.FC = () => {
                       href="https://ffmpeg.org/download.html"
                       target="_blank"
                       rel="noreferrer"
-                      className="inline-flex items-center gap-1 text-[12px] text-[var(--color-rh)] hover:underline"
+                      className="inline-flex items-center gap-1 text-[12px] text-[var(--color-rh-bright)] hover:underline"
                     >
                       ffmpeg.org <ExternalLink className="w-3 h-3" />
                     </a>
@@ -1655,7 +1696,7 @@ export const LeftSidebar: React.FC = () => {
                   value={urlInput}
                   onChange={(e) => setUrlInput(e.target.value)}
                   placeholder="https://www.youtube.com/watch?v=..."
-                  className="w-full h-[38px] px-3 rounded-md bg-[var(--color-bg-canvas)] border border-[var(--color-border-hairline)] focus:border-white/30 text-[13.5px] text-[var(--color-text-primary)] placeholder:text-[var(--color-text-muted)] outline-none"
+                  className="w-full h-[38px] px-3 rounded-md bg-[var(--fill)] border border-[var(--color-border-hairline)] focus:border-[var(--color-border-strong)] text-[13.5px] text-[var(--color-text-primary)] placeholder:text-[var(--color-text-muted)] outline-none"
                 />
               </div>
 
@@ -1668,11 +1709,11 @@ export const LeftSidebar: React.FC = () => {
                   value={urlTitle}
                   onChange={(e) => setUrlTitle(e.target.value)}
                   placeholder="e.g., Chopin Nocturne Op. 9 No. 2"
-                  className="w-full h-[36px] px-3 rounded-md bg-[var(--color-bg-canvas)] border border-[var(--color-border-hairline)] focus:border-white/30 text-[13.5px] text-[var(--color-text-primary)] placeholder:text-[var(--color-text-muted)] outline-none"
+                  className="w-full h-[36px] px-3 rounded-md bg-[var(--fill)] border border-[var(--color-border-hairline)] focus:border-[var(--color-border-strong)] text-[13.5px] text-[var(--color-text-primary)] placeholder:text-[var(--color-text-muted)] outline-none"
                 />
               </div>
 
-              <div className="rounded-lg border border-[var(--color-border-hairline)] bg-[var(--color-bg-canvas)]/70 px-3 py-2.5">
+              <div className="rounded-lg border border-[var(--color-border-hairline)] bg-[var(--fill)] px-3 py-2.5">
                 <StudioSwitch
                   label="Isolate Piano from Full Mix"
                   description="Enable if this video has vocals, drums, or strings alongside the piano"
@@ -1682,7 +1723,7 @@ export const LeftSidebar: React.FC = () => {
               </div>
 
               {urlError && (
-                <p className="text-[12.5px] text-[#f28585] bg-[#df5757]/10 border border-[#df5757]/30 rounded-md px-3 py-2">
+                <p className="text-[12.5px] text-[var(--tone-bad)] bg-[var(--color-record)]/10 border border-[var(--color-record)]/30 rounded-md px-3 py-2">
                   {urlError}
                 </p>
               )}
@@ -1692,14 +1733,14 @@ export const LeftSidebar: React.FC = () => {
                   type="button"
                   disabled={urlSubmitting}
                   onClick={() => setUrlDialogOpen(false)}
-                  className="px-3.5 h-[36px] rounded-md text-[13px] text-[var(--color-text-secondary)] hover:text-white cursor-pointer"
+                  className="px-3.5 h-[36px] rounded-md text-[13px] text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)] cursor-pointer"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
                   disabled={urlSubmitting || !urlInput.trim()}
-                  className="surface-raised inline-flex items-center gap-2 px-4 h-[36px] rounded-md bg-[#2a2a31] hover:bg-[#34343d] text-[13.5px] font-medium text-white disabled:opacity-40 cursor-pointer"
+                  className="key surface-raised inline-flex items-center gap-2 px-4 h-[36px] rounded-md key bg-[var(--fill-strong)] hover:bg-[var(--fill-strong)] text-[13.5px] font-medium text-[var(--color-text-primary)] disabled:opacity-40 cursor-pointer"
                 >
                   {urlSubmitting && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
                   {urlSubmitting ? "Starting..." : "Fetch & Transcribe"}
@@ -1707,29 +1748,30 @@ export const LeftSidebar: React.FC = () => {
               </div>
             </form>
           </div>
-        </div>
+        </div>,
+        document.body
       )}
 
       {/* PDF & Photo Sheet Scanner (OMR) Setup Modal (only shown when add-on isn't installed yet) */}
-      {scanDialogOpen && (
+      {scanDialogOpen && createPortal(
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 backdrop-blur-xs p-4"
           onClick={() => setScanDialogOpen(false)}
         >
           <div
-            className="w-full max-w-[440px] rounded-xl bg-[var(--color-bg-panel)] border border-[var(--color-border-strong)] shadow-2xl overflow-hidden"
+            className="w-full max-w-[440px] surface-popover overflow-hidden"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-center justify-between px-4 py-3.5 border-b border-[var(--color-border-hairline)]">
               <div className="flex items-center gap-2">
-                <ScanLine className="w-4 h-4 text-[var(--color-midi-hit)]" />
+                <ScanLine className="w-4 h-4 text-[var(--tone-good)]" />
                 <span className="text-[14.5px] font-medium text-[var(--color-text-primary)]">
                   Scan Sheet Music (PDF / Photo)
                 </span>
               </div>
               <button
                 onClick={() => setScanDialogOpen(false)}
-                className="p-1 rounded text-[var(--color-text-muted)] hover:text-white cursor-pointer"
+                className="p-1 rounded-sm text-[var(--color-text-muted)] hover:text-[var(--color-text-primary)] cursor-pointer"
                 title="Close"
               >
                 <X className="w-4 h-4" />
@@ -1753,7 +1795,7 @@ export const LeftSidebar: React.FC = () => {
                           type="button"
                           disabled={installing}
                           onClick={() => void installPlugin("omr_scanner")}
-                          className="surface-raised inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-[12.5px] font-medium text-[var(--color-text-primary)] hover:bg-[var(--color-bg-hover)] disabled:opacity-50 cursor-pointer"
+                          className="key key-sm surface-raised inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-[12.5px] font-medium text-[var(--color-text-primary)] hover:bg-[var(--fill-hover)] disabled:opacity-50 cursor-pointer"
                         >
                           {installing ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Download className="w-3.5 h-3.5" />}
                           {installing ? "Installing..." : "Install Scanner Add-On (~220 MB)"}
@@ -1764,7 +1806,7 @@ export const LeftSidebar: React.FC = () => {
                       <button
                         type="button"
                         onClick={() => setScanDialogOpen(false)}
-                        className="px-3.5 h-[36px] rounded-md text-[13px] text-[var(--color-text-secondary)] hover:text-white cursor-pointer"
+                        className="px-3.5 h-[36px] rounded-md text-[13px] text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)] cursor-pointer"
                       >
                         Cancel
                       </button>
@@ -1775,7 +1817,7 @@ export const LeftSidebar: React.FC = () => {
                           setScanDialogOpen(false);
                           scanInputRef.current?.click();
                         }}
-                        className="surface-raised inline-flex items-center gap-2 px-4 h-[36px] rounded-md bg-[#2a2a31] hover:bg-[#34343d] text-[13.5px] font-medium text-white disabled:opacity-40 cursor-pointer"
+                        className="key surface-raised inline-flex items-center gap-2 px-4 h-[36px] rounded-md key bg-[var(--fill-strong)] hover:bg-[var(--fill-strong)] text-[13.5px] font-medium text-[var(--color-text-primary)] disabled:opacity-40 cursor-pointer"
                       >
                         Choose PDF / Photo
                       </button>
@@ -1785,8 +1827,9 @@ export const LeftSidebar: React.FC = () => {
               })()}
             </div>
           </div>
-        </div>
+        </div>,
+        document.body
       )}
-    </aside>
+    </>
   );
 };

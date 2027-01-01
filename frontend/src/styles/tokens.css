@@ -28,7 +28,95 @@
   --color-paper-ivory: #f6f3ec;
 
   --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  /* Rounder controls; panes set their own radius so inner corners stay concentric */
+  --radius-sm: 7px;
+  --radius-md: 10px;
+  --radius-lg: 14px;
+  --radius-xl: 22px;
+
+  /* Softer and bouncier than --ease-spring: overshoots twice before it settles */
+  --ease-key: linear(0, 0.3 6%, 0.86 15%, 1.18 24%, 1.24 30%, 1.13 40%, 0.96 52%, 0.945 59%, 0.99 71%, 1.012 81%, 1);
+  --ease-spring: linear(0, 0.36 9%, 0.84 22%, 1.04 33%, 1.055 41%, 1.01 62%, 0.998 80%, 1);
+}
+
+:root {
+  /* 0 = clear, 1 = fully tinted (set from the More menu) */
+  --glass-tint: 0.5;
+  --glass-rgb: 23 23 27;
+  --glass-blur: calc(12px + var(--glass-tint) * 24px);
+  --glass-alpha: calc(0.36 + var(--glass-tint) * 0.56);
+  --glass-light: 0.4;
+  --rim-hi: rgba(255, 255, 255, 0.5);
+  --rim-lo: rgba(255, 255, 255, 0.07);
+  --rim-edge: rgba(0, 0, 0, 0.42);
+
+  /* Fills for controls that sit on a pane */
+  --fill: rgba(255, 255, 255, 0.065);
+  --fill-hover: rgba(255, 255, 255, 0.11);
+  --fill-strong: rgba(255, 255, 255, 0.17);
+
+  /* Meaning colours for text; light panes swap in darker ones */
+  --color-warn: #e6a94e;
+  --tone-good: #7fdcae;
+  --tone-bad: #f2a2a2;
+  --tone-warn: #e6a94e;
+  --tone-early: #58b9e6;
+  --tone-extra: #c79bf5;
+  --well: rgba(0, 0, 0, 0.27);
+  --surface-solid: #232328;
+
+  /* Appearance: each value is switched by a data attribute on <html> (see appearance.ts) */
+  --stage-bg: #0d0e12;
+  --score-paper: #f6f3ec;
+  --accent: #eceae4;
+  --accent-hover: color-mix(in srgb, var(--accent) 78%, white);
+  --accent-ink: #141416;
+  --accent-lip: color-mix(in srgb, var(--accent) 62%, black);
+  --accent-sheen: rgba(255, 255, 255, 0.34);
+  /* Switches and slider fills */
+  --accent-on: var(--accent);
+  --accent-line: var(--accent);
+}
+
+:root[data-stage="black"] { --stage-bg: #000000; }
+:root[data-stage="navy"] { --stage-bg: #0a1326; }
+:root[data-stage="plum"] { --stage-bg: #190d1e; }
+:root[data-stage="forest"] { --stage-bg: #0a1811; }
+
+:root[data-paper="white"] { --score-paper: #ffffff; }
+:root[data-paper="sepia"] { --score-paper: #f1e4ca; }
+:root[data-paper="grey"] { --score-paper: #dfdedb; }
+:root[data-paper="dark"] { --score-paper: #151518; }
+
+:root[data-accent="blue"] { --accent: #82b4ee; }
+:root[data-accent="amber"] { --accent: #ecb060; }
+:root[data-accent="green"] { --accent: #6fcf9e; }
+:root[data-accent="rose"] { --accent: #ee94ab; }
+:root[data-accent="violet"] { --accent: #b6a0f2; }
+/* Ivory is the neutral choice: it turns to ink on light surfaces, and switches stay green */
+:root[data-accent="ivory"] {
+  --accent-hover: #ffffff;
+  --accent-lip: #a39d8e;
+  --accent-sheen: rgba(255, 255, 255, 0.85);
+  --accent-on: var(--color-midi-hit);
+  --accent-line: var(--color-text-primary);
+}
+:root[data-accent="ivory"] .on-paper,
+:root[data-accent="ivory"][data-theme="light"] {
+  --accent: #2b2a27;
+  --accent-hover: #3b3935;
+  --accent-ink: #f6f3ec;
+  --accent-lip: #050505;
+  --accent-sheen: rgba(255, 255, 255, 0.2);
+}
+:root[data-accent="ivory"][data-theme="light"] :is(.glass, .surface-popover) {
+  --accent-line: var(--color-text-primary);
+}
+/* Coloured fills need more weight against light panes */
+:root[data-theme="light"]:not([data-accent="ivory"]) :is(.glass:not(.glass-clear, .glass-ink), .surface-popover) {
+  --accent-on: color-mix(in srgb, var(--accent) 74%, black);
+  --accent-line: color-mix(in srgb, var(--accent) 74%, black);
 }
 
 * {
@@ -53,27 +141,478 @@ body,
 }
 
 .mono-num {
-  font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
 }
 
-/* Tactile matte studio hardware surfaces */
+/* ------------------------------------------------------------------ */
+/* Liquid Glass                                                        */
+/* ------------------------------------------------------------------ */
+
+.glass,
+.surface-popover {
+  --color-text-secondary: #c2bfb8;
+  --color-text-muted: #9c9992;
+  --color-border-hairline: rgba(255, 255, 255, 0.1);
+  --color-border-strong: rgba(255, 255, 255, 0.18);
+}
+
+.glass {
+  position: relative;
+  isolation: isolate;
+  color: var(--color-text-primary);
+  box-shadow:
+    0 0 0 0.5px var(--rim-edge),
+    0 1px 2px rgba(0, 0, 0, 0.18),
+    0 10px 30px rgba(0, 0, 0, 0.24);
+}
+
+/* The pane itself. Kept off the container so fixed-position children still work. */
+.glass-lens {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  border-radius: inherit;
+  pointer-events: none;
+  background: rgb(var(--glass-rgb) / var(--glass-alpha));
+  backdrop-filter: blur(var(--glass-blur)) brightness(var(--glass-light)) saturate(1.5) var(--lens,);
+}
+
+/* Specular rim: brightest where the light comes from (top left), echoed bottom right */
+.glass::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  padding: 1px;
+  pointer-events: none;
+  background: linear-gradient(
+    150deg,
+    var(--rim-hi),
+    var(--rim-lo) 30%,
+    var(--rim-lo) 68%,
+    color-mix(in srgb, var(--rim-hi) 62%, transparent)
+  );
+  mask:
+    linear-gradient(#000 0 0) content-box exclude,
+    linear-gradient(#000 0 0);
+}
+
+/* Small readouts over moving notes: see-through, the notes bend under them */
+.glass-clear {
+  --glass-blur: calc(2px + var(--glass-tint) * 7px);
+  --glass-alpha: calc(0.16 + var(--glass-tint) * 0.66);
+  --glass-light: 0.8;
+}
+
+/* Over the ivory piano keys: dim the keys, keep their edges and lit colours visible */
+.glass-dock {
+  --glass-blur: calc(3px + var(--glass-tint) * 11px);
+  --glass-alpha: calc(0.34 + var(--glass-tint) * 0.5);
+  --glass-light: 0.52;
+}
+
+/* Glass flips to light with dark ink when it floats over ivory paper */
+.on-paper .glass,
+.on-paper.glass,
+:root[data-theme="light"] :is(.glass:not(.glass-clear, .glass-ink), .surface-popover) {
+  --color-text-primary: #232220;
+  --color-rh-bright: color-mix(in srgb, var(--color-rh-dim) 78%, black);
+  --color-lh-bright: color-mix(in srgb, var(--color-lh-dim) 74%, black);
+  --tone-good: #1b7248;
+  --tone-bad: #b3343c;
+  --tone-warn: #8a5510;
+  --tone-early: #1b6a91;
+  --tone-extra: #7a3fbd;
+  --well: rgba(35, 34, 32, 0.08);
+  --surface-solid: #fbfaf6;
+  --color-text-secondary: #56534c;
+  --color-text-muted: #625e56;
+  --color-border-hairline: rgba(35, 34, 32, 0.12);
+  --color-border-strong: rgba(35, 34, 32, 0.2);
+  --glass-rgb: 255 254 251;
+  --glass-alpha: calc(0.3 + var(--glass-tint) * 0.56);
+  --glass-light: 1.03;
+  --rim-hi: #ffffff;
+  --rim-lo: rgba(255, 255, 255, 0.55);
+  --rim-edge: rgba(70, 60, 40, 0.24);
+  --fill: rgba(35, 34, 32, 0.055);
+  --fill-hover: rgba(35, 34, 32, 0.09);
+  --fill-strong: rgba(35, 34, 32, 0.12);
+  box-shadow:
+    0 0 0 0.5px var(--rim-edge),
+    0 1px 2px rgba(70, 60, 40, 0.1),
+    0 8px 22px rgba(70, 60, 40, 0.14);
+}
+
+/* The title: the same graphite glass as the side panels, with white text, over any paper */
+.glass.glass-ink,
+.on-paper .glass.glass-ink {
+  --color-text-primary: #ffffff;
+  --color-text-secondary: #c2bfb8;
+  --color-text-muted: #9c9992;
+  --color-border-hairline: rgba(255, 255, 255, 0.14);
+  --glass-rgb: 23 23 27;
+  --glass-alpha: calc(0.36 + var(--glass-tint) * 0.56);
+  --glass-light: 0.4;
+  --rim-hi: rgba(255, 255, 255, 0.42);
+  --rim-lo: rgba(255, 255, 255, 0.07);
+  --fill: rgba(255, 255, 255, 0.065);
+  --fill-hover: rgba(255, 255, 255, 0.11);
+  --fill-strong: rgba(255, 255, 255, 0.17);
+}
+.on-paper .glass.glass-ink {
+  --key-sheen: rgba(255, 255, 255, 0.13);
+  --key-shade: rgba(0, 0, 0, 0.14);
+  --key-hi: rgba(255, 255, 255, 0.3);
+  --key-lip: #26262b;
+  --key-drop: rgba(0, 0, 0, 0.42);
+  --key-well: rgba(0, 0, 0, 0.45);
+}
+
+/* Light mode: panes cross paper and the dark stage, so they carry more body than over paper alone */
+:root[data-theme="light"] .glass:not(.glass-clear, .glass-ink) {
+  --glass-alpha: calc(0.78 + var(--glass-tint) * 0.2);
+}
+:root[data-theme="light"] .glass.glass-dock {
+  --glass-alpha: calc(0.5 + var(--glass-tint) * 0.36);
+}
+:root[data-theme="light"] .surface-popover {
+  background-color: rgb(252 251 247 / calc(0.9 + var(--glass-tint) * 0.09));
+  border-color: rgba(70, 60, 40, 0.16);
+  color: var(--color-text-primary);
+  box-shadow:
+    inset 0 1px 0 #ffffff,
+    0 0 0 0.5px rgba(70, 60, 40, 0.12),
+    0 20px 56px rgba(30, 24, 12, 0.34);
+}
+
+/* Controls on a pane use fills, never a second layer of glass */
 .surface-recessed {
-  background-color: #131316;
-  border: 1px solid rgba(255, 255, 255, 0.065);
-  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.45);
+  background-color: var(--fill);
 }
 
 .surface-raised {
-  background-color: var(--color-bg-elevated);
-  border: 1px solid var(--color-border-hairline);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.045);
+  background-color: var(--fill-hover);
 }
 
 .surface-popover {
-  background-color: #1c1c20;
-  border: 1px solid rgba(255, 255, 255, 0.1);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06), 0 16px 40px rgba(0, 0, 0, 0.62);
+  border-radius: 16px;
+  background-color: rgb(28 28 32 / calc(0.6 + var(--glass-tint) * 0.36));
+  backdrop-filter: blur(30px) saturate(1.5);
+  border: 0.5px solid rgba(255, 255, 255, 0.2);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.14),
+    0 0 0 0.5px rgba(0, 0, 0, 0.5),
+    0 20px 56px rgba(0, 0, 0, 0.5);
+}
+
+
+/* ------------------------------------------------------------------ */
+/* Keycaps: every button is a physical cap that travels when pressed   */
+/* ------------------------------------------------------------------ */
+
+:root {
+  --key-sheen: rgba(255, 255, 255, 0.13);
+  --key-shade: rgba(0, 0, 0, 0.14);
+  --key-hi: rgba(255, 255, 255, 0.3);
+  --key-lip: #26262b;
+  --key-drop: rgba(0, 0, 0, 0.42);
+  --key-well: rgba(0, 0, 0, 0.45);
+}
+.on-paper .glass,
+:root[data-theme="light"] :is(.glass:not(.glass-clear, .glass-ink), .surface-popover) {
+  --key-sheen: rgba(255, 255, 255, 0.9);
+  --key-shade: rgba(120, 104, 74, 0.07);
+  --key-hi: #ffffff;
+  --key-lip: #cdc5b4;
+  --key-drop: rgba(70, 60, 40, 0.24);
+  --key-well: rgba(70, 60, 40, 0.3);
+}
+
+/* Layered so position and radius utilities on the button still win */
+@layer components {
+  .key {
+    position: relative;
+  }
+}
+
+.key {
+  --travel: 3px;
+  --sink: 0px;
+  background-image: linear-gradient(to bottom, var(--key-sheen), transparent 52%, var(--key-shade));
+  box-shadow:
+    inset 0 1px 0 var(--key-hi),
+    inset 0 -1px 1px var(--key-shade),
+    inset 0 0 0 0 transparent,
+    0 0 0 0.5px var(--key-drop),
+    0 calc(var(--travel) - var(--sink)) 0 var(--key-lip),
+    0 calc(var(--travel) + 2px - var(--sink)) 6px var(--key-drop);
+  transform: translateY(var(--sink));
+  /* Release: a short hold at the bottom, then it springs back past rest and settles */
+  transition:
+    transform 480ms 30ms var(--ease-key),
+    box-shadow 480ms 30ms var(--ease-key),
+    background-color 160ms ease-out,
+    color 160ms ease-out,
+    filter 200ms ease-out;
+}
+.key-sm {
+  --travel: 2px;
+}
+/* The click area stays put while the cap moves, so a press on the very edge still counts */
+.key::before {
+  content: "";
+  position: absolute;
+  inset: calc(var(--travel) * -1) 0;
+  border-radius: inherit;
+}
+.key:hover:not(:disabled) {
+  --sink: -1px;
+  filter: brightness(1.07);
+}
+.key:active:not(:disabled) {
+  --sink: var(--travel);
+  transform: translateY(var(--sink)) scale(0.975, 0.96);
+  box-shadow:
+    inset 0 1px 0 transparent,
+    inset 0 -1px 1px transparent,
+    inset 0 2px 5px var(--key-well),
+    0 0 0 0.5px var(--key-drop),
+    0 0 0 var(--key-lip),
+    0 1px 1px var(--key-drop);
+  filter: brightness(0.94);
+  transition-duration: 55ms;
+  transition-delay: 0ms;
+  transition-timing-function: cubic-bezier(0.3, 0, 0.3, 1);
+}
+.key:disabled {
+  box-shadow: none;
+  background-image: none;
+}
+
+/* Latched: a toggle that is on stays down, lit from inside */
+.key-on,
+.key-on:hover:not(:disabled) {
+  --sink: calc(var(--travel) - 1px);
+  background-image: none;
+  box-shadow:
+    inset 0 2px 4px var(--key-well),
+    inset 0 -1px 0 color-mix(in srgb, currentColor 30%, transparent),
+    inset 0 0 9px 0 color-mix(in srgb, currentColor 24%, transparent),
+    0 0 0 0.5px var(--key-drop),
+    0 1px 0 var(--key-lip),
+    0 2px 3px transparent;
+}
+
+/* Coloured caps get an edge in their own colour */
+.key-ivory {
+  --key-sheen: var(--accent-sheen);
+  --key-shade: rgba(60, 50, 30, 0.16);
+  --key-hi: color-mix(in srgb, var(--accent) 45%, white);
+  --key-lip: var(--accent-lip);
+  --key-well: rgba(40, 32, 18, 0.5);
+}
+.key-amber {
+  --key-sheen: rgba(255, 255, 255, 0.32);
+  --key-hi: rgba(255, 255, 255, 0.62);
+  --key-lip: color-mix(in srgb, var(--color-lh) 62%, black);
+}
+.key-blue {
+  --key-sheen: rgba(255, 255, 255, 0.32);
+  --key-hi: rgba(255, 255, 255, 0.62);
+  --key-lip: color-mix(in srgb, var(--color-rh) 60%, black);
+}
+.key-green {
+  --key-sheen: rgba(255, 255, 255, 0.32);
+  --key-hi: rgba(255, 255, 255, 0.62);
+  --key-lip: #27724f;
+}
+
+/* Colour swatches keep their true colour */
+.swatch {
+  --key-lip: color-mix(in srgb, var(--color-text-primary) 30%, transparent);
+}
+.color-well {
+  width: 44px;
+  height: 30px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: none;
+  cursor: pointer;
+}
+.color-well::-webkit-color-swatch-wrapper {
+  padding: 0;
+}
+.color-well::-webkit-color-swatch {
+  border: 0;
+  border-radius: 999px;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.4),
+    0 0 0 0.5px var(--key-drop),
+    0 2px 5px var(--key-drop);
+}
+
+/* Rows, tabs and menu items: no cap, just a soft give */
+.press,
+.surface-popover button:not(.key),
+.surface-popover [role="menuitem"] {
+  transition:
+    transform 420ms var(--ease-key),
+    background-color 140ms ease-out,
+    color 140ms ease-out;
+}
+.press:active:not(:disabled),
+.surface-popover button:not(.key):active:not(:disabled),
+.surface-popover [role="menuitem"]:active {
+  transform: scale(0.965);
+  transition-duration: 60ms;
+}
+
+/* Switcher: a raised cap sliding in a groove */
+.segmented {
+  position: relative;
+  align-items: center;
+  padding: 2px 3px 4px;
+  border-radius: 999px;
+  background: var(--fill);
+  box-shadow:
+    inset 0 1px 3px var(--key-well),
+    inset 0 -0.5px 0 var(--key-sheen);
+}
+.segmented-thumb {
+  position: absolute;
+  top: 2px;
+  bottom: 4px;
+  left: 0;
+  border-radius: 999px;
+  background: linear-gradient(to bottom, var(--key-sheen), transparent 60%, var(--key-shade)) var(--fill-strong);
+  box-shadow:
+    inset 0 1px 0 var(--key-hi),
+    0 0 0 0.5px var(--key-drop),
+    0 2px 0 var(--key-lip),
+    0 3px 5px var(--key-drop);
+  transition:
+    transform 460ms var(--ease-key),
+    width 460ms var(--ease-key),
+    scale 460ms var(--ease-key),
+    translate 460ms var(--ease-key),
+    box-shadow 460ms var(--ease-key);
+}
+.on-paper .segmented-thumb,
+:root[data-theme="light"] :is(.glass:not(.glass-clear, .glass-ink), .surface-popover) .segmented-thumb {
+  background-color: rgba(255, 255, 255, 0.94);
+}
+.segmented:has(button:active:not(:disabled)) .segmented-thumb {
+  translate: 0 2px;
+  scale: 0.97 0.93;
+  box-shadow:
+    inset 0 1px 3px var(--key-well),
+    0 0 0 0.5px var(--key-drop),
+    0 0 0 var(--key-lip),
+    0 1px 1px var(--key-drop);
+}
+
+/* Switches squash while held, like a fingertip on rubber */
+.switch-knob {
+  transition:
+    transform 460ms var(--ease-key),
+    width 260ms var(--ease-key);
+}
+button:active:not(:disabled) .switch-knob {
+  width: 30px;
+}
+button:active:not(:disabled) .switch-knob-on {
+  transform: translateX(-4px);
+}
+
+/* Panes slide in from their edge. No fade: opacity would cut the glass off from its backdrop. */
+@keyframes pane-in-left {
+  from { transform: translateX(-16px); }
+}
+@keyframes pane-in-right {
+  from { transform: translateX(16px); }
+}
+.pane-in-left { animation: pane-in-left 380ms var(--ease-spring); }
+.pane-in-right { animation: pane-in-right 380ms var(--ease-spring); }
+
+/* ------------------------------------------------------------------ */
+/* Stage: music runs edge to edge, panes float over its margins        */
+/* ------------------------------------------------------------------ */
+
+.stage {
+  --top-bar: 64px;
+}
+.stage-inset {
+  padding-left: var(--inset-l);
+  padding-right: var(--inset-r);
+}
+
+/* Beside the falling notes: warm on the left-hand side, cool on the right-hand side */
+.roll-stage {
+  background:
+    radial-gradient(ellipse var(--inset-l) 46% at 0% 50%, color-mix(in srgb, var(--color-lh) 42%, transparent), transparent),
+    radial-gradient(ellipse max(var(--inset-r), 1px) 46% at 100% 50%, color-mix(in srgb, var(--color-rh) 42%, transparent), transparent),
+    var(--stage-bg);
+}
+
+/* Scroll edge: the score dissolves before it reaches the floating controls.
+   Painted over the paper on purpose: a mask on the scroller collapses playback to ~10 fps. */
+.score-edge {
+  position: absolute;
+  z-index: 10;
+  top: 0;
+  left: var(--inset-l);
+  right: calc(var(--inset-r) + 12px);
+  height: calc(var(--top-bar) + 22px);
+  pointer-events: none;
+  background: linear-gradient(
+    to bottom,
+    color-mix(in srgb, var(--score-paper) 90%, transparent) 30px,
+    color-mix(in srgb, var(--score-paper) 0%, transparent)
+  );
+}
+
+:focus-visible {
+  outline: 2px solid var(--color-rh-bright);
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  :root {
+    --glass-tint: 1 !important;
+  }
+  .glass-lens {
+    backdrop-filter: none;
+    background: rgb(var(--glass-rgb));
+  }
+  .surface-popover {
+    backdrop-filter: none;
+    background-color: #1c1c20;
+  }
+}
+
+@media (prefers-contrast: more) {
+  .glass {
+    --rim-lo: rgba(255, 255, 255, 0.45);
+    --color-text-secondary: var(--color-text-primary);
+    --color-text-muted: var(--color-text-primary);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .press,
+  .key,
+  .switch-knob,
+  .segmented-thumb,
+  .pane-in-left,
+  .pane-in-right {
+    transition-duration: 1ms !important;
+    animation: none !important;
+  }
+  .press:active:not(:disabled) {
+    transform: none;
+  }
 }
 
 /* Minimal dark scrollbars */
@@ -85,37 +624,54 @@ body,
   background: transparent;
 }
 ::-webkit-scrollbar-thumb {
-  background: rgba(255, 255, 255, 0.11);
+  background: color-mix(in srgb, var(--color-text-primary) 15%, transparent);
   border-radius: 3px;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(255, 255, 255, 0.22);
+  background: color-mix(in srgb, var(--color-text-primary) 28%, transparent);
 }
 
-/* Sculpted matte DAW range sliders */
+/* Sliders: filled track, and a knob that turns to glass while you hold it */
 input[type="range"].studio-slider {
   -webkit-appearance: none;
   appearance: none;
-  background: rgba(255, 255, 255, 0.14);
-  height: 3px;
+  height: 20px;
+  background: transparent;
+  cursor: pointer;
+}
+input[type="range"].studio-slider::-webkit-slider-runnable-track {
+  height: 4px;
   border-radius: 999px;
-  outline: none;
+  background: linear-gradient(
+    to right,
+    var(--slider-color, var(--accent-line)) var(--slider-pct, 0%),
+    color-mix(in srgb, var(--color-text-primary) 17%, transparent) var(--slider-pct, 0%)
+  );
 }
 input[type="range"].studio-slider::-webkit-slider-thumb {
   -webkit-appearance: none;
   appearance: none;
-  width: 14px;
-  height: 14px;
-  border-radius: 9999px;
-  background: #eceae4;
-  border: 1.5px solid #161619;
-  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.55);
-  cursor: pointer;
-  transition: transform 80ms cubic-bezier(0.2, 0, 0, 1), background-color 80ms ease-out;
+  width: 24px;
+  height: 16px;
+  margin-top: -6px;
+  border-radius: 999px;
+  background: #f7f5f0;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.45), 0 0 0 0.5px rgba(0, 0, 0, 0.25);
+  transition:
+    transform 420ms var(--ease-spring),
+    background-color 140ms ease-out,
+    box-shadow 140ms ease-out;
 }
-input[type="range"].studio-slider::-webkit-slider-thumb:hover {
-  transform: scale(1.14);
-  background: #ffffff;
+input[type="range"].studio-slider:active:not(:disabled)::-webkit-slider-thumb {
+  transform: scale(1.3);
+  background: rgba(255, 255, 255, 0.24);
+  box-shadow:
+    inset 0 0 0 1px rgba(255, 255, 255, 0.75),
+    inset 0 2px 5px rgba(255, 255, 255, 0.45),
+    0 3px 10px rgba(0, 0, 0, 0.4);
+}
+input[type="range"].studio-slider:disabled {
+  cursor: default;
 }
 
 /* Verovio Grand-Staff Engraving: Crisp Archival Ink + Live Note Highlight + Memory Fade */
@@ -131,8 +687,8 @@ input[type="range"].studio-slider::-webkit-slider-thumb:hover {
 }
 
 .verovio-stage svg g.note:hover {
-  fill: #4c7ba8 !important;
-  stroke: #4c7ba8 !important;
+  fill: var(--color-rh-dim) !important;
+  stroke: var(--color-rh-dim) !important;
 }
 
 .verovio-stage .vrv-page {

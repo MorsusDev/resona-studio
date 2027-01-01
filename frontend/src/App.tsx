@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Group, Panel, Separator } from "react-resizable-panels";
 import { Upload } from "lucide-react";
 import { api } from "./api/client";
@@ -15,29 +15,79 @@ import { detectChordName } from "./midi/theory";
 import { webMidiHub } from "./midi/webMidi";
 import { CommandPalette } from "./components/CommandPalette";
 import { CompanionModal } from "./components/CompanionModal";
+import { Dock } from "./components/Dock";
 import { ExportStudioModal } from "./components/ExportStudioModal";
 import { HandPostureMirrorModal } from "./components/HandPostureMirrorModal";
 import { LeftSidebar } from "./components/LeftSidebar";
 import { PianistTrainerModal } from "./components/PianistTrainerModal";
 import { PianoKeyboard } from "./components/PianoKeyboard";
 import { PianoRollCanvas } from "./components/PianoRollCanvas";
-import { PracticeBottomRibbon, PracticeStageBar } from "./components/PracticeStageBar";
+import { PracticeReadout } from "./components/PracticeReadout";
 import { RightInspector } from "./components/RightInspector";
 import { SheetMusicPane } from "./components/SheetMusicPane";
-import { TimelineScrubber } from "./components/TimelineScrubber";
-import { TransportBar } from "./components/TransportBar";
+import { TopBar } from "./components/TopBar";
+import { ShellSlotsContext } from "./components/shellSlots";
 import { ImportEditModal } from "./components/ImportEditModal";
 import { UpdateModal } from "./components/UpdateModal";
 import { useStudioStore } from "./store/studioStore";
 
+/** Space the floating panes take from the stage, in px (see LeftSidebar and RightInspector) */
+const RAIL_INSET = 92;
+const LEFT_PANEL_INSET = 92 + 272;
+const RIGHT_PANEL_INSET = 332;
+/** Below this width only one side panel stays open, and below the next they cover the stage */
+const ONE_PANEL_WIDTH = 1280;
+const OVERLAY_PANEL_WIDTH = 860;
+
+function useWindowWidth(): number {
+  const [width, setWidth] = useState(() => window.innerWidth);
+  useEffect(() => {
+    const onResize = () => setWidth(window.innerWidth);
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
+  return width;
+}
+
+/** Live readouts over the music: chord, pedal, accuracy, next notes */
+const Readouts: React.FC<{ slotRef: (el: HTMLElement | null) => void; inFlow?: boolean }> = ({ slotRef, inFlow }) => (
+  <div
+    className={`no-print pointer-events-none flex flex-wrap items-center gap-2 ${
+      inFlow
+        ? "roll-stage shrink-0 py-2 pl-[calc(var(--inset-l)+12px)] pr-[calc(var(--inset-r)+12px)]"
+        : "absolute z-20 top-[var(--readout-top)] left-[calc(var(--inset-l)+12px)] right-[calc(var(--inset-r)+12px)]"
+    }`}
+  >
+    <div ref={slotRef} />
+    <div className="flex-1 min-w-[300px] empty:hidden">
+      <PracticeReadout />
+    </div>
+  </div>
+);
+
 export const App: React.FC = () => {
   const [dragOver, setDragOver] = useState(false);
+  const [scoreTools, setScoreTools] = useState<HTMLElement | null>(null);
+  const [readout, setReadout] = useState<HTMLElement | null>(null);
+  const slots = useMemo(() => ({ scoreTools, readout }), [scoreTools, readout]);
+  const windowWidth = useWindowWidth();
 
   const layout = useStudioStore((s) => s.layout);
   const leftOpen = useStudioStore((s) => s.leftOpen);
   const rightOpen = useStudioStore((s) => s.rightOpen);
   const practiceStageOpen = useStudioStore((s) => s.practiceStageOpen);
   const uploadFile = useStudioStore((s) => s.uploadFile);
+
+  // Small windows: opening one side panel closes the other
+  const prevLeftOpen = useRef(leftOpen);
+  useEffect(() => {
+    const leftJustOpened = leftOpen && !prevLeftOpen.current;
+    prevLeftOpen.current = leftOpen;
+    if (windowWidth >= ONE_PANEL_WIDTH || !leftOpen || !rightOpen) return;
+    const st = useStudioStore.getState();
+    if (leftJustOpened) st.toggleRight();
+    else st.toggleLeft();
+  }, [leftOpen, rightOpen, windowWidth]);
 
   useEffect(() => {
     void useStudioStore.getState().init();
@@ -226,6 +276,8 @@ export const App: React.FC = () => {
         live_pitches: st.livePressedPitches,
         chord,
         palette: st.hardware.handPaletteId,
+        palette_rh: st.hardware.handCustomRh,
+        palette_lh: st.hardware.handCustomLh,
       };
       const serialized = JSON.stringify({ type: "state", data });
       if (serialized === lastPayloadStr && !st.isPlaying) return;
@@ -370,6 +422,10 @@ export const App: React.FC = () => {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, []);
 
+  const overlayPanels = windowWidth < OVERLAY_PANEL_WIDTH;
+  const insetLeft = practiceStageOpen ? 0 : leftOpen && !overlayPanels ? LEFT_PANEL_INSET : RAIL_INSET;
+  const insetRight = practiceStageOpen || !rightOpen || overlayPanels ? 0 : RIGHT_PANEL_INSET;
+
   return (
     <div
       onDragOver={(e) => {
@@ -387,64 +443,68 @@ export const App: React.FC = () => {
         const f = e.dataTransfer.files?.[0];
         if (f) void uploadFile(f);
       }}
-      className="print-flow flex flex-col w-screen h-screen overflow-hidden bg-[var(--color-bg-void)] text-[var(--color-text-primary)]"
+      className="print-flow relative w-screen h-screen overflow-hidden bg-[var(--stage-bg)] text-[var(--color-text-primary)]"
     >
-      {practiceStageOpen ? <PracticeStageBar /> : <TransportBar />}
-
-      <div className="print-flow flex-1 min-h-0 overflow-hidden">
-        <Group orientation="horizontal" className="print-flow w-full h-full">
-          {leftOpen && (
-            <>
-              <Panel id="left-sidebar" defaultSize="17%" minSize="14%" maxSize="26%" className="no-print">
-                <LeftSidebar />
-              </Panel>
-              <Separator className="no-print w-[1px] bg-[var(--color-border-hairline)] hover:bg-white/25 active:bg-white/40 transition-colors cursor-col-resize" />
-            </>
-          )}
-
-          <Panel id="center-stage" minSize="44%" className="print-flow">
-            <main className="print-flow flex flex-col w-full h-full min-w-0 min-h-0 overflow-hidden">
-              <TimelineScrubber />
-
-              <div className="print-flow flex-1 min-h-0 overflow-hidden">
-                {layout === "split" && (
-                  <Group orientation="vertical" className="print-flow w-full h-full">
-                    <Panel id="sheet-pane" defaultSize="47%" minSize="22%" maxSize="78%" className="print-flow">
-                      <SheetMusicPane />
-                    </Panel>
-                    <Separator className="no-print h-[3px] bg-[#18181b] hover:bg-white/25 active:bg-white/40 border-y border-[var(--color-border-hairline)] transition-colors cursor-row-resize" />
-                    <Panel id="roll-pane" defaultSize="53%" minSize="22%" className="no-print">
-                      <PianoRollCanvas />
-                    </Panel>
-                  </Group>
-                )}
-
-                {layout === "sheet" && <SheetMusicPane />}
-                {layout === "waterfall" && <PianoRollCanvas />}
+      <ShellSlotsContext.Provider value={slots}>
+        {/* The music, edge to edge */}
+        <main
+          className="stage print-flow absolute inset-0 flex flex-col"
+          style={
+            {
+              "--inset-l": `${insetLeft}px`,
+              "--inset-r": `${insetRight}px`,
+              "--readout-top": layout === "waterfall" ? "70px" : "12px",
+            } as React.CSSProperties
+          }
+        >
+          <div className="print-flow flex-1 min-h-0 overflow-hidden">
+            {layout === "split" && (
+              <Group orientation="vertical" className="print-flow w-full h-full">
+                <Panel id="sheet-pane" defaultSize="52%" minSize="26%" maxSize="78%" className="print-flow">
+                  <SheetMusicPane />
+                </Panel>
+                <Separator className="no-print group relative z-10 h-2 bg-[var(--stage-bg)] cursor-row-resize">
+                  <span className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 w-10 h-1 rounded-full bg-white/25 group-hover:bg-white/60 transition-colors" />
+                </Separator>
+                <Panel id="roll-pane" defaultSize="48%" minSize="22%" className="no-print">
+                  <div className="roll-stage stage-inset relative w-full h-full">
+                    <PianoRollCanvas />
+                    <Readouts slotRef={setReadout} />
+                  </div>
+                </Panel>
+              </Group>
+            )}
+            {layout === "sheet" && (
+              <div className="print-flow flex flex-col w-full h-full">
+                <div className="print-flow flex-1 min-h-0">
+                  <SheetMusicPane />
+                </div>
+                {/* Below the page, never over the notation */}
+                <Readouts slotRef={setReadout} inFlow />
               </div>
+            )}
+            {layout === "waterfall" && (
+              <div className="roll-stage stage-inset relative w-full h-full">
+                <PianoRollCanvas />
+                <Readouts slotRef={setReadout} />
+              </div>
+            )}
+          </div>
+          <PianoKeyboard dock={<Dock />} />
+        </main>
 
-              <PracticeBottomRibbon />
-              <PianoKeyboard />
-            </main>
-          </Panel>
-
-          {rightOpen && (
-            <>
-              <Separator className="no-print w-[1px] bg-[var(--color-border-hairline)] hover:bg-white/25 active:bg-white/40 transition-colors cursor-col-resize" />
-              <Panel id="right-inspector" defaultSize="18%" minSize="15%" maxSize="28%" className="no-print">
-                <RightInspector />
-              </Panel>
-            </>
-          )}
-        </Group>
-      </div>
+        {/* Controls, floating */}
+        <TopBar scoreToolsRef={setScoreTools} />
+        {!practiceStageOpen && <LeftSidebar />}
+        {!practiceStageOpen && rightOpen && <RightInspector />}
+      </ShellSlotsContext.Provider>
 
       {dragOver && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#111114]/88 backdrop-blur-xs border border-dashed border-white/30 m-4 rounded-xl pointer-events-none">
-          <div className="flex flex-col items-center gap-2.5 text-[#eceae4]">
+        <div className="surface-popover !fixed inset-4 z-50 flex items-center justify-center pointer-events-none">
+          <div className="flex flex-col items-center gap-2.5 text-[var(--color-text-primary)]">
             <Upload className="w-10 h-10 opacity-80" />
-            <p className="text-[16px] font-medium tracking-tight">Drop piano audio, MIDI, MusicXML, or sheet PDF/photo to open in Resona Studio</p>
-            <p className="text-[13.5px] text-[var(--color-text-muted)]">MP3 · WAV · FLAC · M4A · MID · MUSICXML · MXL · PDF · PNG · JPG</p>
+            <p className="text-[20px] font-semibold tracking-[-0.01em]">Drop to open</p>
+            <p className="text-[13.5px] text-[var(--color-text-muted)]">Audio, MIDI, MusicXML, or a PDF or photo of sheet music</p>
           </div>
         </div>
       )}

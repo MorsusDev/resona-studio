@@ -60,24 +60,24 @@ export const HandPostureMirrorModal: React.FC = () => {
       >
         <div className="flex items-center justify-between px-5 h-[52px] border-b border-[var(--color-border-hairline)]">
           <div className="flex items-center gap-2 text-[14.5px] font-medium text-[var(--color-text-primary)]">
-            <Camera className="w-4 h-4 text-[var(--color-rh)]" />
+            <Camera className="w-4 h-4 text-[var(--color-rh-bright)]" />
             Hand Posture &amp; Overhead Technique Mirror
-            <span className="text-[11px] px-2 py-0.5 rounded bg-white/8 text-[var(--color-text-muted)]">
+            <span className="text-[11px] px-2 py-0.5 rounded-sm bg-[var(--fill)] text-[var(--color-text-muted)]">
               100% Local
             </span>
           </div>
           <button
             onClick={() => setOpen(false)}
-            className="p-1.5 rounded-md text-[var(--color-text-muted)] hover:text-white hover:bg-[var(--color-bg-hover)] cursor-pointer"
+            className="p-1.5 rounded-md text-[var(--color-text-muted)] hover:text-[var(--color-text-primary)] hover:bg-[var(--fill-hover)] cursor-pointer"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
         <div className="p-4 space-y-3.5">
-          <div className="relative w-full aspect-video rounded-lg bg-[#0d0e12] border border-white/10 overflow-hidden flex items-center justify-center">
+          <div className="relative w-full aspect-video rounded-lg bg-[var(--stage-bg)] border border-[var(--color-border-hairline)] overflow-hidden flex items-center justify-center">
             {error ? (
-              <p className="text-[13px] text-[var(--color-midi-miss)] px-6 text-center">{error}</p>
+              <p className="text-[13px] text-[var(--tone-bad)] px-6 text-center">{error}</p>
             ) : (
               <>
                 <video
@@ -92,19 +92,19 @@ export const HandPostureMirrorModal: React.FC = () => {
                 {/* Adjustable Wrist-Level Technique Guide */}
                 <div
                   style={{ top: `${wristGuidePct}%` }}
-                  className="pointer-events-none absolute inset-x-0 border-t border-dashed border-[#48b884]/80"
+                  className="pointer-events-none absolute inset-x-0 border-t border-dashed border-[var(--color-midi-hit)]/80"
                 >
-                  <span className="absolute right-2 -top-5 px-1.5 py-0.5 rounded bg-black/65 text-[#68c99a] text-[10.5px] mono-num">
+                  <span className="absolute right-2 -top-5 px-1.5 py-0.5 rounded-sm bg-black/65 text-[var(--tone-good)] text-[10.5px] mono-num">
                     Wrist Level Guide
                   </span>
                 </div>
 
                 {/* Overhead 88-Key Alignment Reference Grid */}
                 {showKeyGrid && (
-                  <div className="pointer-events-none absolute inset-x-0 bottom-0 h-[18%] bg-black/25 border-t border-white/30 flex">
+                  <div className="pointer-events-none absolute inset-x-0 bottom-0 h-[18%] bg-[var(--well)] border-t border-[var(--color-border-strong)] flex">
                     {Array.from({ length: 8 }).map((_, i) => (
-                      <div key={i} className="flex-1 border-r border-white/25 last:border-r-0 relative">
-                        <span className="absolute bottom-1 left-1 text-[10px] mono-num text-white/65">
+                      <div key={i} className="flex-1 border-r border-[var(--color-border-strong)] last:border-r-0 relative">
+                        <span className="absolute bottom-1 left-1 text-[10px] mono-num text-[var(--color-text-secondary)]">
                           C{i + 1}
                         </span>
                       </div>
@@ -120,7 +120,7 @@ export const HandPostureMirrorModal: React.FC = () => {
               type="button"
               onClick={() => setMirrorX((v) => !v)}
               className={`inline-flex items-center justify-center gap-1.5 h-[32px] rounded-md text-[12.5px] font-medium cursor-pointer ${
-                mirrorX ? "bg-[#2a2a32] text-white" : "surface-recessed text-[var(--color-text-muted)]"
+                mirrorX ? "key bg-[var(--fill-strong)] text-[var(--color-text-primary)]" : "key surface-recessed text-[var(--color-text-muted)]"
               }`}
             >
               <FlipHorizontal2 className="w-3.5 h-3.5" />

@@ -21,6 +21,11 @@ export function isMacOSPlatform(): boolean {
   return /mac/i.test(plat) || /macintosh|mac os x/i.test(navigator.userAgent || "");
 }
 
+/** Shortcut text for the current system, e.g. `modKey("Z")` is "⌘Z" on a Mac and "Ctrl+Z" elsewhere. */
+export function modKey(key: string): string {
+  return isMacOSPlatform() ? `⌘${key}` : `Ctrl+${key}`;
+}
+
 export function isMacOSDesktop(): boolean {
   return isTauriDesktop() && isMacOSPlatform();
 }

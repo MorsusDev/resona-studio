@@ -1,22 +1,18 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowLeftRight,
-  ArrowUpCircle,
   BookmarkPlus,
   Check,
   ChevronLeft,
   ChevronRight,
-  Download,
-  ExternalLink,
   FolderOpen,
   Gauge,
   Link2,
-  Loader2,
   Merge,
   RefreshCw,
   Wand2,
 } from "lucide-react";
-import type { FollowMode, MeasureClefRule, MeasureSplitRule, ScoreRules, StemModelId } from "../api/client";
+import type { FollowMode, MeasureClefRule, MeasureSplitRule, ScoreRules } from "../api/client";
 import { masterClock } from "../audio/masterClock";
 import { PIANO_TONES, type PianoToneId } from "../audio/pianoEngine";
 import {
@@ -31,12 +27,11 @@ import {
   computeUncertainHandClusters,
   useStudioStore,
   type InspectorTab,
-  type RollFxPreset,
   type ScoreFont,
 } from "../store/studioStore";
-import { MidiHardwarePanel } from "./MidiHardwarePanel";
 import { songScoreRules } from "../store/scoreRules";
 import { MeasureOverridesSection, WrongNoteCleanupCard } from "./ScoreMeasureTools";
+import { Glass, Segmented, type SegmentedOption } from "./ui/Glass";
 import { StudioSelect, StudioSlider, StudioSwitch } from "./ui/StudioControls";
 
 const KEY_CHOICES = [
@@ -47,16 +42,21 @@ const KEY_CHOICES = [
   "D Minor", "G Minor", "C Minor", "F Minor", "Bb Minor", "Eb Minor",
 ].map((k) => ({ value: k, label: k }));
 
+const TABS: ReadonlyArray<SegmentedOption<InspectorTab>> = [
+  { value: "practice", label: "Practice" },
+  { value: "mix", label: "Sound" },
+  { value: "score", label: "Score" },
+];
+
+const Row: React.FC<{ label: string; children: React.ReactNode }> = ({ label, children }) => (
+  <div className="flex items-center justify-between gap-3 min-h-[30px]">
+    <span className="text-[14px] text-[var(--color-text-primary)]">{label}</span>
+    {children}
+  </div>
+);
+
 export const RightInspector: React.FC = () => {
   const sfInputRef = useRef<HTMLInputElement>(null);
-  const system = useStudioStore((s) => s.system);
-  const plugins = useStudioStore((s) => s.plugins);
-  const installPlugin = useStudioStore((s) => s.installPlugin);
-  const appVersion = useStudioStore((s) => s.appVersion);
-  const updateStatus = useStudioStore((s) => s.updateStatus);
-  const updateInfo = useStudioStore((s) => s.updateInfo);
-  const checkForUpdates = useStudioStore((s) => s.checkForUpdates);
-  const setUpdateModalOpen = useStudioStore((s) => s.setUpdateModalOpen);
   const currentSong = useStudioStore((s) => s.currentSong);
   const inspectorTab = useStudioStore((s) => s.inspectorTab);
   const setInspectorTab = useStudioStore((s) => s.setInspectorTab);
@@ -91,8 +91,6 @@ export const RightInspector: React.FC = () => {
   const uncertainHandIdx = useStudioStore((s) => s.uncertainHandIdx);
   const memoryFadePct = useStudioStore((s) => s.memoryFadePct);
   const showPitchLabels = useStudioStore((s) => s.showPitchLabels);
-  const rollFxPreset = useStudioStore((s) => s.rollFxPreset);
-  const transcribeOpts = useStudioStore((s) => s.transcribeOpts);
   const busyMessage = useStudioStore((s) => s.busyMessage);
 
   const setCrossfade = useStudioStore((s) => s.setCrossfade);
@@ -123,9 +121,6 @@ export const RightInspector: React.FC = () => {
   const autoJoinChoppedNotes = useStudioStore((s) => s.autoJoinChoppedNotes);
   const setMemoryFadePct = useStudioStore((s) => s.setMemoryFadePct);
   const togglePitchLabels = useStudioStore((s) => s.togglePitchLabels);
-  const setRollFxPreset = useStudioStore((s) => s.setRollFxPreset);
-  const setTranscribeOpts = useStudioStore((s) => s.setTranscribeOpts);
-  const applyPedalSustainToCurrentSong = useStudioStore((s) => s.applyPedalSustainToCurrentSong);
   const reEngraveCurrent = useStudioStore((s) => s.reEngraveCurrent);
 
   const [scoreBpm, setScoreBpm] = useState<string>("");
@@ -226,37 +221,20 @@ export const RightInspector: React.FC = () => {
   const engravedTranspose = Number(currentSong?.settings?.transpose ?? 0);
   const transposePendingScore = Boolean(currentSong && transpose !== engravedTranspose);
 
-  const stemPlugin = plugins.find((p) => p.id === "stem_separator");
-
-  const tabs: Array<{ id: InspectorTab; label: string }> = [
-    { id: "mix", label: "Mix" },
-    { id: "score", label: "Score" },
-    { id: "midi", label: "MIDI" },
-    { id: "ai", label: "AI" },
-  ];
 
   return (
-    <aside className="no-print flex flex-col w-full h-full bg-[var(--color-bg-panel)] overflow-hidden select-none">
-      {/* Clean 4-Tab Progressive Disclosure Header: Mix | Score | MIDI | AI */}
-      <div className="grid grid-cols-4 h-[45px] border-b border-[var(--color-border-hairline)] shrink-0">
-        {tabs.map((t) => {
-          const active = inspectorTab === t.id;
-          return (
-            <button
-              key={t.id}
-              onClick={() => setInspectorTab(t.id)}
-              className={`relative flex items-center justify-center text-[14px] font-medium transition-colors cursor-pointer ${
-                active ? "text-[var(--color-text-primary)]" : "text-[var(--color-text-muted)] hover:text-[var(--color-text-secondary)]"
-              }`}
-            >
-              {t.label}
-              {active && <span className="absolute bottom-0 left-3.5 right-3.5 h-[2px] bg-[#eceae4]" />}
-            </button>
-          );
-        })}
+    <Glass
+      radius={24}
+      lens={false} // see LeftSidebar
+      role="complementary"
+      aria-label="Settings for this piece"
+      className="no-print pane-in-right !absolute right-2.5 top-16 bottom-2.5 z-20 w-[310px] flex flex-col overflow-hidden select-none"
+    >
+      <div className="p-3 pb-2 shrink-0">
+        <Segmented<InspectorTab> ariaLabel="Settings" size="md" fill value={inspectorTab} onChange={setInspectorTab} options={TABS} />
       </div>
 
-      {/* TAB 1: MIX & PRACTICE (Calm, Airy Default View) */}
+      {/* SOUND */}
       {inspectorTab === "mix" && (
         <div className="flex-1 overflow-y-auto p-4 space-y-5">
           {/* Audio & Hand Balance */}
@@ -287,7 +265,7 @@ export const RightInspector: React.FC = () => {
                 />
                 <button
                   onClick={() => sfInputRef.current?.click()}
-                  className="surface-raised flex items-center justify-center w-[32px] h-[32px] rounded-md text-[var(--color-text-muted)] hover:text-[var(--color-text-primary)] hover:bg-[var(--color-bg-hover)] cursor-pointer shrink-0"
+                  className="key surface-raised flex items-center justify-center w-[32px] h-[32px] rounded-md text-[var(--color-text-muted)] hover:text-[var(--color-text-primary)] hover:bg-[var(--fill-hover)] cursor-pointer shrink-0"
                   title="Load custom .sf2 / .sf3 SoundFont"
                 >
                   <FolderOpen className="w-3.5 h-3.5" />
@@ -298,12 +276,12 @@ export const RightInspector: React.FC = () => {
             {currentSong?.has_audio && currentSong?.has_piano_stem && (
               <div className="space-y-1.5">
                 <span className="block text-[12.5px] text-[var(--color-text-secondary)]">Original Source</span>
-                <div className="surface-recessed grid grid-cols-2 p-[3px] rounded-md">
+                <div className="surface-recessed grid grid-cols-2 p-[3px] rounded-full">
                   <button
                     onClick={() => setAudioSource("mix")}
-                    className={`py-1.5 rounded-[4px] text-[12.5px] font-medium cursor-pointer transition-colors ${
+                    className={`py-1.5 rounded-full text-[12.5px] font-medium cursor-pointer transition-colors ${
                       audioSource === "mix"
-                        ? "bg-[#2a2a30] text-[var(--color-text-primary)]"
+                        ? "key key-sm bg-[var(--fill-strong)] text-[var(--color-text-primary)]"
                         : "text-[var(--color-text-muted)] hover:text-[var(--color-text-secondary)]"
                     }`}
                   >
@@ -311,9 +289,9 @@ export const RightInspector: React.FC = () => {
                   </button>
                   <button
                     onClick={() => setAudioSource("piano")}
-                    className={`py-1.5 rounded-[4px] text-[12.5px] font-medium cursor-pointer transition-colors ${
+                    className={`py-1.5 rounded-full text-[12.5px] font-medium cursor-pointer transition-colors ${
                       audioSource === "piano"
-                        ? "bg-[#2a2a30] text-[var(--color-text-primary)]"
+                        ? "key key-sm bg-[var(--fill-strong)] text-[var(--color-text-primary)]"
                         : "text-[var(--color-text-muted)] hover:text-[var(--color-text-secondary)]"
                     }`}
                   >
@@ -376,7 +354,7 @@ export const RightInspector: React.FC = () => {
                   <button
                     type="button"
                     onClick={() => setAudioSyncOffsetMs(0)}
-                    className="mono-num text-[12px] text-[var(--color-text-secondary)] hover:text-white cursor-pointer"
+                    className="mono-num text-[12px] text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)] cursor-pointer"
                     title="Click to reset audio sync offset to 0 ms"
                   >
                     {audioSyncOffsetMs > 0 ? `+${audioSyncOffsetMs}` : audioSyncOffsetMs} ms
@@ -400,7 +378,7 @@ export const RightInspector: React.FC = () => {
               <div className="flex items-center justify-between text-[13.5px]">
                 <button
                   onClick={() => setHandState("R", !rhEnabled)}
-                  className="flex items-center gap-2 text-[var(--color-text-primary)] hover:text-white cursor-pointer"
+                  className="flex items-center gap-2 text-[var(--color-text-primary)] hover:text-[var(--color-text-primary)] cursor-pointer"
                   title="Click to mute/unmute Right Hand [R]"
                 >
                   <span
@@ -422,7 +400,8 @@ export const RightInspector: React.FC = () => {
                 value={rhVolume}
                 onChange={(v) => setHandState("R", true, v)}
                 className="w-full"
-                title="Right Hand level"
+                color="var(--color-rh)"
+                title="Right hand volume"
               />
             </div>
 
@@ -431,7 +410,7 @@ export const RightInspector: React.FC = () => {
               <div className="flex items-center justify-between text-[13.5px]">
                 <button
                   onClick={() => setHandState("L", !lhEnabled)}
-                  className="flex items-center gap-2 text-[var(--color-text-primary)] hover:text-white cursor-pointer"
+                  className="flex items-center gap-2 text-[var(--color-text-primary)] hover:text-[var(--color-text-primary)] cursor-pointer"
                   title="Click to mute/unmute Left Hand [L]"
                 >
                   <span
@@ -453,7 +432,8 @@ export const RightInspector: React.FC = () => {
                 value={lhVolume}
                 onChange={(v) => setHandState("L", true, v)}
                 className="w-full"
-                title="Left Hand level"
+                color="var(--color-lh)"
+                title="Left hand volume"
               />
             </div>
 
@@ -482,12 +462,12 @@ export const RightInspector: React.FC = () => {
               <span className="text-[13.5px] text-[var(--color-text-secondary)]">Transpose</span>
               <div
                 onDoubleClick={() => setTranspose(0)}
-                className="surface-recessed flex items-center h-[30px] px-2 rounded-md gap-1.5"
+                className="flex items-center h-[30px] gap-1.5"
                 title="Transpose semitones · Double-click to reset"
               >
                 <button
                   onClick={() => setTranspose(transpose - 1)}
-                  className="px-1 text-[15px] text-[var(--color-text-muted)] hover:text-white cursor-pointer"
+                  className="key inline-flex items-center justify-center w-7 h-7 rounded-full bg-[var(--fill-hover)] text-[15px] leading-none text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)] cursor-pointer"
                 >
                   −
                 </button>
@@ -496,156 +476,122 @@ export const RightInspector: React.FC = () => {
                 </span>
                 <button
                   onClick={() => setTranspose(transpose + 1)}
-                  className="px-1 text-[15px] text-[var(--color-text-muted)] hover:text-white cursor-pointer"
+                  className="key inline-flex items-center justify-center w-7 h-7 rounded-full bg-[var(--fill-hover)] text-[15px] leading-none text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)] cursor-pointer"
                 >
                   +
                 </button>
               </div>
             </div>
           </div>
+        </div>
+      )}
 
-          <div className="h-px bg-[var(--color-border-hairline)]" />
-
-          {/* Practice Section */}
-          <div className="space-y-4">
-            <div className="text-[15.5px] font-medium text-[var(--color-text-primary)]">Practice</div>
-
-            <div className="space-y-2.5">
-              <StudioSwitch label="Wait Mode" checked={waitMode} onChange={(v) => setWaitMode(v)} disabled={!currentSong} />
-              {waitMode && (
-                <div className="flex items-center justify-between text-[13px] pl-0.5">
-                  <span className="text-[var(--color-text-muted)]">Wait for hand</span>
-                  <div className="surface-recessed flex p-[2px] rounded-md">
-                    {(
-                      [
-                        { id: "both", label: "Both" },
-                        { id: "R", label: "RH" },
-                        { id: "L", label: "LH" },
-                      ] as const
-                    ).map((h) => (
-                      <button
-                        key={h.id}
-                        onClick={() => setWaitMode(true, h.id)}
-                        className={`px-2.5 py-0.5 rounded-[4px] text-[12.5px] cursor-pointer transition-colors ${
-                          waitHand === h.id ? "bg-[#2c2c32] text-white font-medium" : "text-[var(--color-text-muted)]"
-                        }`}
-                      >
-                        {h.label}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              )}
-            </div>
-
-            {/* Hands-Free Score Following (mutually exclusive with Wait Mode) */}
-            <div className="space-y-1.5">
-              <div className="flex items-center justify-between text-[14px]">
-                <span className="text-[var(--color-text-primary)]">Follow Mode</span>
-                <div className="surface-recessed flex p-[2px] rounded-md">
-                  {(
-                    [
-                      { id: "off", label: "Off" },
-                      { id: "midi", label: "MIDI" },
-                      { id: "mic", label: "Mic" },
-                    ] as ReadonlyArray<{ id: FollowMode; label: string }>
-                  ).map((m) => (
-                    <button
-                      key={m.id}
-                      disabled={!currentSong}
-                      onClick={() => void setFollowMode(m.id)}
-                      className={`px-2.5 py-0.5 rounded-[4px] text-[12.5px] cursor-pointer transition-colors disabled:opacity-40 ${
-                        followMode === m.id
-                          ? m.id === "off"
-                            ? "bg-[#2c2c32] text-white font-medium"
-                            : "bg-[var(--color-midi-hit)]/22 text-[var(--color-midi-hit)] font-medium"
-                          : "text-[var(--color-text-muted)] hover:text-[var(--color-text-secondary)]"
-                      }`}
-                    >
-                      {m.label}
-                    </button>
-                  ))}
-                </div>
-              </div>
-              <p className="text-[11.5px] text-[var(--color-text-muted)] leading-snug">
-                Play freely with rubato — auto-scrolls the score bar by bar.
+      {inspectorTab === "practice" && (
+        <div className="flex-1 overflow-y-auto px-4 pt-2 pb-5 space-y-6">
+          <section className="space-y-3.5">
+            <h3 className="text-[13px] font-semibold text-[var(--color-text-secondary)]">While you play</h3>
+            <StudioSwitch
+              label="Wait for me"
+              description="Pauses until you play the right notes"
+              checked={waitMode}
+              onChange={(v) => setWaitMode(v)}
+              disabled={!currentSong}
+            />
+            {waitMode && (
+              <Row label="Listen for">
+                <Segmented<"both" | "L" | "R">
+                  ariaLabel="Hand to wait for"
+                  value={waitHand}
+                  onChange={(h) => setWaitMode(true, h)}
+                  options={[
+                    { value: "L", label: "Left" },
+                    { value: "both", label: "Both" },
+                    { value: "R", label: "Right" },
+                  ]}
+                />
+              </Row>
+            )}
+            <div className="space-y-1">
+              <Row label="Follow me">
+                <Segmented<FollowMode>
+                  ariaLabel="Follow your playing"
+                  disabled={!currentSong}
+                  value={followMode}
+                  onChange={(m) => void setFollowMode(m)}
+                  options={[
+                    { value: "off", label: "Off" },
+                    { value: "midi", label: "MIDI" },
+                    { value: "mic", label: "Mic" },
+                  ]}
+                />
+              </Row>
+              <p className="text-[12.5px] text-[var(--color-text-muted)] leading-snug">
+                The score keeps your tempo and turns its own pages.
               </p>
-              {followError && (
-                <p className="text-[11.5px] text-[var(--color-midi-miss)] leading-snug">{followError}</p>
-              )}
+              {followError && <p className="text-[12.5px] text-[var(--tone-bad)] leading-snug">{followError}</p>}
             </div>
+            <Row label="Count in">
+              <Segmented<0 | 1 | 2>
+                ariaLabel="Bars to count in"
+                value={countInBars}
+                onChange={setCountInBars}
+                options={[
+                  { value: 0, label: "Off" },
+                  { value: 1, label: "1 bar" },
+                  { value: 2, label: "2 bars" },
+                ]}
+              />
+            </Row>
+          </section>
 
-            {/* Count-In Bars */}
-            <div className="flex items-center justify-between text-[14px]">
-              <span className="text-[var(--color-text-primary)]">Count-In</span>
-              <div className="surface-recessed flex p-[2px] rounded-md">
-                {([0, 1, 2] as const).map((b) => (
-                  <button
-                    key={b}
-                    onClick={() => setCountInBars(b)}
-                    className={`px-2.5 py-0.5 rounded-[4px] mono-num text-[12.5px] cursor-pointer transition-colors ${
-                      countInBars === b ? "bg-[#2c2c32] text-white font-medium" : "text-[var(--color-text-muted)]"
-                    }`}
-                  >
-                    {b === 0 ? "Off" : `${b}b`}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            <div className="space-y-2">
-              <StudioSwitch label="Auto Tempo Ramp" checked={autoRampEnabled} onChange={(v) => setAutoRamp(v)} />
-              {autoRampEnabled && (
-                <div className="pl-2.5 border-l border-[var(--color-border-hairline)]">
-                  <StudioSwitch
-                    label="Clean Rounds Only"
-                    description="Only bumps tempo when a loop pass has ≤1 miss"
-                    checked={hardware.cleanAutoRampOnly}
-                    onChange={(v) => void updateHardware({ cleanAutoRampOnly: v })}
-                  />
-                </div>
-              )}
-            </div>
-
-            {/* Easy Piano Auto-Simplification (Non-Destructive Arrangement Switch) */}
-            <div className="space-y-1.5">
-              <div className="flex items-center justify-between gap-2 text-[13.5px]">
-                <span className="text-[var(--color-text-primary)]">Arrangement</span>
+          <section className="space-y-3.5 pt-5 border-t border-[var(--color-border-hairline)]">
+            <h3 className="text-[13px] font-semibold text-[var(--color-text-secondary)]">Learn it faster</h3>
+            <div className="space-y-1">
+              <Row label="Arrangement">
                 <StudioSelect<ArrangementMode>
                   value={arrangementMode}
                   disabled={!currentSong}
-                  className="w-[126px]"
+                  className="w-[144px]"
                   options={ARRANGEMENT_MODES.map((a) => ({ value: a.id, label: a.label }))}
                   onChange={setArrangementMode}
                 />
-              </div>
+              </Row>
               {arrangementMode !== "original" && (
-                <p className="text-[11.5px] text-[var(--color-rh)] leading-snug">
+                <p className="text-[12.5px] text-[var(--color-rh-bright)] leading-snug">
                   {ARRANGEMENT_MODES.find((a) => a.id === arrangementMode)?.hint}
                 </p>
               )}
             </div>
-
-            {/* Rhythmic Variation Conservatory Drill */}
-            <div className="space-y-1.5">
-              <div className="flex items-center justify-between gap-2 text-[13.5px]">
-                <span className="text-[var(--color-text-primary)]">Rhythm Drill</span>
+            <div className="space-y-1">
+              <Row label="Rhythm drill">
                 <StudioSelect<RhythmicVariationMode>
                   value={rhythmicVariation}
                   disabled={!currentSong}
-                  className="w-[126px]"
+                  className="w-[144px]"
                   options={RHYTHMIC_VARIATIONS.map((r) => ({ value: r.id, label: r.label }))}
                   onChange={setRhythmicVariation}
                 />
-              </div>
+              </Row>
               {rhythmicVariation !== "straight" && (
-                <p className="text-[11.5px] text-[var(--color-lh)] leading-snug">
+                <p className="text-[12.5px] text-[var(--color-lh-bright)] leading-snug">
                   {RHYTHMIC_VARIATIONS.find((r) => r.id === rhythmicVariation)?.hint}
                 </p>
               )}
             </div>
-
-            {/* Backwards Chaining Quick Launcher */}
+            <StudioSwitch
+              label="Speed up each loop"
+              description="Raises the tempo a little after every pass"
+              checked={autoRampEnabled}
+              onChange={(v) => setAutoRamp(v)}
+            />
+            {autoRampEnabled && (
+              <StudioSwitch
+                label="Only after clean passes"
+                description="One wrong note is still fine"
+                checked={hardware.cleanAutoRampOnly}
+                onChange={(v) => void updateHardware({ cleanAutoRampOnly: v })}
+              />
+            )}
             {currentSong && currentSong.measures.length >= 2 && (
               <button
                 type="button"
@@ -655,63 +601,31 @@ export const RightInspector: React.FC = () => {
                     return;
                   }
                   const ms = currentSong.measures;
-                  const bA =
-                    ms.find((m) => loopStart >= m.start_sec - 0.05 && loopStart < m.end_sec)?.number ?? 1;
+                  const bA = ms.find((m) => loopStart >= m.start_sec - 0.05 && loopStart < m.end_sec)?.number ?? 1;
                   const bB =
                     ms.find((m) => loopEnd > m.start_sec && loopEnd <= m.end_sec + 0.05)?.number ??
                     Math.min(ms.length, bA + 3);
                   startBackwardsChain(bA, Math.max(bA + 1, bB));
                 }}
-                className={`w-full flex items-center justify-center gap-1.5 h-[32px] rounded-md text-[12.5px] font-medium cursor-pointer transition-colors ${
+                className={`press w-full flex items-center justify-center gap-2 h-9 rounded-full text-[13.5px] font-medium cursor-pointer ${
                   backwardsChain?.active
-                    ? "bg-[var(--color-lh)]/20 border border-[var(--color-lh)]/45 text-[var(--color-lh)]"
-                    : "surface-recessed text-[var(--color-text-secondary)] hover:text-white hover:bg-[var(--color-bg-hover)]"
+                    ? "key key-on bg-[var(--color-lh)]/24 text-[var(--color-lh-bright)]"
+                    : "key bg-[var(--fill-hover)] hover:bg-[var(--fill-strong)] text-[var(--color-text-primary)]"
                 }`}
-                title="Master the final bar of your loop first, then auto-expand 1 bar earlier on each clean pass"
+                title="Learn the last bar of your loop first, then add one earlier bar after each clean pass"
               >
-                <Link2 className="w-3.5 h-3.5" />
+                <Link2 className="w-4 h-4" />
                 {backwardsChain?.active
-                  ? `Stop Chain (Bar ${backwardsChain.currentStartBar}–${backwardsChain.targetEndBar})`
-                  : "Backwards Chain Loop"}
+                  ? `Stop chaining (bars ${backwardsChain.currentStartBar} to ${backwardsChain.targetEndBar})`
+                  : "Learn backwards from the last bar"}
               </button>
             )}
-
-            <StudioSwitch label="Key Labels" checked={showPitchLabels} onChange={() => togglePitchLabels()} />
-
-            {/* Falling-Notes Visual FX Intensity */}
-            <div className="flex items-center justify-between text-[14px]">
-              <span className="text-[var(--color-text-primary)]">Visual FX</span>
-              <div className="surface-recessed flex p-[2px] rounded-md">
-                {(
-                  [
-                    { id: "cinema", label: "Cinema" },
-                    { id: "studio", label: "Studio" },
-                    { id: "minimal", label: "Clean" },
-                  ] as ReadonlyArray<{ id: RollFxPreset; label: string }>
-                ).map((fx) => (
-                  <button
-                    key={fx.id}
-                    onClick={() => setRollFxPreset(fx.id)}
-                    className={`px-2 py-0.5 rounded-[4px] text-[12px] cursor-pointer transition-colors ${
-                      rollFxPreset === fx.id
-                        ? "bg-[#2c2c32] text-white font-medium"
-                        : "text-[var(--color-text-muted)] hover:text-[var(--color-text-secondary)]"
-                    }`}
-                  >
-                    {fx.label}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            {/* Memory Fade Memorization Drill */}
-            <div className="space-y-2 pt-1">
-              <div className="flex items-center justify-between text-[13.5px]">
-                <span className="text-[var(--color-text-secondary)]">Memory Fade</span>
-                <span className="mono-num text-[13px] text-[var(--color-text-muted)]">
-                  {memoryFadePct === 0 ? "Off" : `${memoryFadePct}%`}
+            <div className="space-y-1">
+              <Row label="Memory fade">
+                <span className="mono-num text-[13px] text-[var(--color-text-secondary)]">
+                  {memoryFadePct === 0 ? "Off" : `${memoryFadePct}% hidden`}
                 </span>
-              </div>
+              </Row>
               <StudioSlider
                 min={0}
                 max={100}
@@ -721,14 +635,19 @@ export const RightInspector: React.FC = () => {
                 onChange={setMemoryFadePct}
                 disabled={!currentSong}
                 className="w-full"
-                title="Hides measures on the score to test memorization (hover a bar to peek)"
+                title="Hides bars so you can test your memory. Hover a bar to peek."
               />
             </div>
-          </div>
+          </section>
+
+          <section className="space-y-3.5 pt-5 border-t border-[var(--color-border-hairline)]">
+            <h3 className="text-[13px] font-semibold text-[var(--color-text-secondary)]">Falling notes</h3>
+            <StudioSwitch label="Show note names" checked={showPitchLabels} onChange={() => togglePitchLabels()} />
+          </section>
         </div>
       )}
 
-      {/* TAB 2: SCORE ENGRAVING */}
+      {/* SCORE */}
       {inspectorTab === "score" && (
         <div className="flex-1 overflow-y-auto p-4 space-y-4">
           <div className="grid grid-cols-2 gap-3">
@@ -741,7 +660,7 @@ export const RightInspector: React.FC = () => {
                 value={scoreBpm}
                 onChange={(e) => setScoreBpm(e.target.value)}
                 disabled={!currentSong}
-                className="w-full h-[32px] px-2.5 rounded-md bg-[var(--color-bg-canvas)] border border-[var(--color-border-hairline)] focus:border-white/25 mono-num text-[14px] text-[var(--color-text-primary)] outline-none"
+                className="w-full h-[32px] px-2.5 rounded-md bg-[var(--fill)] border border-[var(--color-border-hairline)] focus:border-[var(--color-border-strong)] mono-num text-[14px] text-[var(--color-text-primary)] outline-none"
               />
             </div>
             <div>
@@ -791,7 +710,7 @@ export const RightInspector: React.FC = () => {
               <span className="text-[13.5px] text-[var(--color-text-secondary)]">Transpose</span>
               {transposePendingScore && (
                 <span
-                  className="text-[10.5px] px-1.5 py-0.5 rounded bg-[var(--color-lh)]/18 text-[var(--color-lh)] font-medium"
+                  className="text-[10.5px] px-1.5 py-0.5 rounded-sm bg-[var(--color-lh)]/18 text-[var(--color-lh-bright)] font-medium"
                   title="Click Re-Engrave Score to apply this transposition to the sheet music"
                 >
                   Re-Engrave
@@ -800,14 +719,14 @@ export const RightInspector: React.FC = () => {
             </div>
             <div
               onDoubleClick={() => setTranspose(0)}
-              className="surface-recessed flex items-center h-[30px] px-2 rounded-md gap-1.5"
+              className="flex items-center h-[30px] gap-1.5"
               title="Transpose semitones · Click Re-Engrave Score to transpose sheet music & key · Double-click to reset"
             >
               <button
                 type="button"
                 disabled={!currentSong}
                 onClick={() => setTranspose(transpose - 1)}
-                className="px-1 text-[15px] text-[var(--color-text-muted)] hover:text-white cursor-pointer disabled:opacity-40"
+                className="key inline-flex items-center justify-center w-7 h-7 rounded-full bg-[var(--fill-hover)] text-[15px] leading-none text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)] cursor-pointer disabled:opacity-40"
               >
                 −
               </button>
@@ -818,7 +737,7 @@ export const RightInspector: React.FC = () => {
                 type="button"
                 disabled={!currentSong}
                 onClick={() => setTranspose(transpose + 1)}
-                className="px-1 text-[15px] text-[var(--color-text-muted)] hover:text-white cursor-pointer disabled:opacity-40"
+                className="key inline-flex items-center justify-center w-7 h-7 rounded-full bg-[var(--fill-hover)] text-[15px] leading-none text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)] cursor-pointer disabled:opacity-40"
               >
                 +
               </button>
@@ -881,13 +800,13 @@ export const RightInspector: React.FC = () => {
             {scoreFingerings && (
               <div className="flex items-center justify-between text-[13.5px]">
                 <span className="text-[var(--color-text-muted)]">Hand Span</span>
-                <div className="surface-recessed flex p-[2px] rounded-md">
+                <div className="surface-recessed flex p-[2px] rounded-full">
                   {(["S", "M", "L"] as const).map((sz) => (
                     <button
                       key={sz}
                       onClick={() => setHandSize(sz)}
-                      className={`w-8 py-0.5 rounded-[4px] mono-num text-[12.5px] cursor-pointer ${
-                        handSize === sz ? "bg-[#2c2c32] text-white font-semibold" : "text-[var(--color-text-muted)]"
+                      className={`w-8 py-0.5 rounded-full mono-num text-[12.5px] cursor-pointer ${
+                        handSize === sz ? "key key-sm bg-[var(--fill-strong)] text-[var(--color-text-primary)] font-semibold" : "text-[var(--color-text-muted)]"
                       }`}
                     >
                       {sz}
@@ -933,7 +852,7 @@ export const RightInspector: React.FC = () => {
                 measure_split_points: measureSplitPoints,
               })
             }
-            className={`surface-raised w-full flex items-center justify-center gap-2 h-[38px] rounded-md hover:bg-[var(--color-bg-hover)] text-[14px] font-medium text-[var(--color-text-primary)] disabled:opacity-35 cursor-pointer transition-colors ${
+            className={`key surface-raised w-full flex items-center justify-center gap-2 h-[38px] rounded-md hover:bg-[var(--fill-hover)] text-[14px] font-medium text-[var(--color-text-primary)] disabled:opacity-35 cursor-pointer transition-colors ${
               transposePendingScore ? "border border-[var(--color-lh)]/55" : ""
             }`}
           >
@@ -946,12 +865,12 @@ export const RightInspector: React.FC = () => {
 
           {/* Confidence-Guided Uncertain Hands Review Stepper */}
           {currentSong && uncertainClusters.length > 0 && activeUncertain && (
-            <div className="rounded-md border border-[var(--color-lh)]/35 bg-[var(--color-bg-canvas)]/80 p-3 space-y-2.5">
+            <div className="rounded-md border border-[var(--color-lh)]/35 bg-[var(--fill)] p-3 space-y-2.5">
               <div className="flex items-center justify-between gap-2">
                 <span className="text-[12.5px] font-medium text-[var(--color-text-primary)]">
                   Review Uncertain Hands
                 </span>
-                <span className="mono-num text-[11.5px] text-[var(--color-lh)]">
+                <span className="mono-num text-[11.5px] text-[var(--color-lh-bright)]">
                   {(uncertainHandIdx % uncertainClusters.length) + 1} / {uncertainClusters.length}
                 </span>
               </div>
@@ -964,7 +883,7 @@ export const RightInspector: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => jumpToUncertainHand(uncertainHandIdx - 1, true)}
-                  className="surface-raised flex items-center justify-center h-[28px] rounded text-[var(--color-text-secondary)] hover:text-white cursor-pointer"
+                  className="key key-sm surface-raised flex items-center justify-center h-[28px] rounded-sm text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)] cursor-pointer"
                   title="Previous uncertain passage"
                 >
                   <ChevronLeft className="w-3.5 h-3.5" />
@@ -975,7 +894,7 @@ export const RightInspector: React.FC = () => {
                     jumpToUncertainHand(uncertainHandIdx, true);
                     void flipSelectedNoteHand();
                   }}
-                  className="surface-raised flex items-center justify-center gap-1 h-[28px] rounded text-[11.5px] text-[var(--color-text-primary)] hover:bg-[var(--color-bg-hover)] cursor-pointer"
+                  className="key key-sm surface-raised flex items-center justify-center gap-1 h-[28px] rounded-sm text-[11.5px] text-[var(--color-text-primary)] hover:bg-[var(--fill-hover)] cursor-pointer"
                   title="Flip selected passage hands [H]"
                 >
                   <ArrowLeftRight className="w-3 h-3" />
@@ -984,7 +903,7 @@ export const RightInspector: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => void confirmUncertainHandCluster(activeUncertain.noteIds)}
-                  className="surface-raised flex items-center justify-center gap-1 h-[28px] rounded text-[11.5px] text-[var(--color-midi-hit)] hover:bg-[var(--color-bg-hover)] cursor-pointer"
+                  className="key key-sm surface-raised flex items-center justify-center gap-1 h-[28px] rounded-sm text-[11.5px] text-[var(--tone-good)] hover:bg-[var(--fill-hover)] cursor-pointer"
                   title="Confirm hand assignment"
                 >
                   <Check className="w-3 h-3" />
@@ -993,7 +912,7 @@ export const RightInspector: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => jumpToUncertainHand(uncertainHandIdx + 1, true)}
-                  className="surface-raised flex items-center justify-center h-[28px] rounded text-[var(--color-text-secondary)] hover:text-white cursor-pointer"
+                  className="key key-sm surface-raised flex items-center justify-center h-[28px] rounded-sm text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)] cursor-pointer"
                   title="Next uncertain passage"
                 >
                   <ChevronRight className="w-3.5 h-3.5" />
@@ -1004,13 +923,13 @@ export const RightInspector: React.FC = () => {
 
           {/* Difficulty Grade Card + Heatmap Toggle */}
           {currentSong && difficulty && (
-            <div className="rounded-md border border-[var(--color-border-hairline)] bg-[var(--color-bg-canvas)]/75 p-3 space-y-2">
+            <div className="rounded-md border border-[var(--color-border-hairline)] bg-[var(--fill)] p-3 space-y-2">
               <div className="flex items-center justify-between gap-2">
                 <span className="inline-flex items-center gap-1.5 text-[12.5px] font-medium text-[var(--color-text-primary)]">
-                  <Gauge className="w-3.5 h-3.5 text-[var(--color-lh)]" />
+                  <Gauge className="w-3.5 h-3.5 text-[var(--color-lh-bright)]" />
                   Difficulty Estimate
                 </span>
-                <span className="mono-num text-[12px] font-semibold text-[#eceae4]">
+                <span className="mono-num text-[12px] font-semibold text-[var(--color-text-primary)]">
                   Henle {difficulty.henle}/9 · {difficulty.abrsm}
                 </span>
               </div>
@@ -1023,7 +942,7 @@ export const RightInspector: React.FC = () => {
                       const m = currentSong.measures.find((x) => x.number === difficulty.peakBar);
                       if (m) seek(m.start_sec);
                     }}
-                    className="text-[var(--color-lh)] hover:underline cursor-pointer"
+                    className="text-[var(--color-lh-bright)] hover:underline cursor-pointer"
                     title="Jump to hardest measure"
                   >
                     Peak: Bar {difficulty.peakBar}
@@ -1041,14 +960,14 @@ export const RightInspector: React.FC = () => {
 
           {/* Tap-to-Fix Rubato Beat Grid (Non-Destructive) */}
           {currentSong && (
-            <div className="rounded-md border border-[var(--color-border-hairline)] bg-[var(--color-bg-canvas)]/75 p-3 space-y-2">
+            <div className="rounded-md border border-[var(--color-border-hairline)] bg-[var(--fill)] p-3 space-y-2">
               <div className="flex items-center justify-between">
                 <span className="inline-flex items-center gap-1.5 text-[12.5px] font-medium text-[var(--color-text-primary)]">
-                  <Wand2 className="w-3.5 h-3.5 text-[var(--color-rh)]" />
+                  <Wand2 className="w-3.5 h-3.5 text-[var(--color-rh-bright)]" />
                   Tap-to-Fix Beat Grid
                 </span>
                 {tapGridActive && (
-                  <span className="mono-num text-[11.5px] text-[var(--color-midi-hit)]">
+                  <span className="mono-num text-[11.5px] text-[var(--tone-good)]">
                     {tappedBeats.length} taps{impliedTapBpm ? ` · ~${impliedTapBpm} BPM` : ""}
                   </span>
                 )}
@@ -1062,14 +981,14 @@ export const RightInspector: React.FC = () => {
                     setTapGridActive(true);
                     if (!isPlaying) togglePlay();
                   }}
-                  className="surface-recessed w-full h-[30px] rounded text-[12px] text-[var(--color-text-secondary)] hover:text-white hover:bg-[var(--color-bg-hover)] cursor-pointer"
+                  className="key surface-recessed w-full h-[30px] rounded-sm text-[12px] text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)] hover:bg-[var(--fill-hover)] cursor-pointer"
                 >
                   Tap Beats to Realign Barlines
                 </button>
               ) : (
                 <div className="space-y-2">
                   <p className="text-[11px] text-[var(--color-text-muted)] leading-snug">
-                    Press <strong className="text-white">T</strong> or click Tap on every beat while listening. Snaps cleanly to note onsets.
+                    Press <strong className="text-[var(--color-text-primary)]">T</strong> or click Tap on every beat while listening. Snaps cleanly to note onsets.
                   </p>
                   <div className="grid grid-cols-3 gap-1.5">
                     <button
@@ -1080,7 +999,7 @@ export const RightInspector: React.FC = () => {
                           prev.length && t - prev[prev.length - 1] < 0.14 ? prev : [...prev, t]
                         );
                       }}
-                      className="h-[30px] rounded bg-[#eceae4] hover:bg-white text-[#141416] text-[12px] font-semibold cursor-pointer"
+                      className="h-[30px] rounded-sm key key-ivory bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--accent-ink)] text-[12px] font-semibold cursor-pointer"
                     >
                       Tap (T)
                     </button>
@@ -1095,7 +1014,7 @@ export const RightInspector: React.FC = () => {
                           window.setTimeout(() => setTapNotice(null), 4000);
                         });
                       }}
-                      className="surface-raised h-[30px] rounded text-[12px] font-medium text-[var(--color-midi-hit)] disabled:opacity-40 cursor-pointer"
+                      className="key surface-raised h-[30px] rounded-sm text-[12px] font-medium text-[var(--tone-good)] disabled:opacity-40 cursor-pointer"
                     >
                       Apply
                     </button>
@@ -1105,14 +1024,14 @@ export const RightInspector: React.FC = () => {
                         setTapGridActive(false);
                         setTappedBeats([]);
                       }}
-                      className="surface-recessed h-[30px] rounded text-[12px] text-[var(--color-text-muted)] hover:text-white cursor-pointer"
+                      className="key surface-recessed h-[30px] rounded-sm text-[12px] text-[var(--color-text-muted)] hover:text-[var(--color-text-primary)] cursor-pointer"
                     >
                       Cancel
                     </button>
                   </div>
                 </div>
               )}
-              {tapNotice && <p className="text-[11px] text-[var(--color-midi-hit)]">{tapNotice}</p>}
+              {tapNotice && <p className="text-[11px] text-[var(--tone-good)]">{tapNotice}</p>}
             </div>
           )}
 
@@ -1129,7 +1048,7 @@ export const RightInspector: React.FC = () => {
                     window.setTimeout(() => setSectionNotice(null), 3500);
                   });
                 }}
-                className="surface-recessed w-full flex items-center justify-center gap-1.5 h-[32px] rounded-md hover:bg-[var(--color-bg-hover)] text-[12.5px] text-[var(--color-text-secondary)] hover:text-white cursor-pointer transition-colors"
+                className="key surface-recessed w-full flex items-center justify-center gap-1.5 h-[32px] rounded-md hover:bg-[var(--fill-hover)] text-[12.5px] text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)] cursor-pointer transition-colors"
                 title="Detects Intro, Section A/B, and Coda via chroma self-similarity"
               >
                 <BookmarkPlus className="w-3.5 h-3.5" />
@@ -1145,7 +1064,7 @@ export const RightInspector: React.FC = () => {
                     window.setTimeout(() => setJoinNotice(null), 3500);
                   });
                 }}
-                className="surface-recessed w-full flex items-center justify-center gap-1.5 h-[32px] rounded-md hover:bg-[var(--color-bg-hover)] text-[12.5px] text-[var(--color-text-secondary)] hover:text-white cursor-pointer transition-colors"
+                className="key surface-recessed w-full flex items-center justify-center gap-1.5 h-[32px] rounded-md hover:bg-[var(--fill-hover)] text-[12.5px] text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)] cursor-pointer transition-colors"
                 title="Merges tiny same-pitch gaps (<45ms) caused by transcription splits"
               >
                 <Merge className="w-3.5 h-3.5" />
@@ -1156,267 +1075,6 @@ export const RightInspector: React.FC = () => {
           )}
         </div>
       )}
-
-      {/* TAB 3: MIDI & HARDWARE ERGONOMICS */}
-      {inspectorTab === "midi" && <MidiHardwarePanel />}
-
-      {/* TAB 3: RESONA-AMT V1.0 TRANSCRIPTION */}
-      {inspectorTab === "ai" && (
-        <div className="flex-1 overflow-y-auto p-4 space-y-5">
-          <div>
-            <div className="text-[15px] font-medium text-[var(--color-text-primary)]">Resona-AMT V1.0</div>
-            <p className="text-[13px] text-[var(--color-text-muted)] mt-1 leading-relaxed">
-              {system?.gpu_name ?? "Local CPU"} · Settings apply to your next imported audio recording.
-            </p>
-          </div>
-
-          <div className="space-y-2">
-            <span className="block text-[13px] text-[var(--color-text-secondary)]">Transcription Mode</span>
-            <div className="surface-recessed grid grid-cols-2 p-[3px] rounded-md">
-              <button
-                onClick={() => setTranscribeOpts({ tta: false })}
-                className={`py-2 rounded-[4px] text-[13px] font-medium cursor-pointer transition-colors ${
-                  !transcribeOpts.tta ? "bg-[#2a2a30] text-[var(--color-text-primary)]" : "text-[var(--color-text-muted)]"
-                }`}
-              >
-                Fast (1-pass)
-              </button>
-              <button
-                onClick={() => setTranscribeOpts({ tta: true })}
-                className={`py-2 rounded-[4px] text-[13px] font-medium cursor-pointer transition-colors ${
-                  transcribeOpts.tta ? "bg-[#2a2a30] text-[var(--color-text-primary)]" : "text-[var(--color-text-muted)]"
-                }`}
-              >
-                Studio (3× TTA)
-              </button>
-            </div>
-          </div>
-
-          <div className="space-y-2">
-            <div className="flex justify-between text-[13.5px]">
-              <span className="text-[var(--color-text-secondary)]">Note Sensitivity</span>
-              <span className="mono-num text-[var(--color-text-primary)]">
-                {transcribeOpts.note_bias >= 0 ? `+${transcribeOpts.note_bias.toFixed(1)}` : transcribeOpts.note_bias.toFixed(1)}
-              </span>
-            </div>
-            <StudioSlider
-              min={-1.0}
-              max={3.0}
-              step={0.1}
-              defaultValue={1.2}
-              value={transcribeOpts.note_bias}
-              onChange={(v) => setTranscribeOpts({ note_bias: v })}
-              className="w-full"
-              title="Calibrated V1.0 default is +1.2"
-            />
-          </div>
-
-          <StudioSwitch
-            label="Rubato Beat-Track"
-            description="Tracks real pianist tempo changes for cleaner barlines"
-            checked={transcribeOpts.rubato_beat_track}
-            onChange={(v) => setTranscribeOpts({ rubato_beat_track: v })}
-          />
-
-          <div className="space-y-2.5">
-            <StudioSwitch
-              label="Isolate Piano from Full Mix"
-              description="Separates piano out of pop, anime, or band tracks before transcribing"
-              checked={transcribeOpts.isolate_piano}
-              onChange={(v) => setTranscribeOpts({ isolate_piano: v })}
-            />
-
-            {transcribeOpts.isolate_piano && (
-              <div className="space-y-2 pl-2.5 border-l border-[var(--color-border-hairline)]">
-                <div className="space-y-1.5">
-                  <span className="block text-[12.5px] text-[var(--color-text-secondary)]">Stem Model</span>
-                  <StudioSelect<StemModelId>
-                    value={transcribeOpts.stem_model}
-                    className="w-full"
-                    options={[
-                      { value: "bs_roformer_sw", label: "BS-RoFormer SW (Best)" },
-                      { value: "htdemucs_6s", label: "HTDemucs 6s (Fast)" },
-                    ]}
-                    onChange={(v) => setTranscribeOpts({ stem_model: v })}
-                  />
-                </div>
-                {stemPlugin && stemPlugin.status !== "ready" && (
-                  <div className="flex items-center justify-between gap-2 rounded-md border border-[var(--color-lh)]/35 bg-[var(--color-lh)]/10 px-2.5 py-2">
-                    <span className="text-[11.5px] text-[var(--color-text-primary)] leading-snug">
-                      Add-on required (~350 MB)
-                    </span>
-                    <button
-                      type="button"
-                      disabled={stemPlugin.install_status === "installing"}
-                      onClick={() => void installPlugin("stem_separator")}
-                      className="surface-raised inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-medium text-[var(--color-text-primary)] hover:bg-[var(--color-bg-hover)] disabled:opacity-50 cursor-pointer shrink-0"
-                    >
-                      {stemPlugin.install_status === "installing" ? (
-                        <Loader2 className="w-3 h-3 animate-spin" />
-                      ) : (
-                        <Download className="w-3 h-3" />
-                      )}
-                      {stemPlugin.install_status === "installing" ? "Installing" : "Install"}
-                    </button>
-                  </div>
-                )}
-              </div>
-            )}
-          </div>
-
-          <div className="space-y-2">
-            <StudioSwitch
-              label="Extend Notes by Pedal"
-              description="Extends note durations using predicted CC64 sustain"
-              checked={transcribeOpts.extend_pedal}
-              onChange={(v) => setTranscribeOpts({ extend_pedal: v })}
-            />
-            {currentSong &&
-              (currentSong.pedals?.length ?? 0) > 0 &&
-              !currentSong.settings?.extend_pedal && (
-                <button
-                  type="button"
-                  disabled={Boolean(busyMessage)}
-                  onClick={() => void applyPedalSustainToCurrentSong()}
-                  className="surface-raised w-full flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-md text-[12px] font-medium text-[var(--color-text-primary)] hover:bg-[var(--color-bg-hover)] disabled:opacity-50 cursor-pointer"
-                >
-                  Apply Sustain Pedal to Current Song
-                </button>
-              )}
-          </div>
-
-          <div className="flex items-center justify-between gap-2 pt-1">
-            <span className="text-[13.5px] text-[var(--color-text-secondary)]">Device</span>
-            <StudioSelect<"cuda" | "cpu">
-              value={transcribeOpts.device}
-              className="w-[146px]"
-              options={
-                system?.cuda_available
-                  ? [
-                      { value: "cuda", label: system.gpu_backend === "rocm" ? "AMD GPU" : "NVIDIA GPU" },
-                      { value: "cpu", label: "CPU" },
-                    ]
-                  : [{ value: "cpu", label: "CPU" }]
-              }
-              onChange={(v) => setTranscribeOpts({ device: v })}
-            />
-          </div>
-
-          {plugins.length > 0 && (
-            <>
-              <div className="h-px bg-[var(--color-border-hairline)]" />
-              <div className="space-y-2.5">
-                <div className="flex items-center justify-between">
-                  <span className="text-[12px] font-medium uppercase tracking-[0.06em] text-[var(--color-text-muted)]">
-                    Local Add-Ons
-                  </span>
-                  <span className="text-[11.5px] text-[var(--color-text-muted)]">100% offline</span>
-                </div>
-                <div className="space-y-2">
-                  {plugins.map((p) => {
-                    const installing = p.install_status === "installing";
-                    const dotColor =
-                      p.status === "ready"
-                        ? "bg-[var(--color-midi-hit)]"
-                        : p.status === "needs_ffmpeg"
-                        ? "bg-[var(--color-midi-miss)]"
-                        : "bg-[var(--color-lh)]";
-                    const statusLabel =
-                      installing
-                        ? "Installing"
-                        : p.status === "ready"
-                        ? "Ready"
-                        : p.status === "needs_ffmpeg"
-                        ? "Needs FFmpeg"
-                        : "Optional";
-                    return (
-                      <div
-                        key={p.id}
-                        className="rounded-md border border-[var(--color-border-hairline)] bg-[var(--color-bg-canvas)]/70 p-2.5 space-y-1.5"
-                      >
-                        <div className="flex items-center justify-between gap-2">
-                          <div className="flex items-center gap-1.5 min-w-0">
-                            <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${dotColor}`} />
-                            <span className="text-[13px] font-medium text-[var(--color-text-primary)] truncate">
-                              {p.name}
-                            </span>
-                          </div>
-                          <span className="mono-num text-[11px] text-[var(--color-text-muted)] shrink-0">
-                            {p.size_label}
-                          </span>
-                        </div>
-                        <p className="text-[11.5px] text-[var(--color-text-muted)] leading-snug">
-                          {p.install_message || p.detail}
-                        </p>
-                        <div className="flex items-center justify-between pt-0.5">
-                          <span className="text-[11px] text-[var(--color-text-secondary)]">{statusLabel}</span>
-                          <div className="flex items-center gap-1.5">
-                            {p.status === "needs_ffmpeg" && p.help_url && (
-                              <a
-                                href={p.help_url}
-                                target="_blank"
-                                rel="noreferrer"
-                                className="inline-flex items-center gap-1 text-[11px] text-[var(--color-rh)] hover:underline"
-                              >
-                                Get FFmpeg <ExternalLink className="w-3 h-3" />
-                              </a>
-                            )}
-                            {p.can_install && (
-                              <button
-                                disabled={installing}
-                                onClick={() => void installPlugin(p.id)}
-                                className="surface-raised inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11.5px] text-[var(--color-text-primary)] hover:bg-[var(--color-bg-hover)] disabled:opacity-50 cursor-pointer"
-                              >
-                                {installing ? (
-                                  <Loader2 className="w-3 h-3 animate-spin" />
-                                ) : (
-                                  <Download className="w-3 h-3" />
-                                )}
-                                {installing ? "Installing..." : "Install"}
-                              </button>
-                            )}
-                          </div>
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              </div>
-            </>
-          )}
-
-          <div className="h-px bg-[var(--color-border-hairline)]" />
-          <div className="flex items-center justify-between gap-2 pt-0.5">
-            <span className="mono-num text-[11.5px] text-[var(--color-text-muted)]">
-              Resona Studio {appVersion ? `v${appVersion}` : ""}
-            </span>
-            {updateInfo?.update_available ? (
-              <button
-                type="button"
-                onClick={() => setUpdateModalOpen(true)}
-                className="inline-flex items-center gap-1 px-2 py-1 rounded bg-[#48b884]/14 hover:bg-[#48b884]/22 border border-[#48b884]/35 text-[#68c99a] text-[11.5px] font-medium cursor-pointer transition-colors"
-              >
-                <ArrowUpCircle className="w-3 h-3" />
-                Update v{updateInfo.latest_version}
-              </button>
-            ) : (
-              <button
-                type="button"
-                disabled={updateStatus === "checking"}
-                onClick={() => void checkForUpdates({ manual: true })}
-                className="inline-flex items-center gap-1 text-[11.5px] text-[var(--color-text-secondary)] hover:text-white disabled:opacity-50 cursor-pointer transition-colors"
-              >
-                {updateStatus === "checking" ? (
-                  <Loader2 className="w-3 h-3 animate-spin" />
-                ) : (
-                  <RefreshCw className="w-3 h-3" />
-                )}
-                {updateStatus === "checking" ? "Checking..." : "Check for updates"}
-              </button>
-            )}
-          </div>
-        </div>
-      )}
-    </aside>
+    </Glass>
   );
 };

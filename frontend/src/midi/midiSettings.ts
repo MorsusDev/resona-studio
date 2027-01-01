@@ -18,12 +18,18 @@ export type VelocityCurveId = "soft" | "linear" | "heavy";
 export type HalfPedalCurveId = "linear" | "early" | "late";
 export type MidiOutputMode = "off" | "playback" | "guide_lights";
 export type KeyboardRangePreset = "88" | "73" | "61" | "49" | "custom";
-export type HandPaletteId = "classic" | "colorblind_blue_orange" | "emerald_amber" | "violet_gold";
+export type HandPaletteId = "classic" | "colorblind_blue_orange" | "emerald_amber" | "violet_gold"
+  | "ice_coral"
+  | "rose_brass"
+  | "violet_lime"
+  | "indigo_sun"
+  | "lilac_peach"
+  | "pearl_slate"
+  | "custom";
 
 export interface HandPalette {
   id: HandPaletteId;
   label: string;
-  colorblindSafe: boolean;
   rhCss: string;
   rhBrightCss: string;
   rhDimCss: string;
@@ -36,11 +42,60 @@ export interface HandPalette {
   lhBrightHex: number;
 }
 
+const channels = (css: string): number[] => [1, 3, 5].map((i) => parseInt(css.slice(i, i + 2), 16));
+const mix = (css: string, toward: number, amount: number): string =>
+  `#${channels(css)
+    .map((v) => Math.round(v + (toward - v) * amount).toString(16).padStart(2, "0"))
+    .join("")}`;
+const luminance = (css: string): number => {
+  const [r, g, b] = channels(css).map((v) => {
+    const n = v / 255;
+    return n <= 0.04045 ? n / 12.92 : ((n + 0.055) / 1.055) ** 2.4;
+  });
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+};
+const contrast = (x: string, y: string): number => {
+  const [hi, lo] = [luminance(x), luminance(y)].sort((m, n) => n - m);
+  return (hi + 0.05) / (lo + 0.05);
+};
+const hexNumber = (css: string): number => parseInt(css.slice(1), 16);
+
+/** Full palette from two colours, kept readable on the dark stage and on the darkest light paper. */
+function makePalette(id: HandPaletteId, label: string, rh: string, lh: string): HandPalette {
+  const onStage = (css: string) => {
+    let out = css;
+    for (let i = 0; i < 20 && contrast(out, "#190d1e") < 3.5; i++) out = mix(out, 255, 0.08);
+    return out;
+  };
+  const onPaper = (css: string) => {
+    let out = mix(css, 0, 0.2);
+    for (let i = 0; i < 20 && contrast(out, "#dfdedb") < 3.2; i++) out = mix(out, 0, 0.08);
+    return out;
+  };
+  const r = onStage(rh);
+  const l = onStage(lh);
+  const rb = mix(r, 255, 0.28);
+  const lb = mix(l, 255, 0.28);
+  return {
+    id,
+    label,
+    rhCss: r,
+    rhBrightCss: rb,
+    rhDimCss: onPaper(rh),
+    lhCss: l,
+    lhBrightCss: lb,
+    lhDimCss: onPaper(lh),
+    rhHex: hexNumber(r),
+    rhBrightHex: hexNumber(rb),
+    lhHex: hexNumber(l),
+    lhBrightHex: hexNumber(lb),
+  };
+}
+
 export const HAND_PALETTES: ReadonlyArray<HandPalette> = [
   {
     id: "classic",
     label: "Cerulean / Honey",
-    colorblindSafe: true,
     rhCss: "#6fa3d6",
     rhBrightCss: "#8dbbe6",
     rhDimCss: "#4c7ba8",
@@ -55,7 +110,6 @@ export const HAND_PALETTES: ReadonlyArray<HandPalette> = [
   {
     id: "colorblind_blue_orange",
     label: "Okabe Blue / Vermilion",
-    colorblindSafe: true,
     rhCss: "#3b8eea",
     rhBrightCss: "#6cb1ff",
     rhDimCss: "#2563ab",
@@ -70,7 +124,6 @@ export const HAND_PALETTES: ReadonlyArray<HandPalette> = [
   {
     id: "emerald_amber",
     label: "Teal / Gold",
-    colorblindSafe: true,
     rhCss: "#3fb8a8",
     rhBrightCss: "#6fd8c9",
     rhDimCss: "#288578",
@@ -85,7 +138,6 @@ export const HAND_PALETTES: ReadonlyArray<HandPalette> = [
   {
     id: "violet_gold",
     label: "Sky / Rose",
-    colorblindSafe: true,
     rhCss: "#5fa8e8",
     rhBrightCss: "#8ec6f7",
     rhDimCss: "#3b79b0",
@@ -97,7 +149,21 @@ export const HAND_PALETTES: ReadonlyArray<HandPalette> = [
     lhHex: 0xd96c9e,
     lhBrightHex: 0xf092bd,
   },
+  makePalette("ice_coral", "Ice / Coral", "#7fd0ee", "#f0806a"),
+  makePalette("rose_brass", "Rose / Brass", "#e58aa8", "#cfa64c"),
+  makePalette("violet_lime", "Violet / Lime", "#a58bf0", "#b9d154"),
+  makePalette("indigo_sun", "Indigo / Sun", "#7f8cf5", "#f2c94c"),
+  makePalette("lilac_peach", "Lilac / Peach", "#b79ae8", "#f0a57a"),
+  makePalette("pearl_slate", "Pearl / Slate", "#e8e4da", "#8d93a3"),
 ];
+
+export const DEFAULT_CUSTOM_HANDS = { rh: "#6fa3d6", lh: "#d8964e" };
+let customPalette = makePalette("custom", "Custom", DEFAULT_CUSTOM_HANDS.rh, DEFAULT_CUSTOM_HANDS.lh);
+
+export function setCustomHandColors(rh: string, lh: string): void {
+  const valid = /^#[0-9a-f]{6}$/i;
+  if (valid.test(rh) && valid.test(lh)) customPalette = makePalette("custom", "Custom", rh, lh);
+}
 
 export const KEYBOARD_PRESETS: Record<Exclude<KeyboardRangePreset, "custom">, { low: number; high: number; label: string }> = {
   "88": { low: 21, high: 108, label: "88 keys (A0–C8)" },
@@ -126,6 +192,8 @@ export interface PianistHardwareSettings {
   localControlOff: boolean;
   noteNaming: NoteNamingSystem;
   handPaletteId: HandPaletteId;
+  handCustomRh: string;
+  handCustomLh: string;
   showHandBadges: boolean;
   pedalTurnerEnabled: boolean;
   pedalTurnerDebounceMs: number;
@@ -163,6 +231,8 @@ export const DEFAULT_HARDWARE_SETTINGS: PianistHardwareSettings = {
   localControlOff: false,
   noteNaming: "english",
   handPaletteId: "classic",
+  handCustomRh: DEFAULT_CUSTOM_HANDS.rh,
+  handCustomLh: DEFAULT_CUSTOM_HANDS.lh,
   showHandBadges: false,
   pedalTurnerEnabled: true,
   pedalTurnerDebounceMs: 280,
@@ -205,6 +275,7 @@ export function saveHardwareSettings(settings: PianistHardwareSettings): void {
 }
 
 export function getHandPalette(id: HandPaletteId): HandPalette {
+  if (id === "custom") return customPalette;
   return HAND_PALETTES.find((p) => p.id === id) ?? HAND_PALETTES[0];
 }
 

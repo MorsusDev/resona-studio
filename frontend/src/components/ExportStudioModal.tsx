@@ -14,6 +14,8 @@ import {
   type ExportProgress,
   type ParticleFxStyle,
 } from "../audio/studioExporter";
+import { stageCss } from "../appearance";
+import { getHandPalette } from "../midi/midiSettings";
 import { useStudioStore } from "../store/studioStore";
 import { StudioSwitch } from "./ui/StudioControls";
 
@@ -76,6 +78,8 @@ export const ExportStudioModal: React.FC = () => {
       lookaheadSec: rollLookaheadSec,
       includeLabels,
       includeAudio,
+      palette: getHandPalette(useStudioStore.getState().hardware.handPaletteId),
+      stageColor: stageCss(useStudioStore.getState().appearance.stage),
     };
 
     try {
@@ -106,13 +110,13 @@ export const ExportStudioModal: React.FC = () => {
         className="surface-popover w-[490px] max-w-[94vw] rounded-xl overflow-hidden flex flex-col"
       >
         <div className="flex items-center justify-between px-5 h-[54px] border-b border-[var(--color-border-hairline)]">
-          <div className="surface-recessed flex p-[3px] rounded-md">
+          <div className="surface-recessed flex p-[3px] rounded-full">
             <button
               disabled={running}
               onClick={() => setExportModal("mp4")}
-              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-[4px] text-[13.5px] font-medium cursor-pointer transition-colors ${
+              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-full text-[13.5px] font-medium cursor-pointer transition-colors ${
                 mode === "mp4"
-                  ? "bg-[#2a2a30] text-[var(--color-text-primary)]"
+                  ? "key key-sm bg-[var(--fill-strong)] text-[var(--color-text-primary)]"
                   : "text-[var(--color-text-muted)] hover:text-[var(--color-text-secondary)]"
               }`}
             >
@@ -122,9 +126,9 @@ export const ExportStudioModal: React.FC = () => {
             <button
               disabled={running}
               onClick={() => setExportModal("wav")}
-              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-[4px] text-[13.5px] font-medium cursor-pointer transition-colors ${
+              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-full text-[13.5px] font-medium cursor-pointer transition-colors ${
                 mode === "wav"
-                  ? "bg-[#2a2a30] text-[var(--color-text-primary)]"
+                  ? "key key-sm bg-[var(--fill-strong)] text-[var(--color-text-primary)]"
                   : "text-[var(--color-text-muted)] hover:text-[var(--color-text-secondary)]"
               }`}
             >
@@ -134,7 +138,7 @@ export const ExportStudioModal: React.FC = () => {
           </div>
           <button
             onClick={handleClose}
-            className="p-1.5 rounded-md text-[var(--color-text-muted)] hover:text-white hover:bg-[var(--color-bg-hover)] cursor-pointer"
+            className="p-1.5 rounded-md text-[var(--color-text-muted)] hover:text-[var(--color-text-primary)] hover:bg-[var(--fill-hover)] cursor-pointer"
           >
             <X className="w-4 h-4" />
           </button>
@@ -154,7 +158,7 @@ export const ExportStudioModal: React.FC = () => {
             <div className="space-y-3.5">
               <div className="flex items-center justify-between text-[13.5px]">
                 <span className="text-[var(--color-text-secondary)]">Format</span>
-                <div className="surface-recessed flex p-[2px] rounded-md">
+                <div className="surface-recessed flex p-[2px] rounded-full">
                   {(
                     [
                       { id: "16:9", label: "16:9 Landscape" },
@@ -165,8 +169,8 @@ export const ExportStudioModal: React.FC = () => {
                       key={ar.id}
                       disabled={running}
                       onClick={() => setAspectRatio(ar.id)}
-                      className={`px-2.5 py-1 rounded-[4px] text-[12.5px] cursor-pointer ${
-                        aspectRatio === ar.id ? "bg-[#2c2c32] text-white font-medium" : "text-[var(--color-text-muted)]"
+                      className={`px-2.5 py-1 rounded-full text-[12.5px] cursor-pointer ${
+                        aspectRatio === ar.id ? "key key-sm bg-[var(--fill-strong)] text-[var(--color-text-primary)] font-medium" : "text-[var(--color-text-muted)]"
                       }`}
                     >
                       {ar.label}
@@ -177,7 +181,7 @@ export const ExportStudioModal: React.FC = () => {
 
               <div className="flex items-center justify-between text-[13.5px]">
                 <span className="text-[var(--color-text-secondary)]">Particle FX</span>
-                <div className="surface-recessed flex p-[2px] rounded-md">
+                <div className="surface-recessed flex p-[2px] rounded-full">
                   {(
                     [
                       { id: "embers", label: "Embers" },
@@ -190,8 +194,8 @@ export const ExportStudioModal: React.FC = () => {
                       key={fx.id}
                       disabled={running}
                       onClick={() => setParticleStyle(fx.id)}
-                      className={`px-2 py-1 rounded-[4px] text-[12px] cursor-pointer ${
-                        particleStyle === fx.id ? "bg-[#2c2c32] text-white font-medium" : "text-[var(--color-text-muted)]"
+                      className={`px-2 py-1 rounded-full text-[12px] cursor-pointer ${
+                        particleStyle === fx.id ? "key key-sm bg-[var(--fill-strong)] text-[var(--color-text-primary)] font-medium" : "text-[var(--color-text-muted)]"
                       }`}
                     >
                       {fx.label}
@@ -202,14 +206,14 @@ export const ExportStudioModal: React.FC = () => {
 
               <div className="flex items-center justify-between text-[13.5px]">
                 <span className="text-[var(--color-text-secondary)]">Resolution</span>
-                <div className="surface-recessed flex p-[2px] rounded-md">
+                <div className="surface-recessed flex p-[2px] rounded-full">
                   {(["1080p", "720p"] as const).map((r) => (
                     <button
                       key={r}
                       disabled={running}
                       onClick={() => setResolution(r)}
-                      className={`px-3 py-1 rounded-[4px] mono-num text-[13px] cursor-pointer ${
-                        resolution === r ? "bg-[#2c2c32] text-white font-medium" : "text-[var(--color-text-muted)]"
+                      className={`px-3 py-1 rounded-full mono-num text-[13px] cursor-pointer ${
+                        resolution === r ? "key key-sm bg-[var(--fill-strong)] text-[var(--color-text-primary)] font-medium" : "text-[var(--color-text-muted)]"
                       }`}
                     >
                       {r === "1080p" ? "1080p HD" : "720p Fast"}
@@ -220,14 +224,14 @@ export const ExportStudioModal: React.FC = () => {
 
               <div className="flex items-center justify-between text-[13.5px]">
                 <span className="text-[var(--color-text-secondary)]">Frame Rate</span>
-                <div className="surface-recessed flex p-[2px] rounded-md">
+                <div className="surface-recessed flex p-[2px] rounded-full">
                   {([60, 30] as const).map((f) => (
                     <button
                       key={f}
                       disabled={running}
                       onClick={() => setFps(f)}
-                      className={`px-3 py-1 rounded-[4px] mono-num text-[13px] cursor-pointer ${
-                        fps === f ? "bg-[#2c2c32] text-white font-medium" : "text-[var(--color-text-muted)]"
+                      className={`px-3 py-1 rounded-full mono-num text-[13px] cursor-pointer ${
+                        fps === f ? "key key-sm bg-[var(--fill-strong)] text-[var(--color-text-primary)] font-medium" : "text-[var(--color-text-muted)]"
                       }`}
                     >
                       {f} fps
@@ -266,9 +270,9 @@ export const ExportStudioModal: React.FC = () => {
                 <span className="text-[var(--color-text-secondary)] truncate">{progress.stage}</span>
                 <span className="mono-num text-[var(--color-text-primary)] font-medium">{progress.percent}%</span>
               </div>
-              <div className="w-full h-1.5 rounded-full bg-white/10 overflow-hidden">
+              <div className="w-full h-1.5 rounded-full bg-[var(--fill-hover)] overflow-hidden">
                 <div
-                  className="h-full bg-[#eceae4] transition-all duration-150"
+                  className="h-full bg-[var(--color-text-primary)] transition-all duration-150"
                   style={{ width: `${progress.percent}%` }}
                 />
               </div>
@@ -276,7 +280,7 @@ export const ExportStudioModal: React.FC = () => {
           )}
 
           {error && (
-            <div className="p-3 rounded-md bg-[#df5757]/12 border border-[#df5757]/35 text-[13px] text-[#f28585]">
+            <div className="p-3 rounded-md bg-[var(--color-record)]/12 border border-[var(--color-record)]/35 text-[13px] text-[var(--tone-bad)]">
               {error}
             </div>
           )}
@@ -284,14 +288,14 @@ export const ExportStudioModal: React.FC = () => {
           <div className="flex items-center justify-end gap-2.5 pt-2">
             <button
               onClick={handleClose}
-              className="surface-raised h-[36px] px-4 rounded-md hover:bg-[var(--color-bg-hover)] text-[13.5px] text-[var(--color-text-secondary)] cursor-pointer"
+              className="key surface-raised h-[36px] px-4 rounded-md hover:bg-[var(--fill-hover)] text-[13.5px] text-[var(--color-text-secondary)] cursor-pointer"
             >
               {running ? "Cancel" : "Close"}
             </button>
             <button
               disabled={running}
               onClick={() => void handleStart()}
-              className="inline-flex items-center gap-2 h-[36px] px-4 rounded-md bg-[#eceae4] hover:bg-white text-[#141416] text-[13.5px] font-semibold disabled:opacity-45 cursor-pointer"
+              className="inline-flex items-center gap-2 h-[36px] px-4 rounded-md key key-ivory bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--accent-ink)] text-[13.5px] font-semibold disabled:opacity-45 cursor-pointer"
             >
               <Download className="w-4 h-4" />
               {running ? "Rendering..." : mode === "mp4" ? `Export ${resolution} MP4` : "Export Studio WAV"}

@@ -1,3 +1,11 @@
+import {
+  applyAppearance,
+  loadAppearance,
+  saveAppearance,
+  type Appearance,
+  type PaperId,
+  type RollFxPreset,
+} from "../appearance";
 import { create } from "zustand";
 import {
   api,
@@ -43,6 +51,7 @@ import {
 import type { GeneratedExercise } from "../midi/pianistTrainers";
 import {
   applyHandPaletteCss,
+  setCustomHandColors,
   centsToA4Hz,
   KEYBOARD_PRESETS,
   loadHardwareSettings,
@@ -72,10 +81,10 @@ import {
 } from "./scoreRules";
 
 export type LayoutMode = "split" | "sheet" | "waterfall";
-export type LeftTab = "library" | "metronome" | "chords" | "journal";
-export type InspectorTab = "mix" | "score" | "midi" | "ai";
+export type { RollFxPreset };
+export type LeftTab = "library" | "metronome" | "chords" | "journal" | "midi" | "ai" | "appearance";
+export type InspectorTab = "practice" | "mix" | "score";
 export type ScoreFont = "Leland" | "Bravura" | "Petaluma";
-export type RollFxPreset = "cinema" | "studio" | "minimal";
 export type PracticeStageMode = "play_along" | "spotlight";
 export type SpotlightTier = "rehearsal" | "interpretation" | "recital";
 export type ReviewPlaybackMode = "both" | "take" | "score";
@@ -270,6 +279,7 @@ interface StudioState {
   scoreFont: ScoreFont;
   leftOpen: boolean;
   rightOpen: boolean;
+  appearance: Appearance;
   darkSheetPaper: boolean;
   showPitchLabels: boolean;
   showPerformanceCurves: boolean;
@@ -386,6 +396,7 @@ interface StudioState {
   setScoreFont: (font: ScoreFont) => void;
   toggleLeft: () => void;
   toggleRight: () => void;
+  setAppearance: (partial: Partial<Appearance>) => void;
   toggleDarkSheetPaper: () => void;
   togglePitchLabels: () => void;
   togglePerformanceCurves: () => void;
@@ -569,7 +580,12 @@ const initialHardware = loadHardwareSettings();
 const initialUpdatePrefs = loadUpdatePrefs();
 masterClock.setPreferredLatencyHint(initialHardware.latencyMode);
 setActiveNoteNaming(initialHardware.noteNaming);
+setCustomHandColors(initialHardware.handCustomRh, initialHardware.handCustomLh);
 applyHandPaletteCss(initialHardware.handPaletteId);
+const initialAppearance = loadAppearance();
+applyAppearance(initialAppearance);
+/** Paper to return to when dark paper is switched off */
+let lastLightPaper: PaperId = initialAppearance.paper === "dark" ? "ivory" : initialAppearance.paper;
 
 export const useStudioStore = create<StudioState>((set, get) => {
   pianoEngine.setListeners({
@@ -738,15 +754,16 @@ export const useStudioStore = create<StudioState>((set, get) => {
 
     layout: "split",
     leftTab: "library",
-    inspectorTab: "mix",
+    inspectorTab: "practice",
     scoreFont: "Leland",
     leftOpen: true,
-    rightOpen: true,
-    darkSheetPaper: false,
+    rightOpen: false,
+    appearance: initialAppearance,
+    darkSheetPaper: initialAppearance.paper === "dark",
     showPitchLabels: true,
     showPerformanceCurves: false,
     annotateMode: false,
-    rollFxPreset: "cinema",
+    rollFxPreset: initialAppearance.fx,
     scaleRootPc: 0,
     scaleName: "None",
     theoryHighlightPitches: [],
@@ -1796,11 +1813,18 @@ export const useStudioStore = create<StudioState>((set, get) => {
     setScoreFont: (scoreFont) => set({ scoreFont }),
     toggleLeft: () => set((s) => ({ leftOpen: !s.leftOpen })),
     toggleRight: () => set((s) => ({ rightOpen: !s.rightOpen })),
-    toggleDarkSheetPaper: () => set((s) => ({ darkSheetPaper: !s.darkSheetPaper })),
+    setAppearance: (partial) => {
+      const look = { ...get().appearance, ...partial };
+      if (look.paper !== "dark") lastLightPaper = look.paper;
+      applyAppearance(look);
+      saveAppearance(look);
+      set({ appearance: look, darkSheetPaper: look.paper === "dark", rollFxPreset: look.fx });
+    },
+    toggleDarkSheetPaper: () => get().setAppearance({ paper: get().darkSheetPaper ? lastLightPaper : "dark" }),
     togglePitchLabels: () => set((s) => ({ showPitchLabels: !s.showPitchLabels })),
     togglePerformanceCurves: () => set((s) => ({ showPerformanceCurves: !s.showPerformanceCurves })),
     setAnnotateMode: (annotateMode) => set({ annotateMode }),
-    setRollFxPreset: (rollFxPreset) => set({ rollFxPreset }),
+    setRollFxPreset: (fx) => get().setAppearance({ fx }),
     setScaleOverlay: (scaleRootPc, scaleName) => set({ scaleRootPc, scaleName }),
     setCommandPaletteOpen: (commandPaletteOpen) => set({ commandPaletteOpen }),
     setTranscribeOpts: (partial) => set((s) => ({ transcribeOpts: { ...s.transcribeOpts, ...partial } })),
@@ -2281,7 +2305,8 @@ export const useStudioStore = create<StudioState>((set, get) => {
       if (partial.noteNaming && partial.noteNaming !== prev.noteNaming) {
         setActiveNoteNaming(next.noteNaming);
       }
-      if (partial.handPaletteId && partial.handPaletteId !== prev.handPaletteId) {
+      if (partial.handPaletteId || partial.handCustomRh || partial.handCustomLh) {
+        setCustomHandColors(next.handCustomRh, next.handCustomLh);
         applyHandPaletteCss(next.handPaletteId);
       }
       if ("midiOutputPort" in partial && partial.midiOutputPort !== prev.midiOutputPort) {

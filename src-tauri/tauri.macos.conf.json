@@ -14,12 +14,11 @@
         "resizable": true,
         "dragDropEnabled": false,
         "backgroundColor": "#111114",
-        "theme": "Dark",
         "titleBarStyle": "Overlay",
         "hiddenTitle": true,
         "trafficLightPosition": {
           "x": 16,
-          "y": 20
+          "y": 30
         }
       }
     ]
