@@ -12,8 +12,49 @@ permissions:
   contents: write
 
 jobs:
+  # Create the draft once, before the parallel builds. Otherwise two builds can each find no release,
+  # create their own draft and split the files between them (happened in v1.2.2).
+  create-draft:
+    name: Create draft release
+    runs-on: ubuntu-latest
+    steps:
+      - name: Create the draft if it does not exist yet
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG_NAME: ${{ inputs.tag_name || github.ref_name }}
+          REPO: ${{ github.repository }}
+          TARGET_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          count_releases() {
+            gh api --paginate "repos/$REPO/releases" --jq '.[].tag_name' | grep -Fxc "$TAG_NAME" || true
+          }
+          if [ "$(count_releases)" -eq 0 ]; then
+            cat > notes.md <<'NOTES'
+          Native desktop builds for Windows, macOS, and Linux.
+
+          macOS note: because this open-source build uses an ad-hoc signature without Apple notarization, run `xattr -dr com.apple.quarantine "/Applications/Resona Studio.app"` (or open via System Settings > Privacy & Security > Open Anyway) after dragging the app into Applications.
+
+          Linux note: make the AppImage executable once with `chmod +x Resona.Studio_*.AppImage` (or install the `.deb` on Ubuntu/Debian/Mint).
+          NOTES
+            gh release create "$TAG_NAME" --repo "$REPO" --draft --target "$TARGET_SHA" \
+              --title "Resona Studio $TAG_NAME" --notes-file notes.md
+          fi
+          # The release list can lag a moment behind, so wait until exactly one is visible
+          for _ in $(seq 1 10); do
+            FOUND=$(count_releases)
+            [ "$FOUND" -eq 1 ] && break
+            sleep 3
+          done
+          if [ "$FOUND" -ne 1 ]; then
+            echo "::error::Expected exactly one release for $TAG_NAME, found $FOUND"
+            exit 1
+          fi
+          echo "One release ready for $TAG_NAME."
+
   build-tauri:
     name: Build (${{ matrix.label }})
+    needs: [create-draft]
     runs-on: ${{ matrix.platform }}
     strategy:
       fail-fast: false
@@ -125,7 +166,6 @@ jobs:
           args: ${{ matrix.tauri_args }}
           tagName: ${{ inputs.tag_name || github.ref_name }}
           releaseName: "Resona Studio ${{ inputs.tag_name || github.ref_name }}"
-          releaseBody: "Native desktop builds for Windows, macOS, and Linux.\n\nmacOS note: because this open-source build uses an ad-hoc signature without Apple notarization, run `xattr -dr com.apple.quarantine \"/Applications/Resona Studio.app\"` (or open via System Settings > Privacy & Security > Open Anyway) after dragging the app into Applications.\n\nLinux note: make the AppImage executable once with `chmod +x Resona.Studio_*.AppImage` (or install the `.deb` on Ubuntu/Debian/Mint)."
           releaseDraft: true
           prerelease: false
 
