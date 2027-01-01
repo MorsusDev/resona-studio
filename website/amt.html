@@ -1,0 +1,155 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Resona-AMT: a small model that turns piano audio into MIDI</title>
+<meta name="description" content="Resona-AMT is a 38.8 MB open model that turns solo piano recordings into MIDI with timing, velocity and pedals. Try it in your browser.">
+<meta property="og:title" content="Resona-AMT">
+<meta property="og:description" content="Piano in, MIDI out. A 38.8 MB model that runs on a laptop.">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://morsusdev.github.io/resona-studio/amt.html">
+<meta property="og:image" content="https://morsusdev.github.io/resona-studio/assets/share.jpg">
+<link rel="canonical" href="https://morsusdev.github.io/resona-studio/amt.html">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="theme-color" content="#0c0d10">
+<link rel="icon" href="favicon.ico">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Funnel+Display:wght@400..700&family=Funnel+Sans:wght@400..700&display=swap">
+<link rel="stylesheet" href="css/site.css">
+<link rel="modulepreload" href="js/amt.js">
+</head>
+<body>
+<header class="nav">
+  <a class="wordmark" href="index.html"><img src="assets/icon-192.png" alt="" width="34" height="34"><span>Resona</span></a>
+  <nav class="switch" aria-label="Pages"><a href="index.html">Studio</a><a href="amt.html" aria-current="page">Model</a></nav>
+  <div class="nav-links"><a href="https://github.com/MorsusDev/resona-amt">GitHub</a><a class="key key-small key-ivory" href="https://huggingface.co/spaces/Morsus/resona-amt">Try it</a></div>
+</header>
+
+<main>
+<section class="amt-hero">
+  <div class="wrap">
+    <h1>Piano in. MIDI out.</h1>
+    <p class="lead">Resona-AMT listens to a piano recording and writes down the notes: when each one starts and ends, how hard it was played, and what the pedals did. It's 38.8 MB and runs on a laptop.</p>
+    <div class="keys"><a class="key key-ivory" href="https://huggingface.co/spaces/Morsus/resona-amt">Try it in your browser</a><a class="key" href="#install">Install it</a></div>
+  </div>
+  <figure class="listen">
+    <canvas role="img" aria-label="Spectrogram of a Bach prelude with the notes Resona-AMT found drawn on top"></canvas>
+    <div class="wrap">
+      <div class="listen-bar"><button class="key key-small listen-play" type="button">Listen</button><input type="range" min="0" max="24" step="0.01" value="0" aria-label="Position in the recording"><span class="listen-count">0 notes</span></div>
+      <audio src="audio/bach.mp3" preload="none"></audio>
+    </div>
+  </figure>
+  <div class="listen-cap wrap">
+    <p>This is real output. I gave the model 24 seconds of Bach's Prelude in C, played by a sampled piano. It found all 111 notes, plus one that isn't there, in 2 seconds on a laptop's RTX 3050. Clean audio like this is the easy case.</p>
+    <p class="legend"><span style="--c:#6fa3d6">Notes</span><span style="--c:#d8964e">Sustain pedal</span></p>
+  </div>
+</section>
+
+<div style="height:clamp(56px,8vw,120px)"></div>
+
+<section class="paper">
+  <div class="block wrap">
+    <h2>Fast enough for a laptop.</h2>
+    <p class="lead">Time to transcribe a 3-minute song. The full line is the length of the song itself.</p>
+    <ul class="race">
+      <li><span>RTX 3050 laptop<small>Standard</small></span><div class="race-bar"><i data-s="15" style="width:8.33%"></i><b>15 s</b></div></li>
+      <li><span>RTX 3050 laptop<small>Three passes, more careful</small></span><div class="race-bar"><i data-s="42" style="width:23.33%"></i><b>42 s</b></div></li>
+      <li><span>Laptop processor<small>PyTorch</small></span><div class="race-bar"><i data-s="126" style="width:70%"></i><b>2.1 min</b></div></li>
+      <li><span>Laptop processor<small>ONNX Runtime</small></span><div class="race-bar"><i data-s="168" style="width:93.33%"></i><b>2.8 min</b></div></li>
+    </ul>
+    <div class="race-foot"><p>It needs about 3.3 GB of graphics memory, or under 1 GB of normal memory without a graphics card.</p><button class="key key-small race-again" type="button">Race again</button></div>
+  </div>
+</section>
+
+<section class="block wrap">
+  <h2>How good is it?</h2>
+  <p class="lead">Very good at hearing when notes start. Less good at hearing when they end.</p>
+  <div class="scores">
+    <div>
+      <h3>Real practice pianos</h3>
+      <p>All 9 official test recordings from PianoVAM, played by amateurs. This is the test closest to what most people will record.</p>
+      <div class="scroll"><table>
+        <thead><tr><th scope="col">Model</th><th scope="col">Note starts</th><th scope="col">Finger lifts</th><th scope="col">Ends, with pedal</th><th scope="col">Ends and velocity</th></tr></thead>
+        <tbody>
+          <tr data-us><th scope="row">Resona-AMT</th><td>99.22%</td><td>65.99%</td><td>89.05%</td><td>86.86%</td></tr>
+          <tr><th scope="row">PianoVAM paper baseline</th><td>95.8%</td><td>60.4%</td><td>not reported</td><td>not reported</td></tr>
+        </tbody>
+      </table></div>
+    </div>
+    <div>
+      <h3>Concert grands</h3>
+      <p>MAESTRO v3, the usual benchmark. Transkun V2 is better here, so use that one if note endings matter most to you.</p>
+      <div class="scroll"><table>
+        <thead><tr><th scope="col">Model</th><th scope="col">Size</th><th scope="col">Note starts</th><th scope="col">Ends, with pedal</th><th scope="col">Ends and velocity</th></tr></thead>
+        <tbody>
+          <tr><th scope="row">Transkun V2</th><td>44 MB</td><td>98.32%</td><td>93.49%</td><td>92.96%</td></tr>
+          <tr data-us><th scope="row">Resona-AMT</th><td>38.8 MB</td><td>98.19%</td><td>88.12%</td><td>87.35%</td></tr>
+          <tr><th scope="row">hFT-Transformer</th><td>22 MB</td><td>97.44%</td><td>86.25%</td><td>84.85%</td></tr>
+          <tr><th scope="row">Aria-AMT</th><td>196 MB</td><td>about 97.0%</td><td>not reported</td><td>not reported</td></tr>
+          <tr><th scope="row">ByteDance (Kong et al.)</th><td>172 MB</td><td>96.72%</td><td>82.47%</td><td>80.92%</td></tr>
+        </tbody>
+      </table></div>
+      <p class="fine">All scores are F1. The other models' numbers come from their own papers and cover the full test set of 177 pieces. Mine cover 12 full-length pieces spread across it, so this isn't a strict like-for-like comparison.</p>
+    </div>
+  </div>
+</section>
+
+<section class="paper">
+  <div class="block wrap how">
+    <h2>It thinks in whole notes.</h2>
+    <div class="compare">
+      <figure><svg viewBox="0 0 560 190" aria-hidden="true"><path d="M0 92H560" stroke="#9d1f2c" stroke-width="1.5" stroke-dasharray="5 6"/><path d="M0 150C30 150 36 148 48 60S76 30 96 38s26 26 44 30 20-14 38-8 22 46 40 44 18-36 36-40 30 10 46 24 16 32 30 30 18-28 34-32 34 20 50 44 28 20 98 20h48" fill="none" stroke="#17171a" stroke-width="2.5" stroke-linejoin="round"/><g fill="#3a78b3"><rect x="44" y="172" width="165" height="14" rx="3"/><rect x="233" y="172" width="72" height="14" rx="3"/><rect x="345" y="172" width="36" height="14" rx="3"/></g></svg><figcaption><b>The usual way</b>Score every moment, then cut at a line. One long note can break into three.</figcaption></figure>
+      <figure><svg viewBox="0 0 560 190" aria-hidden="true"><path d="M0 150C30 150 36 148 48 60S76 30 96 38s26 26 44 30 20-14 38-8 22 46 40 44 18-36 36-40 30 10 46 24 16 32 30 30 18-28 34-32 34 20 50 44 28 20 98 20h48" fill="none" stroke="#17171a" stroke-opacity=".28" stroke-width="2.5" stroke-linejoin="round"/><path d="M44 16v140M384 16v140" stroke="#17171a" stroke-width="1.5"/><path d="M44 24h340" stroke="#17171a" stroke-width="1.5"/><rect x="44" y="172" width="340" height="14" rx="3" fill="#3a78b3"/></svg><figcaption><b>Resona-AMT</b>Score whole notes from start to end, and keep the best set. One note stays one note.</figcaption></figure>
+    </div>
+    <ol>
+      <li><strong>Listen</strong><p>The sound becomes a picture of pitches over time, with extra detail where the hammers hit.</p></li>
+      <li><strong>Sort by key</strong><p>A small network turns that into one stream for each of the 88 keys, and three for the pedals.</p></li>
+      <li><strong>Look around</strong><p>Six layers compare keys with each other and moments with each other, 20 seconds at a time.</p></li>
+      <li><strong>Write</strong><p>It picks the notes, then fills in exact timing, velocity and pedals.</p></li>
+    </ol>
+  </div>
+</section>
+
+<section class="block wrap limits">
+  <h2>Where it struggles.</h2>
+  <ul>
+    <li><b>Anything that isn't a piano.</b> Vocals and drums turn into wrong notes. Separate the piano first, which Resona Studio can do for you.</li>
+    <li><b>Note endings under the pedal.</b> When everything is ringing, it's hard to hear when a finger let go.</li>
+    <li><b>Hard recordings.</b> Very fast runs, lots of reverb, distortion, or a piano that's far out of tune can cause missed or split notes.</li>
+  </ul>
+</section>
+
+<section class="paper" id="install">
+  <div class="block wrap install">
+    <div>
+      <h2>Run it yourself.</h2>
+      <p class="lead" style="margin-top:24px">You need Python 3.10 or newer. The first run downloads the weights from Hugging Face.</p>
+      <div class="keys"><a class="key" href="https://github.com/MorsusDev/resona-amt">Code on GitHub</a><a class="key key-ivory" href="https://huggingface.co/Morsus/resona-amt">Weights</a></div>
+    </div>
+    <div class="code">
+      <div class="code-top"><div role="tablist" aria-label="Ways to run it"><button role="tab" id="t1" aria-controls="c1" aria-selected="true">Command line</button><button role="tab" id="t2" aria-controls="c2" aria-selected="false" tabindex="-1">Python</button></div><button type="button" data-copy="">Copy</button></div>
+      <pre id="c1" role="tabpanel" aria-labelledby="t1">pip install git+https://github.com/MorsusDev/resona-amt.git
+
+<i># writes recording.mid next to the audio file</i>
+resona-amt recording.mp3
+
+<i># slower, but more careful</i>
+resona-amt recording.mp3 output.mid --tta</pre>
+      <pre id="c2" role="tabpanel" aria-labelledby="t2" hidden>from resona_amt import transcribe
+
+res = transcribe("recording.mp3", "output.mid")
+print(f"{len(res.notes)} notes in {res.elapsed_sec:.1f}s")</pre>
+    </div>
+  </div>
+</section>
+</main>
+
+<footer>
+  <p>I trained Resona-AMT from scratch on free Kaggle GPUs. The code is MIT. The weights are CC BY-NC-SA 4.0, so they're for non-commercial use, because of the datasets behind them (MAESTRO and PianoVAM). Piano sound in the demo: Salamander Grand Piano V3 by Alexander Holm (<a href="https://creativecommons.org/licenses/by/3.0/">CC BY 3.0</a>).</p>
+  <nav aria-label="Links"><a href="https://github.com/MorsusDev/resona-amt">GitHub</a><a href="https://huggingface.co/Morsus/resona-amt">Hugging Face</a><a href="https://github.com/MorsusDev/resona-amt/blob/main/docs/TRAINING.md">How it was trained</a><a href="index.html">Resona Studio</a></nav>
+</footer>
+<script type="module" src="js/amt.js"></script>
+</body>
+</html>

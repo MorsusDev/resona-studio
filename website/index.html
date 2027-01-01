@@ -1,0 +1,128 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Resona Studio: turn piano recordings into sheet music</title>
+<meta name="description" content="A free desktop app that turns piano recordings into sheet music and falling notes, then helps you practice them. It runs on your own computer.">
+<meta property="og:title" content="Resona Studio">
+<meta property="og:description" content="Drop in a piano recording. Learn to play it. Free, and it runs on your own computer.">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://morsusdev.github.io/resona-studio/">
+<meta property="og:image" content="https://morsusdev.github.io/resona-studio/assets/share.jpg">
+<link rel="canonical" href="https://morsusdev.github.io/resona-studio/">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="theme-color" content="#0c0d10">
+<link rel="icon" href="favicon.ico">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Funnel+Display:wght@400..700&family=Funnel+Sans:wght@400..700&display=swap">
+<link rel="stylesheet" href="css/site.css">
+<link rel="modulepreload" href="js/studio.js">
+</head>
+<body>
+<header class="nav">
+  <a class="wordmark" href="index.html"><img src="assets/icon-192.png" alt="" width="34" height="34"><span>Resona</span></a>
+  <nav class="switch" aria-label="Pages"><a href="index.html" aria-current="page">Studio</a><a href="amt.html">Model</a></nav>
+  <div class="nav-links"><a href="https://github.com/MorsusDev/resona-studio">GitHub</a><a class="key key-small key-ivory" href="#get">Download</a></div>
+</header>
+
+<main>
+<section class="hero">
+  <div class="hero-stage"><canvas aria-hidden="true"></canvas></div>
+  <div class="hero-text wrap">
+    <h1><span><b>Drop in a recording.</b></span><span><b>Learn to play it.</b></span></h1>
+    <p class="lead">Resona Studio turns piano recordings into sheet music and falling notes, then helps you practice them. It's free, and it runs on your own computer.</p>
+    <div class="keys">
+      <a class="key key-ivory hero-get" href="#get">Download</a>
+      <button class="key hero-sound" type="button" aria-pressed="false">Play with sound</button>
+    </div>
+  </div>
+  <p class="hero-tip">Go on, press a key.</p>
+  <div class="kb" aria-hidden="true"></div>
+</section>
+
+<section class="story" aria-label="From a recording to sheet music">
+  <div class="story-stage">
+    <div class="story-caps">
+      <p class="story-cap is-on"><strong>Start with any piano recording.</strong><span>An mp3, a YouTube link, or you at the keyboard.</span></p>
+      <p class="story-cap"><strong>Resona picks out the notes.</strong><span>Which ones, when, how hard, and which hand plays them.</span></p>
+      <p class="story-cap"><strong>Then it writes the sheet music.</strong><span>If it gets a note wrong, right-click it and fix it.</span></p>
+    </div>
+    <div class="story-figure"><div class="score" role="img" aria-label="Four bars of sheet music from Satie's Gymnopédie No. 1"></div><canvas aria-hidden="true"></canvas></div>
+    <div class="story-foot wrap"><p>Erik Satie, Gymnopédie No. 1, bars 5 to 8</p><button class="key key-small story-play" type="button">Hear these four bars</button></div>
+  </div>
+</section>
+
+<section class="paper">
+  <div class="wait wrap">
+    <div>
+      <h2>It waits for you.</h2>
+      <p class="lead">Turn on Wait Mode and the music stops until you play the right note. Try it with the start of Für Elise. Click the keys, use your computer keyboard, or plug in a real piano.</p>
+      <div class="wait-side"><button class="key key-small key-ivory wait-midi" type="button" hidden>Connect a MIDI keyboard</button></div>
+    </div>
+    <div class="wait-stage">
+      <div class="wait-top"><p class="wait-status" role="status">Play the lit key.</p><button class="key key-small wait-again" type="button" hidden>Play it again</button></div>
+      <canvas aria-hidden="true"></canvas>
+      <div class="kb" aria-hidden="true"></div>
+    </div>
+  </div>
+</section>
+
+<section class="looks">
+  <div class="wrap">
+    <div class="looks-head">
+      <h2>Make it yours.</h2>
+      <p class="lead">Start from one of six looks, then change the colors, the paper and the background however you like.</p>
+    </div>
+    <div class="looks-view"><img src="assets/look_studio.webp" srcset="assets/look_studio-s.webp 1008w, assets/look_studio.webp 2016w" sizes="(max-width: 760px) 92vw, 91vw" alt="Resona Studio with sheet music on top, falling notes and a keyboard below" width="2016" height="1204" loading="lazy"></div>
+    <fieldset class="looks-pick" aria-label="Pick a look">
+      <label><input type="radio" name="look" value="studio" data-name="Studio" data-bg="#0d0e12" checked><i style="--a:#d8964e;--b:#6fa3d6"></i><span>Studio</span></label>
+      <label><input type="radio" name="look" value="daylight" data-name="Daylight" data-bg="#2a2925"><i style="--a:#d8964e;--b:#f4f1e9"></i><span>Daylight</span></label>
+      <label><input type="radio" name="look" value="midnight" data-name="Midnight" data-bg="#0a1228"><i style="--a:#ee7a68;--b:#74c8ea"></i><span>Midnight</span></label>
+      <label><input type="radio" name="look" value="rosewood" data-name="Rosewood" data-bg="#1d0d20"><i style="--a:#c9a144;--b:#e283a6"></i><span>Rosewood</span></label>
+      <label><input type="radio" name="look" value="conservatory" data-name="Conservatory" data-bg="#0a1b14"><i style="--a:#e0b040;--b:#3fb8a8"></i><span>Conservatory</span></label>
+      <label><input type="radio" name="look" value="contrast" data-name="High contrast" data-bg="#000000"><i style="--a:#e87424;--b:#3a8bf0"></i><span>High contrast</span></label>
+    </fieldset>
+  </div>
+</section>
+
+<section class="paper inside">
+  <div class="wrap"><h2>One octave of what it does.</h2></div>
+  <ul class="octave">
+    <li data-note="71" data-sharp><h3>Import</h3><p>Audio, MIDI, MusicXML, YouTube links, and PDFs or photos of sheet music.</p></li>
+    <li data-note="69" data-sharp><h3>Separate</h3><p>If the song has vocals or drums, pull the piano out first and transcribe only that.</p></li>
+    <li data-note="67" data-sharp><h3>Fix</h3><p>Change a note's hand, pitch or finger right on the staff. Undo covers everything.</p></li>
+    <li data-note="65"><h3>Practice</h3><p>Loop a few bars, slow them down, play one hand at a time, or learn the passage from its last bar backwards.</p></li>
+    <li data-note="64" data-sharp><h3>Review</h3><p>Play it through, then see which notes were early, late, missed or extra, and jump to your weak bars.</p></li>
+    <li data-note="62" data-sharp><h3>Connect</h3><p>USB and Bluetooth MIDI keyboards, Pianoteq, a tablet as a music stand, OBS, and LED strips over the keys.</p></li>
+    <li data-note="60"><h3>Export</h3><p>MIDI, MusicXML, PDF, WAV, and falling-notes videos in landscape or vertical.</p></li>
+  </ul>
+</section>
+
+<section class="local wrap">
+  <h2>Your recordings stay on your computer.</h2>
+  <p class="lead">Nothing gets uploaded, and there's no account. Transcription runs on your own graphics card or processor. On my laptop's RTX 3050, a 3-minute song takes about 15 seconds.</p>
+  <p class="lead">The part that listens is a small model I trained myself. <a href="amt.html">Meet Resona-AMT</a>, or <a href="https://huggingface.co/spaces/Morsus/resona-amt">try it in your browser</a>.</p>
+</section>
+
+<section class="paper get" id="get">
+  <div class="wrap">
+    <div class="get-head"><h2>Get Resona Studio</h2><p class="get-version"></p></div>
+    <div class="get-list">
+      <div data-os="windows"><h3>Windows</h3><p>64-bit. There's also an <a data-file="_x64_en-US.msi" href="https://github.com/MorsusDev/resona-studio/releases/latest">.msi</a>.</p><a class="key" data-file="_x64-setup.exe" href="https://github.com/MorsusDev/resona-studio/releases/latest">Download .exe</a></div>
+      <div data-os="mac"><h3>Mac</h3><p>macOS 11 or newer, Apple Silicon.</p><a class="key" data-file="_aarch64.dmg" href="https://github.com/MorsusDev/resona-studio/releases/latest">Download .dmg</a></div>
+      <div data-os="linux"><h3>Linux</h3><p>64-bit, glibc 2.35 or newer. There's also a <a data-file="_amd64.deb" href="https://github.com/MorsusDev/resona-studio/releases/latest">.deb</a>.</p><a class="key" data-file="_amd64.AppImage" href="https://github.com/MorsusDev/resona-studio/releases/latest">Download AppImage</a></div>
+    </div>
+    <p class="get-note">The first launch takes a while, because the app downloads the model and a concert grand sound. On a Mac, the app isn't notarized by Apple, so you need <a href="https://github.com/MorsusDev/resona-studio#download">one extra step</a> to open it.</p>
+  </div>
+</section>
+</main>
+
+<footer>
+  <p>Resona Studio is free and open source (GPL-3.0). The model weights are for non-commercial use. The piano you hear is the Salamander Grand Piano V3 by Alexander Holm (<a href="https://creativecommons.org/licenses/by/3.0/">CC BY 3.0</a>).</p>
+  <nav aria-label="Links"><a href="https://github.com/MorsusDev/resona-studio">GitHub</a><a href="https://github.com/MorsusDev/resona-studio/releases">Releases</a><a href="https://github.com/MorsusDev/resona-studio/issues">Report a bug</a><a href="amt.html">Resona-AMT</a></nav>
+</footer>
+<script type="module" src="js/studio.js"></script>
+</body>
+</html>
