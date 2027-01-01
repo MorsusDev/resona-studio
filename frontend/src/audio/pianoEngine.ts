@@ -145,6 +145,13 @@ interface StretchNodeLike extends AudioNode {
   stop: (when?: number) => Promise<void>;
 }
 
+/**
+ * What the listener really hears, so the UI can say when a chosen tone can't play:
+ *   "backup"       = no SoundFont loaded; the simple fallback piano plays every tone
+ *   "missing_bank" = the chosen tone needs the studio bank, which isn't installed
+ */
+export type SoundStatus = "ok" | "backup" | "missing_bank";
+
 export function isAcousticPianoTone(tone: PianoToneId): boolean {
   return tone === "concert_grand" || tone === "soft_felt" || tone === "bright_studio";
 }
@@ -231,6 +238,9 @@ class PianoAudioEngine {
   private pianoBankReady = false;
   private gmBankReady = false;
   private gmBankLoading: Promise<void> | null = null;
+  private gmBankMissing = false;
+  private soundStatus: SoundStatus = "ok";
+  private nativeVolumes: [number, number] | null = null;
   private spessaFilter: BiquadFilterNode | null = null;
   private spessaDryGain: GainNode | null = null;
   private spessaWetGain: GainNode | null = null;
@@ -301,6 +311,7 @@ class PianoAudioEngine {
   private metricsListener: ((m: PlayAlongMetrics) => void) | null = null;
   private countInListener: ((label: string | null) => void) | null = null;
   private barMasteryListener: ((measureNum: number, pct: number) => void) | null = null;
+  private soundStatusListener: ((status: SoundStatus) => void) | null = null;
 
   // Live USB / On-screen MIDI Take Recorder
   private isRecordingTake = false;
@@ -373,10 +384,12 @@ class PianoAudioEngine {
     onMetrics?: (m: PlayAlongMetrics) => void;
     onCountIn?: (label: string | null) => void;
     onBarMastery?: (measureNum: number, pct: number) => void;
+    onSoundStatus?: (status: SoundStatus) => void;
   }): void {
     if (opts.onMetrics) this.metricsListener = opts.onMetrics;
     if (opts.onCountIn) this.countInListener = opts.onCountIn;
     if (opts.onBarMastery) this.barMasteryListener = opts.onBarMastery;
+    if (opts.onSoundStatus) this.soundStatusListener = opts.onSoundStatus;
   }
 
   getMetrics(): PlayAlongMetrics {
@@ -770,6 +783,8 @@ class PianoAudioEngine {
         }
       } finally {
         this.gmBankLoading = null;
+        this.gmBankMissing = !this.gmBankReady;
+        this.updateSoundStatus();
       }
     })();
     return this.gmBankLoading;
@@ -858,6 +873,18 @@ class PianoAudioEngine {
     }
   }
 
+  private updateSoundStatus(): void {
+    const needsGm = !isAcousticPianoTone(this.activeTone) && this.activeTone !== "custom";
+    const next: SoundStatus = !this.spessaReady
+      ? "backup"
+      : needsGm && !this.gmBankReady && this.gmBankMissing
+      ? "missing_bank"
+      : "ok";
+    if (next === this.soundStatus) return;
+    this.soundStatus = next;
+    this.soundStatusListener?.(next);
+  }
+
   private getActiveProgram(): number {
     const useSalamander = this.pianoBankReady && isAcousticPianoTone(this.activeTone);
     return this.activeTone === "custom" || useSalamander ? 0 : pianoToneToProgram(this.activeTone);
@@ -931,6 +958,23 @@ class PianoAudioEngine {
     }
   }
 
+  /** The native synth has its own output, so the mix fader and master volume reach it as CC7 (squared by the synth). */
+  private syncNativeVolumes(): void {
+    if (!this.cfg.nativeAudioActive) {
+      this.nativeVolumes = null;
+      return;
+    }
+    const master = Math.sqrt(Math.max(0, Math.min(1, this.cfg.masterVolume)));
+    const next: [number, number] = [
+      Math.round(127 * master * Math.pow(this.cfg.crossfade, 0.7)), // Ch 0 = song playback
+      Math.round(127 * master), // Ch 1 = live keyboard
+    ];
+    for (const ch of [0, 1] as const) {
+      if (this.nativeVolumes?.[ch] !== next[ch]) nativeAudioCc(ch, 7, next[ch]);
+    }
+    this.nativeVolumes = next;
+  }
+
   private syncPlaybackChannelVolume(): void {
     if (!this.spessa || !this.spessaReady) return;
     // Scale song playback volume smoothly via CC7 so note velocities & cached SF3 velocity layers never shift!
@@ -965,6 +1009,7 @@ class PianoAudioEngine {
       void this.ensureGmBankLoaded();
     }
     this.applyToneVoicing();
+    if (this.spessaReady) this.updateSoundStatus();
   }
 
   async loadCustomSoundFont(file: File): Promise<string> {
@@ -982,6 +1027,7 @@ class PianoAudioEngine {
     this.customSoundFontName = file.name.replace(/\.(sf2|sf3|dls)$/i, "");
     this.activeTone = "custom";
     this.applyToneVoicing();
+    this.updateSoundStatus();
     return this.customSoundFontName;
   }
 
@@ -1063,12 +1109,14 @@ class PianoAudioEngine {
             await synth.soundBankManager.addSoundBank(gmBuf, "main", 0);
             this.gmBankReady = true;
           }
+          this.gmBankMissing = needGmNow && !hasGm;
           if (hasPiano && pianoBuf) {
             await synth.soundBankManager.addSoundBank(pianoBuf, "piano", 0);
             this.pianoBankReady = true;
           }
           this.connectSpessaAudioChain(ctx, synth);
           this.applyToneVoicing();
+          this.updateSoundStatus();
           // Immediately warm the loaded song's opening samples in the background so Play starts instantly
           void this.preloadInBackground();
           return;
@@ -1088,6 +1136,7 @@ class PianoAudioEngine {
         this.pianoReady = false;
         this.loadingPromise = null;
       }
+      this.updateSoundStatus();
     })();
     return this.loadingPromise;
   }
@@ -1107,7 +1156,10 @@ class PianoAudioEngine {
           this.gmBankReady = true;
         }
       }
+      // A tone picked before its bank was installed starts working without picking it again
+      if (!isAcousticPianoTone(this.activeTone) && this.activeTone !== "custom") await this.ensureGmBankLoaded();
       this.applyToneVoicing();
+      this.updateSoundStatus();
       void this.preloadInBackground();
       return;
     }
@@ -1384,6 +1436,7 @@ class PianoAudioEngine {
 
   private syncOriginalAudioParams(): void {
     this.syncSpessaOutputGain();
+    this.syncNativeVolumes();
     const origGain = Math.max(0, Math.min(1, (1 - this.cfg.crossfade) * this.cfg.masterVolume));
     const ctx = masterClock.getContext();
     if (
@@ -1495,7 +1548,9 @@ class PianoAudioEngine {
       return;
     }
 
-    const scaledVel = Math.max(1, Math.min(127, Math.round(velocity * this.cfg.masterVolume * feltScale)));
+    // The fallback piano has one shared output, so song notes (Ch 0) follow the mix fader through their velocity
+    const mixScale = channel === 0 ? Math.pow(this.cfg.crossfade, 0.7) : 1;
+    const scaledVel = Math.max(1, Math.min(127, Math.round(velocity * this.cfg.masterVolume * feltScale * mixScale)));
     if (this.piano && this.pianoReady) {
       this.piano.start({
         note: pitch,

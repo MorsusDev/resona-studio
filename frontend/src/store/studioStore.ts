@@ -34,13 +34,14 @@ import {
 } from "../api/client";
 import { masterClock } from "../audio/masterClock";
 import { micFollowerClient } from "../audio/micFollowerClient";
-import { pianoEngine, type PianoToneId, type PlayAlongMetrics, type WaitHandMode } from "../audio/pianoEngine";
+import { pianoEngine, type PianoToneId, type PlayAlongMetrics, type SoundStatus, type WaitHandMode } from "../audio/pianoEngine";
 import {
   checkForAppUpdate,
   configureWled,
   getAppVersion,
   getDesktopBackendStatus,
   getNativeAudioStatus,
+  stopNativeAudio,
   isTauriDesktop,
   resolveDesktopBackendUrl,
   retryDesktopBackendBootstrap,
@@ -265,6 +266,8 @@ interface StudioState {
   companionModalOpen: boolean;
   handMirrorOpen: boolean;
   nativeAudioStatus: NativeAudioStatus | null;
+  /** Says when the chosen piano tone can't really play (sound files missing) */
+  soundStatus: SoundStatus;
 
   // Transcription Settings
   transcribeOpts: TranscribeOptions;
@@ -347,6 +350,8 @@ interface StudioState {
   setHandMirrorOpen: (open: boolean) => void;
   loadStarterPack: () => Promise<number>;
   refreshNativeAudioStatus: () => Promise<void>;
+  turnOffNativeAudio: () => Promise<void>;
+  reloadSounds: () => Promise<void>;
   toggleDifficultyHeatmap: () => void;
   autoGenerateBookmarks: () => Promise<number>;
   applyTappedBeatGrid: (tapTimes: number[], timeSignature: string, snapToOnsets?: boolean) => Promise<void>;
@@ -591,6 +596,7 @@ export const useStudioStore = create<StudioState>((set, get) => {
   pianoEngine.setListeners({
     onMetrics: (m) => set({ playAlong: m }),
     onCountIn: (label) => set({ countInText: label }),
+    onSoundStatus: (soundStatus) => set({ soundStatus }),
     onBarMastery: (measureNum, pct) => {
       const song = get().currentSong;
       if (!song) return;
@@ -734,6 +740,7 @@ export const useStudioStore = create<StudioState>((set, get) => {
     companionModalOpen: false,
     handMirrorOpen: false,
     nativeAudioStatus: null,
+    soundStatus: "ok",
 
     transcribeOpts: {
       tta: false,
@@ -906,10 +913,11 @@ export const useStudioStore = create<StudioState>((set, get) => {
         const item = list.find((p) => p.id === pluginId);
         if (item?.install_status === "installing") {
           window.setTimeout(pollInstall, 1400);
+        } else if (pluginId === "piano_soundfonts") {
+          // Also after an error: one of the two sound files may have arrived
+          void pianoEngine.reloadSoundFonts();
         } else if (item?.install_status === "done") {
-          if (pluginId === "piano_soundfonts") {
-            void pianoEngine.reloadSoundFonts();
-          } else if (pluginId === "resona_amt") {
+          if (pluginId === "resona_amt") {
             const sys = await api.getSystem().catch(() => null);
             if (sys) {
               set((s) => ({
@@ -1173,6 +1181,14 @@ export const useStudioStore = create<StudioState>((set, get) => {
       set({ nativeAudioStatus: st });
       syncEngineFromState(get());
     },
+
+    turnOffNativeAudio: async () => {
+      await stopNativeAudio();
+      await get().updateHardware({ nativeAudioEnabled: false });
+      await get().refreshNativeAudioStatus();
+    },
+
+    reloadSounds: () => pianoEngine.reloadSoundFonts(),
 
     toggleDifficultyHeatmap: () => set((s) => ({ showDifficultyHeatmap: !s.showDifficultyHeatmap })),
 

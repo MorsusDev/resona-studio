@@ -52,6 +52,11 @@ export const TranscriptionPanel: React.FC = () => {
             Studio (3× TTA)
           </button>
         </div>
+        <p className="text-[12.5px] text-[var(--color-text-muted)] leading-snug">
+          {transcribeOpts.tta
+            ? "Listens three times and combines the results. About three times slower, but more careful."
+            : "Listens once. The quickest way to get a score."}
+        </p>
       </div>
 
       <div className="space-y-2">
@@ -69,8 +74,11 @@ export const TranscriptionPanel: React.FC = () => {
           value={transcribeOpts.note_bias}
           onChange={(v) => setTranscribeOpts({ note_bias: v })}
           className="w-full"
-          title="Calibrated V1.0 default is +1.2"
+          title="The default is +1.2"
         />
+        <p className="text-[12.5px] text-[var(--color-text-muted)] leading-snug">
+          Higher finds more quiet notes, but can add wrong ones. Lower keeps only the clear ones.
+        </p>
       </div>
 
       <StudioSwitch

@@ -268,6 +268,7 @@ export const MidiHardwarePanel: React.FC = () => {
           <span className="block text-[12.5px] text-[var(--color-text-secondary)]">Output Mode</span>
           <StudioSelect<MidiOutputMode>
             value={hardware.midiOutputMode}
+            title="Playback plays the piece on your piano. Guide LEDs light up the keys to press."
             disabled={!hardware.midiOutputPort}
             className="w-full"
             options={[
@@ -438,6 +439,7 @@ export const MidiHardwarePanel: React.FC = () => {
             defaultValue={0}
             value={hardware.velocityFloor}
             onChange={(v) => void updateHardware({ velocityFloor: v })}
+            title="Skips keys you only brush by accident"
             className="w-full"
           />
         </div>
@@ -595,6 +597,7 @@ export const MidiHardwarePanel: React.FC = () => {
               defaultValue={280}
               value={hardware.pedalTurnerDebounceMs}
               onChange={(v) => void updateHardware({ pedalTurnerDebounceMs: v })}
+              title="Wait time before the next page turn, so one press never turns two pages"
               className="w-full"
             />
           </div>
@@ -621,7 +624,7 @@ export const MidiHardwarePanel: React.FC = () => {
 
             <StudioSwitch
               label="Direct Rust Audio Engine"
-              description="Bypasses WebAudio via cpal + rustysynth (.sf2 required)"
+              description="Less delay when you play. Needs an .sf2 file and always uses that one sound."
               checked={Boolean(nativeAudioStatus?.active)}
               disabled={nativeAudioBusy}
               onChange={(v) => void handleToggleNativeAudio(v)}

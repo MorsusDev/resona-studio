@@ -110,6 +110,7 @@ export const MeasureOverridesSection: React.FC<MeasureOverridesSectionProps> = (
           type="button"
           disabled={!song}
           onClick={() => setSplitsOpen((v) => !v)}
+          title="Choose where the left and right hand divide, for some bars only"
           className="w-full flex items-center justify-between px-3 py-2 text-[12.5px] font-medium text-[var(--color-text-primary)] hover:bg-white/[0.02] cursor-pointer disabled:opacity-40"
         >
           <span className="inline-flex items-center gap-1.5">
@@ -207,6 +208,7 @@ export const MeasureOverridesSection: React.FC<MeasureOverridesSectionProps> = (
           type="button"
           disabled={!song}
           onClick={() => setClefsOpen((v) => !v)}
+          title="Change the clef for the whole piece, or only for some bars"
           className="w-full flex items-center justify-between px-3 py-2 text-[12.5px] font-medium text-[var(--color-text-primary)] hover:bg-white/[0.02] cursor-pointer disabled:opacity-40"
         >
           <span className="inline-flex items-center gap-1.5">
@@ -252,7 +254,7 @@ export const MeasureOverridesSection: React.FC<MeasureOverridesSectionProps> = (
 
             <div className="space-y-1.5 pt-1 border-t border-[var(--color-border-hairline)]/60">
               <div className="flex items-center justify-between text-[11px] text-[var(--color-text-muted)]">
-                <span>Temporary clef (reverts after bar)</span>
+                <span>Temporary clef for bars</span>
                 <button
                   type="button"
                   onClick={() => {
@@ -260,12 +262,12 @@ export const MeasureOverridesSection: React.FC<MeasureOverridesSectionProps> = (
                     setClStart(b);
                     setClEnd(b);
                   }}
-                  className="text-[var(--color-lh-bright)] hover:underline cursor-pointer"
+                  className="shrink-0 text-[var(--color-lh-bright)] hover:underline cursor-pointer"
                 >
                   Use current bar
                 </button>
               </div>
-              <div className="grid grid-cols-[1fr_1fr_1fr_1.1fr_auto] gap-1 items-center">
+              <div className="grid grid-cols-2 gap-1.5">
                 <input
                   type="number"
                   min={1}
@@ -284,9 +286,12 @@ export const MeasureOverridesSection: React.FC<MeasureOverridesSectionProps> = (
                   title="End bar"
                   className="h-[28px] px-1.5 rounded-sm bg-[var(--fill)] border border-[var(--color-border-hairline)] mono-num text-[12px] text-[var(--color-text-primary)] outline-none"
                 />
+              </div>
+              <div className="grid grid-cols-[1fr_1.3fr_auto] gap-1.5 items-center">
                 <StudioSelect<"1" | "2">
                   value={clStaff}
-                  className="w-full"
+                  className="w-full min-w-0"
+                  title="Staff to change: right hand (RH) or left hand (LH)"
                   options={[
                     { value: "1", label: "RH" },
                     { value: "2", label: "LH" },
@@ -295,7 +300,8 @@ export const MeasureOverridesSection: React.FC<MeasureOverridesSectionProps> = (
                 />
                 <StudioSelect<"G" | "F">
                   value={clType}
-                  className="w-full"
+                  className="w-full min-w-0"
+                  title="Clef to use in these bars. The normal clef comes back after them."
                   options={[
                     { value: "G", label: "Treble" },
                     { value: "F", label: "Bass" },
@@ -435,6 +441,7 @@ export const WrongNoteCleanupCard: React.FC<WrongNoteCleanupCardProps> = ({ song
       <button
         type="button"
         onClick={() => setOpen((v) => !v)}
+        title="Finds notes that were probably picked up by mistake, so you can hide or delete them"
         className="w-full flex items-center justify-between px-3 py-2 text-[12.5px] font-medium text-[var(--color-text-primary)] hover:bg-white/[0.02] cursor-pointer"
       >
         <span className="inline-flex items-center gap-1.5">

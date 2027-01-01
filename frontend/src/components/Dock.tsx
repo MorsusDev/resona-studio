@@ -273,12 +273,14 @@ const PracticeTools: React.FC = () => {
     <div className="flex items-center gap-1.5 shrink-0">
       <StudioSelect<ArrangementMode>
         value={arrangementMode}
+        title="Arrangement: simpler versions of the piece to practice first"
         className="w-[136px]"
         options={ARRANGEMENT_MODES.map((a) => ({ value: a.id, label: a.label }))}
         onChange={setArrangementMode}
       />
       <StudioSelect<RhythmicVariationMode>
         value={rhythmicVariation}
+        title="Rhythm drill: plays the notes in a different rhythm to even out your fingers"
         className="w-[136px]"
         options={RHYTHMIC_VARIATIONS.map((r) => ({ value: r.id, label: r.label }))}
         onChange={setRhythmicVariation}

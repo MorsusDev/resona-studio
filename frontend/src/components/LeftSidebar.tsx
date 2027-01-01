@@ -921,6 +921,7 @@ export const LeftSidebar: React.FC = () => {
                   <span className="text-[var(--color-text-secondary)]">Silent Bar</span>
                   <StudioSelect
                     value={silentEvery}
+                    title="Mutes some bars, so you can check that you keep time on your own"
                     className="w-[126px]"
                     options={[
                       { value: "0", label: "Off" },

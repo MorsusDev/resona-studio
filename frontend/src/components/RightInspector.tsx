@@ -55,6 +55,60 @@ const Row: React.FC<{ label: string; children: React.ReactNode }> = ({ label, ch
   </div>
 );
 
+/** Explains why the chosen tone isn't what you hear, with a way to fix it */
+const SoundNotice: React.FC = () => {
+  const soundStatus = useStudioStore((s) => s.soundStatus);
+  const nativeActive = useStudioStore((s) => Boolean(s.nativeAudioStatus?.active));
+  const nativeSoundName = useStudioStore((s) => s.nativeAudioStatus?.soundfont_name);
+  const pianoTone = useStudioStore((s) => s.pianoTone);
+  const plugin = useStudioStore((s) => s.plugins.find((p) => p.id === "piano_soundfonts"));
+  const installPlugin = useStudioStore((s) => s.installPlugin);
+  const reloadSounds = useStudioStore((s) => s.reloadSounds);
+  const turnOffNativeAudio = useStudioStore((s) => s.turnOffNativeAudio);
+  const [busy, setBusy] = useState(false);
+
+  if (!nativeActive && soundStatus === "ok") return null;
+
+  const installing = plugin?.install_status === "installing";
+  const installed = plugin?.status === "ready";
+  const toneLabel = PIANO_TONES.find((t) => t.id === pianoTone)?.label ?? "This tone";
+  const message = nativeActive
+    ? `Direct Rust Audio Engine is on. It always plays ${nativeSoundName ?? "its own .sf2 file"}, so you can't pick a tone here.`
+    : installing
+    ? plugin?.install_message || "Downloading the sound files..."
+    : soundStatus === "backup"
+    ? "The sound files aren't loaded, so you hear a simple backup piano whichever tone you pick."
+    : `${toneLabel} needs a sound file that isn't loaded, so you hear the grand piano instead.`;
+  const action = nativeActive ? "Turn it off" : installed ? "Try again" : "Download sounds";
+  const run = async () => {
+    setBusy(true);
+    try {
+      await (nativeActive ? turnOffNativeAudio() : installed ? reloadSounds() : installPlugin("piano_soundfonts"));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div role="status" className="rounded-md border border-[var(--color-lh)]/35 bg-[var(--color-lh)]/10 px-3 py-2.5 space-y-2">
+      <p className="text-[12.5px] text-[var(--color-text-primary)] leading-snug">{message}</p>
+      {!nativeActive && plugin?.install_status === "error" && plugin.install_message && (
+        <p className="text-[12px] text-[var(--tone-bad)] leading-snug">{plugin.install_message}</p>
+      )}
+      {(nativeActive || !installing) && (
+        <button
+          type="button"
+          disabled={busy}
+          onClick={() => void run()}
+          className="key key-sm surface-raised px-2.5 h-[28px] rounded-sm text-[12.5px] text-[var(--color-text-primary)] hover:bg-[var(--fill-hover)] disabled:opacity-50 cursor-pointer"
+        >
+          {action}
+        </button>
+      )}
+    </div>
+  );
+};
+
 export const RightInspector: React.FC = () => {
   const sfInputRef = useRef<HTMLInputElement>(null);
   const currentSong = useStudioStore((s) => s.currentSong);
@@ -67,6 +121,7 @@ export const RightInspector: React.FC = () => {
   const audioSyncOffsetMs = useStudioStore((s) => s.audioSyncOffsetMs);
   const audioSource = useStudioStore((s) => s.audioSource);
   const pianoTone = useStudioStore((s) => s.pianoTone);
+  const nativeAudioActive = useStudioStore((s) => Boolean(s.nativeAudioStatus?.active));
   const customSoundFontName = useStudioStore((s) => s.customSoundFontName);
   const masterVolume = useStudioStore((s) => s.masterVolume);
   const rhEnabled = useStudioStore((s) => s.rhEnabled);
@@ -256,6 +311,8 @@ export const RightInspector: React.FC = () => {
                 />
                 <StudioSelect<PianoToneId>
                   value={pianoTone}
+                  disabled={nativeAudioActive}
+                  title="The sound of the app's own piano"
                   className="flex-1 min-w-0 max-w-[168px]"
                   options={[
                     ...PIANO_TONES.map((t) => ({ value: t.id, label: t.label })),
@@ -272,6 +329,8 @@ export const RightInspector: React.FC = () => {
                 </button>
               </div>
             </div>
+
+            <SoundNotice />
 
             {currentSong?.has_audio && currentSong?.has_piano_stem && (
               <div className="space-y-1.5">
@@ -345,6 +404,11 @@ export const RightInspector: React.FC = () => {
                 className="w-full"
                 title="Click Original or Grand Piano to solo, or drag to blend"
               />
+              {currentSong && !currentSong.has_audio && (
+                <p className="text-[12.5px] text-[var(--color-text-muted)] leading-snug">
+                  This piece has no original recording, so there is nothing to blend.
+                </p>
+              )}
             </div>
 
             {currentSong?.has_audio && (
@@ -649,6 +713,7 @@ export const RightInspector: React.FC = () => {
 
       {/* SCORE */}
       {inspectorTab === "score" && (
+        <>
         <div className="flex-1 overflow-y-auto p-4 space-y-4">
           <div className="grid grid-cols-2 gap-3">
             <div>
@@ -687,7 +752,7 @@ export const RightInspector: React.FC = () => {
               <label className="block text-[12.5px] text-[var(--color-text-muted)] mb-1.5">Key Signature</label>
               <StudioSelect value={scoreKey} disabled={!currentSong} className="w-full" options={KEY_CHOICES} onChange={setScoreKey} />
             </div>
-            <div>
+            <div title="The shortest note the sheet music may use. Finer grids catch fast runs but look busier.">
               <label className="block text-[12.5px] text-[var(--color-text-muted)] mb-1.5">Quantize Grid</label>
               <StudioSelect
                 value={scoreQuant}
@@ -772,7 +837,7 @@ export const RightInspector: React.FC = () => {
               onChange={setScoreSplit}
               disabled={!currentSong}
               className="w-full"
-              title="Middle C hand-split anchor"
+              title="Roughly where the left and right hand divide"
             />
           </div>
 
@@ -798,7 +863,10 @@ export const RightInspector: React.FC = () => {
             <StudioSwitch label="Auto Fingerings (1–5)" checked={scoreFingerings} onChange={setScoreFingerings} disabled={!currentSong} />
 
             {scoreFingerings && (
-              <div className="flex items-center justify-between text-[13.5px]">
+              <div
+                className="flex items-center justify-between text-[13.5px]"
+                title="Your hand size: small, medium or large. Changes the suggested fingerings."
+              >
                 <span className="text-[var(--color-text-muted)]">Hand Span</span>
                 <div className="surface-recessed flex p-[2px] rounded-full">
                   {(["S", "M", "L"] as const).map((sz) => (
@@ -830,36 +898,6 @@ export const RightInspector: React.FC = () => {
             onChangeMeasureClefs={setMeasureClefs}
           />
 
-          <button
-            disabled={!currentSong || Boolean(busyMessage)}
-            onClick={() =>
-              void reEngraveCurrent({
-                bpm: Number(scoreBpm) || null,
-                key_signature: scoreKey === "Auto" ? null : scoreKey,
-                time_signature: scoreTimeSig,
-                quantize_grid: Number(scoreQuant),
-                split_point: scoreSplit,
-                show_chords: scoreChords,
-                show_fingerings: scoreFingerings,
-                show_dynamics: scoreDynamics,
-                hand_size: handSize,
-                rubato_beat_track: scoreRubato,
-                transpose,
-                auto_ottava: scoreAutoOttava,
-                staff1_clef: staff1Clef,
-                staff2_clef: staff2Clef,
-                measure_clefs: measureClefs,
-                measure_split_points: measureSplitPoints,
-              })
-            }
-            className={`key surface-raised w-full flex items-center justify-center gap-2 h-[38px] rounded-md hover:bg-[var(--fill-hover)] text-[14px] font-medium text-[var(--color-text-primary)] disabled:opacity-35 cursor-pointer transition-colors ${
-              transposePendingScore ? "border border-[var(--color-lh)]/55" : ""
-            }`}
-          >
-            <RefreshCw className={`w-4 h-4 ${busyMessage ? "animate-spin" : ""}`} />
-            {busyMessage ?? "Re-Engrave Score"}
-          </button>
-
           {/* Per-Measure Wrong / Ghost-Note Auto Cleanup (Deactivate or Delete) */}
           {currentSong && <WrongNoteCleanupCard song={currentSong} />}
 
@@ -867,7 +905,10 @@ export const RightInspector: React.FC = () => {
           {currentSong && uncertainClusters.length > 0 && activeUncertain && (
             <div className="rounded-md border border-[var(--color-lh)]/35 bg-[var(--fill)] p-3 space-y-2.5">
               <div className="flex items-center justify-between gap-2">
-                <span className="text-[12.5px] font-medium text-[var(--color-text-primary)]">
+                <span
+                  className="text-[12.5px] font-medium text-[var(--color-text-primary)]"
+                  title="Steps through the notes where the app wasn't sure which hand plays them"
+                >
                   Review Uncertain Hands
                 </span>
                 <span className="mono-num text-[11.5px] text-[var(--color-lh-bright)]">
@@ -925,7 +966,10 @@ export const RightInspector: React.FC = () => {
           {currentSong && difficulty && (
             <div className="rounded-md border border-[var(--color-border-hairline)] bg-[var(--fill)] p-3 space-y-2">
               <div className="flex items-center justify-between gap-2">
-                <span className="inline-flex items-center gap-1.5 text-[12.5px] font-medium text-[var(--color-text-primary)]">
+                <span
+                  className="inline-flex items-center gap-1.5 text-[12.5px] font-medium text-[var(--color-text-primary)]"
+                  title="A rough level based on speed, stretches, jumps, chords, key and tempo"
+                >
                   <Gauge className="w-3.5 h-3.5 text-[var(--color-lh-bright)]" />
                   Difficulty Estimate
                 </span>
@@ -962,7 +1006,10 @@ export const RightInspector: React.FC = () => {
           {currentSong && (
             <div className="rounded-md border border-[var(--color-border-hairline)] bg-[var(--fill)] p-3 space-y-2">
               <div className="flex items-center justify-between">
-                <span className="inline-flex items-center gap-1.5 text-[12.5px] font-medium text-[var(--color-text-primary)]">
+                <span
+                  className="inline-flex items-center gap-1.5 text-[12.5px] font-medium text-[var(--color-text-primary)]"
+                  title="Tap along with the music to put the barlines in the right place"
+                >
                   <Wand2 className="w-3.5 h-3.5 text-[var(--color-rh-bright)]" />
                   Tap-to-Fix Beat Grid
                 </span>
@@ -1074,6 +1121,40 @@ export const RightInspector: React.FC = () => {
             </div>
           )}
         </div>
+        {/* Always in reach, however far the settings are scrolled */}
+        <div className="shrink-0 px-4 pt-3 pb-4 border-t border-[var(--color-border-hairline)]">
+          <button
+            disabled={!currentSong || Boolean(busyMessage)}
+            title="Redraws the sheet music with the settings above"
+            onClick={() =>
+              void reEngraveCurrent({
+                bpm: Number(scoreBpm) || null,
+                key_signature: scoreKey === "Auto" ? null : scoreKey,
+                time_signature: scoreTimeSig,
+                quantize_grid: Number(scoreQuant),
+                split_point: scoreSplit,
+                show_chords: scoreChords,
+                show_fingerings: scoreFingerings,
+                show_dynamics: scoreDynamics,
+                hand_size: handSize,
+                rubato_beat_track: scoreRubato,
+                transpose,
+                auto_ottava: scoreAutoOttava,
+                staff1_clef: staff1Clef,
+                staff2_clef: staff2Clef,
+                measure_clefs: measureClefs,
+                measure_split_points: measureSplitPoints,
+              })
+            }
+            className={`key surface-raised w-full flex items-center justify-center gap-2 h-[38px] rounded-md hover:bg-[var(--fill-hover)] text-[14px] font-medium text-[var(--color-text-primary)] disabled:opacity-35 cursor-pointer transition-colors ${
+              transposePendingScore ? "border border-[var(--color-lh)]/55" : ""
+            }`}
+          >
+            <RefreshCw className={`w-4 h-4 ${busyMessage ? "animate-spin" : ""}`} />
+            {busyMessage ?? "Re-Engrave Score"}
+          </button>
+        </div>
+        </>
       )}
     </Glass>
   );

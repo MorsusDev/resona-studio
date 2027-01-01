@@ -40,6 +40,7 @@ interface StudioSelectProps<T extends string = string> {
   className?: string;
   mono?: boolean;
   variant?: "dark" | "paper";
+  title?: string;
 }
 
 export function StudioSelect<T extends string = string>({
@@ -50,6 +51,7 @@ export function StudioSelect<T extends string = string>({
   className = "",
   mono = false,
   variant = "dark",
+  title,
 }: StudioSelectProps<T>) {
   const activeLabel = options.find((o) => o.value === value)?.label ?? value;
   const triggerCls =
@@ -66,6 +68,7 @@ export function StudioSelect<T extends string = string>({
       }}
     >
       <Select.Trigger
+        title={title}
         className={`inline-flex items-center justify-between gap-1.5 h-[32px] pl-3.5 pr-2.5 rounded-full text-[13.5px] disabled:opacity-40 cursor-pointer transition-colors ${triggerCls} ${
           mono ? "mono-num" : ""
         } ${className}`}
@@ -156,6 +159,7 @@ interface StudioSwitchProps {
   disabled?: boolean;
   label: string;
   description?: string;
+  title?: string;
 }
 
 export const StudioSwitch: React.FC<StudioSwitchProps> = ({
@@ -164,11 +168,13 @@ export const StudioSwitch: React.FC<StudioSwitchProps> = ({
   disabled,
   label,
   description,
+  title,
 }) => (
   <button
     type="button"
     role="switch"
     aria-checked={checked}
+    title={title}
     disabled={disabled}
     onClick={() => onChange(!checked)}
     className="w-full flex items-center justify-between gap-3 py-0.5 text-left disabled:opacity-40 cursor-pointer group"
